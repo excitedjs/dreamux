@@ -39,7 +39,7 @@
 
 ## Delivery
 
-- Pull request: Pending creation.
+- Pull request: [PR #502](https://github.com/excitedjs/dreamux/pull/502).
 - Knowledge closeout: Complete.
   - `.agents/domains/state-config-and-files.md`: Updated Antigravity shared skill cache layout and source pointers.
   - `.agents/domains/provider-runtime.md`: Updated Antigravity provider summary.
