@@ -1274,8 +1274,11 @@ id and exact-resumes that conversation. ACP publishes fresh ids during start;
 the default TUI can create a conversation lazily, so tmux publishes a fresh id
 on first input before reporting admission. Both modes use agy's default agent.
 Core-selected skills, MCP descriptors, and append-only role instructions are
-materialized additively in a provider-cache `.agents` view or passed through ACP
-session setup; no custom-agent profile or user skill-directory write exists.
+materialized additively in provider cache or passed through ACP session setup
+(skills-only launches including ACP share `<cacheDir>/antigravity/skills/<key>`
+through `@excitedjs/dreamux-utils`'s `materializeSkillAddDir`, matching Claude
+Code, while per-runtime MCP/rules launches use `native-customizations/`); no
+custom-agent profile or user skill-directory write exists.
 Native `disabledTools` is not applied. Full native transcripts under
 `~/.gemini/antigravity-cli/brain/<conversation>/` supply live input/completion
 evidence and bounded cold activity reads. ACP tool, compaction, and
