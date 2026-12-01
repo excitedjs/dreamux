@@ -38,3 +38,4 @@
 - [Support native Windows execution](/.agents/tasks/architecture/native-windows-support/README.md) — Run Dreamux natively on Windows with CLI, local IPC, provider processes and managed service support; deliver a PR then publish an alpha from its branch.
 - [Integrate Antigravity runtime](/.agents/tasks/architecture/integrate-antigravity-runtime/README.md) — Support Antigravity CLI in one external provider through config-selected tmux and ACP modes, defaulting to tmux and using operator-authenticated agy installations.
 - [Align agent-runtime provider config options](/.agents/tasks/architecture/align-provider-config-options/README.md) — Align and simplify agents[].config options across codex, claude-code, and antigravity, including model and effort support
+- [Integrate Pi runtime](/.agents/tasks/architecture/integrate-pi-runtime/README.md) — Integrate Pi coding agent as a Dreamux Agent Runtime provider

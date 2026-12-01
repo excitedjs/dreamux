@@ -51,6 +51,15 @@ reads the bound session's transcript. Antigravity launch logs live below the
 host-supplied runtime log directory, while private tmux sockets use the neutral
 volatile runtime socket directories.
 
+The external Pi provider writes no Dreamux state or secret files into the
+workspace or Pi's operator state root (`~/.pi/agent` or `PI_CODING_AGENT_DIR`):
+Core MCP descriptors and lease tokens pass exclusively through child
+environment (`DREAMUX_PI_MCP_SERVERS`), Pi owns its persisted v3 session
+transcripts under the resolved Pi session directory (`--session-dir`,
+`PI_CODING_AGENT_SESSION_DIR`, `<cwd>/.pi/settings.json`,
+`<agentDir>/settings.json`, or `<agentDir>/sessions/<encoded-cwd>`), and Pi
+subprocess stderr logs live under `logsDir()/pi/`.
+
 Not every file under `state/` is Core's. Each document names its owner below,
 and only that owner decides whether a field can be maintained externally.
 
@@ -67,6 +76,7 @@ Source:
 - `/packages/agent-runtime/claude-code/src/args.ts`
 - `/packages/agent-runtime/antigravity/src/native-customizations.ts`
 - `/packages/agent-runtime/antigravity/src/paths.ts`
+- `/packages/agent-runtime/pi/src/paths.ts`
 
 ## Contracts
 

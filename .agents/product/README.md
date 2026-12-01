@@ -455,6 +455,26 @@ block ids when omitted; `token.usage` remains omitted because agy reports
 per-turn rather than cumulative counters. (Task:
 [align Antigravity COT display](/.agents/tasks/channel/align-antigravity-cot-display/README.md).)
 
+## Pi runtime provider
+
+An agent can select the external `npm:@excitedjs/agent-runtime-pi` provider,
+which drives the operator's installed Pi coding agent CLI
+(`@earendil-works/pi-coding-agent >= 1.1.0`) in resident `pi --mode rpc` mode.
+Authentication, model catalogs, and CLI updates stay in Pi's operator state
+root (`~/.pi/agent` or `PI_CODING_AGENT_DIR`). Core-supplied skills
+(`--skill`), append-only role instructions (`--append-system-prompt`), and MCP
+servers (registered with `exposure: "direct"` under the `dreamux-` namespace
+via child environment so lease tokens never touch disk and Core servers do not
+collide with user `mcp.json`) apply additively without mutating the workspace
+or `~/.pi/agent/`. `extra_args` passes through verbatim (ephemeral startups
+with no persisted session file fail loudly). Existing sessions resume by exact
+persisted session file path, live activity streams reasoning, tool calls,
+compactions, session titles, and cumulative `token.usage` (seeded on startup
+from `get_session_stats` plus live `message_end` and `compaction_end` usage),
+cold activity reads walk Pi's active v3 tree branch after stop, and neutral
+`outputSchema` fails explicitly at runtime creation. (Task:
+[integrate Pi runtime](/.agents/tasks/architecture/integrate-pi-runtime/README.md).)
+
 ## Codex reasoning effort
 
 A submission containing `ultrathink` as a whole word, matched
