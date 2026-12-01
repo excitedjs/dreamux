@@ -4,6 +4,7 @@ import {
   readdir,
   readFile,
   readlink,
+  rename,
   rm,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,8 +13,8 @@ import { join } from 'node:path';
 import type { AgentRuntimeCreateContext } from '@excitedjs/dreamux-types';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { prepareNativeCustomizations } from '../src/native-customizations.js';
 import { defaultAntigravityConfig } from '../src/config.js';
+import { prepareNativeCustomizations } from '../src/native-customizations.js';
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -21,26 +22,43 @@ afterEach(async () => {
 });
 
 describe('prepareNativeCustomizations', () => {
-  it('materializes Core skills in provider cache without a custom agent', async () => {
+  it('shares one skill cache directory across ACP runtimes with different runtimeIds and refreshes in place', async () => {
     const { context, dir, firstSkill } = await fixture();
-    const options = await prepareNativeCustomizations(context);
-    expect(options.skillAddDir).not.toBeNull();
-    const root = options.skillAddDir!;
-    expect(root.startsWith(join(dir, 'cache'))).toBe(true);
+    const first = await prepareNativeCustomizations(context);
+    const second = await prepareNativeCustomizations({
+      ...context,
+      identity: { runtimeId: 'another-runtime', sessionId: null },
+    });
+    expect(first.skillAddDir).not.toBeNull();
+    const root = first.skillAddDir!;
+    expect(second.skillAddDir).toBe(root);
+    expect(second.nativeLogPath).not.toBe(first.nativeLogPath);
+    expect(root.startsWith(join(dir, 'cache', 'antigravity', 'skills'))).toBe(
+      true,
+    );
     expect(await readdir(join(root, '.agents', 'skills'))).toEqual(['one']);
     expect(await readlink(join(root, '.agents', 'skills', 'one'))).toBe(
       firstSkill,
     );
-    const second = await prepareNativeCustomizations(context);
-    expect(second.skillAddDir).toBe(root);
-    expect(second.nativeLogPath).not.toBe(options.nativeLogPath);
+    await expect(
+      readdir(join(dir, 'cache', 'antigravity', 'native-customizations')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(
       readdir(join(dir, '.gemini', 'config', 'agents')),
     ).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const renamed = join(dir, 'sources', 'two');
+    await rename(firstSkill, renamed);
+    const refreshed = await prepareNativeCustomizations(context);
+    expect(refreshed.skillAddDir).toBe(root);
+    expect(await readdir(join(root, '.agents', 'skills'))).toEqual(['two']);
+    expect(await readlink(join(root, '.agents', 'skills', 'two'))).toBe(
+      renamed,
+    );
   });
 
-  it('adds tmux MCP config and role rules in provider cache', async () => {
-    const { context } = await fixture();
+  it('adds per-runtime tmux MCP config and role rules in native-customizations cache', async () => {
+    const { context, dir } = await fixture();
     const options = await prepareNativeCustomizations({
       ...context,
       config: { ...context.config, transport: 'tmux' },
@@ -55,6 +73,11 @@ describe('prepareNativeCustomizations', () => {
       systemPrompt: { append: ['role instruction'] },
     });
     const root = options.skillAddDir!;
+    expect(
+      root.startsWith(
+        join(dir, 'cache', 'antigravity', 'native-customizations'),
+      ),
+    ).toBe(true);
     const mcp = JSON.parse(
       await readFile(join(root, '.agents', 'mcp_config.json'), 'utf8'),
     );
@@ -75,8 +98,8 @@ describe('prepareNativeCustomizations', () => {
     expect(rule).not.toContain('disabledTools');
   });
 
-  it('adds MCP config and role rules in provider cache for outputSchema even under ACP config', async () => {
-    const { context } = await fixture();
+  it('adds per-runtime MCP config and role rules in provider cache for outputSchema even under ACP config', async () => {
+    const { context, dir } = await fixture();
     const options = await prepareNativeCustomizations({
       ...context,
       config: { ...context.config, transport: 'acp' },
@@ -95,6 +118,11 @@ describe('prepareNativeCustomizations', () => {
       },
     });
     const root = options.skillAddDir!;
+    expect(
+      root.startsWith(
+        join(dir, 'cache', 'antigravity', 'native-customizations'),
+      ),
+    ).toBe(true);
     const mcp = JSON.parse(
       await readFile(join(root, '.agents', 'mcp_config.json'), 'utf8'),
     );
@@ -113,7 +141,7 @@ describe('prepareNativeCustomizations', () => {
     expect(rule).toBe('---\ntrigger: always_on\n---\nstructured instruction\n');
   });
 
-  it('omits --add-dir when Core supplies no skills', async () => {
+  it('omits --add-dir when Core supplies no skills and no per-runtime files', async () => {
     const { context } = await fixture();
     const options = await prepareNativeCustomizations({
       ...context,

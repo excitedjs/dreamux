@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/agent-runtime-antigravity",
+      "comment": "Reuse one shared <cacheDir>/antigravity/skills/<key>/.agents/skills/ directory per skillSources root set for skills-only launches (including ACP) via @excitedjs/dreamux-utils materializeSkillAddDir, keeping per-runtime native-customizations/ only when per-runtime MCP config or role rules are written.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-antigravity"
+}

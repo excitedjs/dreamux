@@ -2,7 +2,7 @@
  * `ClaudeCodeRuntime` lifecycle tests, driven through the public
  * `createClaudeCodeAgentRuntimeProvider()` seam with a FAKE resident-session
  * factory (no real `claude` binary, no filesystem beyond what the fakes need —
- * `skillSources` stays empty so `materializeClaudeSkillAddDir` short-circuits
+ * `skillSources` stays empty so `materializeSkillAddDir` short-circuits
  * before touching disk).
  *
  * This is the adapter-boundary proof that:
@@ -25,8 +25,11 @@
  *    stalled submission as `stopped`; a failed `start()` rolls back the
  *    partially-created session.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Writable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeCodeStreamRpc } from '../src/rpc.js';
 
 import { createClaudeCodeAgentRuntimeProvider } from '../src/provider.js';
@@ -45,6 +48,7 @@ import type {
   AgentRuntimeCreateContext,
   AgentRuntimeMcpServer,
   AgentRuntimePathContext,
+  AgentRuntimeSkillSource,
   AgentRuntimeStateSink,
   AgentRuntimeStateUpdate,
   AgentRuntimeSystemPrompt,
@@ -266,11 +270,17 @@ class Harness {
       sessionId?: string | null;
       systemPrompt?: AgentRuntimeSystemPrompt;
       mcpServers?: readonly AgentRuntimeMcpServer[];
+      skillSources?: readonly AgentRuntimeSkillSource[];
+      cacheDir?: string;
       outputSchema?: JsonSchema;
     } = {},
   ): AgentRuntimeCreateContext<
     ReturnType<typeof defaultDispatcherClaudeCodeConfig>
   > {
+    const paths =
+      overrides.cacheDir !== undefined
+        ? { ...this.paths, cacheDir: () => overrides.cacheDir! }
+        : this.paths;
     return {
       identity: {
         runtimeId: 'dispatcher-under-test',
@@ -282,12 +292,12 @@ class Harness {
         ? { systemPrompt: overrides.systemPrompt }
         : {}),
       mcpServers: overrides.mcpServers ?? [],
-      skillSources: [],
+      skillSources: overrides.skillSources ?? [],
       disabledFeatures: [],
       ...(overrides.outputSchema !== undefined
         ? { outputSchema: overrides.outputSchema }
         : {}),
-      paths: this.paths,
+      paths,
       state: this.state,
       logger,
 
@@ -548,6 +558,37 @@ describe('ClaudeCodeRuntime structured output', () => {
     // AgentRuntimeSubmissionInput carries only `text` — there is no per-submit
     // schema field to change, and only one resident child ever spawned.
     expect(h.sessions).toHaveLength(1);
+  });
+
+  it('materializes shared .claude/skills under cacheDir/claude-code/skills and passes --add-dir', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'dreamux-cc-skills-wire-'));
+    try {
+      const source = join(temp, 'source');
+      const skill = join(source, 'review');
+      const cacheDir = join(temp, 'cache');
+      await mkdir(skill, { recursive: true });
+      await writeFile(join(skill, 'SKILL.md'), '---\nname: review\n---\n');
+      const h = new Harness();
+      const runtime = await tracked(
+        h.createRuntime({
+          cacheDir,
+          skillSources: [{ name: 'review', path: source, source: 'test' }],
+        }),
+      );
+      await runtime.start();
+      const args = h.sessions[0]!.spec.args;
+      const idx = args.indexOf('--add-dir');
+      expect(idx).toBeGreaterThanOrEqual(0);
+      const addDir = args[idx + 1]!;
+      expect(addDir.startsWith(join(cacheDir, 'claude-code', 'skills'))).toBe(
+        true,
+      );
+      expect(await realpath(join(addDir, '.claude', 'skills', 'review'))).toBe(
+        await realpath(skill),
+      );
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
   });
 });
 

@@ -15,12 +15,13 @@ import { basename, dirname, join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { AgentRuntimeSkillSource } from '@excitedjs/dreamux-types';
+import {
+  materializeSkillAddDir,
+  readSkillAdapterManifest,
+  type SkillAddDirSource,
+} from '../src/skill-add-dir.js';
 
-import { readSkillAdapterManifest } from '../src/skill-adapter.js';
-import { materializeClaudeSkillAddDir } from '../src/skill-materializer.js';
-
-describe('Claude skill materialization', () => {
+describe('materializeSkillAddDir', () => {
   const roots: string[] = [];
 
   afterEach(async () => {
@@ -29,41 +30,64 @@ describe('Claude skill materialization', () => {
     );
   });
 
-  it('publishes one readable view for simultaneous runtime starts', async () => {
+  it('returns null when sources is empty', async () => {
     const fixture = await createFixture();
-    const target = await adapterRoot(fixture);
-    const published = await Promise.allSettled(
-      Array.from({ length: 4 }, () =>
-        materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources),
-      ),
-    );
-    expect(published).toEqual(
-      Array.from({ length: 4 }, () => ({
-        status: 'fulfilled',
-        value: target,
-      })),
-    );
-    expect(await realpath(join(target, '.claude', 'skills', 'review'))).toBe(
-      await realpath(fixture.skill),
-    );
-    await expectNoLeftovers(dirname(target));
+    await expect(
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'claude-code',
+        skillsSubdir: ['.claude', 'skills'],
+        sources: [],
+      }),
+    ).resolves.toBeNull();
   });
+
+  it.each([
+    { providerDir: 'claude-code', skillsSubdir: ['.claude', 'skills'] },
+    { providerDir: 'antigravity', skillsSubdir: ['.agents', 'skills'] },
+  ] as const)(
+    'publishes one readable view under $providerDir for simultaneous runtime starts',
+    async ({ providerDir, skillsSubdir }) => {
+      const fixture = await createFixture();
+      const target = await adapterRoot(fixture, providerDir);
+      const published = await Promise.allSettled(
+        Array.from({ length: 4 }, () =>
+          materializeSkillAddDir({
+            cacheDir: fixture.cacheDir,
+            providerDir,
+            skillsSubdir,
+            sources: fixture.sources,
+          }),
+        ),
+      );
+      expect(published).toEqual(
+        Array.from({ length: 4 }, () => ({
+          status: 'fulfilled',
+          value: target,
+        })),
+      );
+      expect(await realpath(join(target, ...skillsSubdir, 'review'))).toBe(
+        await realpath(fixture.skill),
+      );
+      await expectNoLeftovers(dirname(target));
+    },
+  );
 
   it('converges when a concurrent valid winner occupies the target directory', async () => {
     const fixture = await createFixture();
-    const target = await adapterRoot(fixture);
+    const target = await adapterRoot(fixture, 'claude-code');
     const firstReady = deferred();
     const releaseFirst = deferred();
-    const first = materializeClaudeSkillAddDir(
-      fixture.cacheDir,
-      fixture.sources,
-      {
-        beforePublish: async () => {
-          firstReady.resolve();
-          await releaseFirst.promise;
-        },
+    const first = materializeSkillAddDir({
+      cacheDir: fixture.cacheDir,
+      providerDir: 'claude-code',
+      skillsSubdir: ['.claude', 'skills'],
+      sources: fixture.sources,
+      beforePublish: async () => {
+        firstReady.resolve();
+        await releaseFirst.promise;
       },
-    );
+    });
     void first.catch(() => undefined);
     try {
       await Promise.race([
@@ -72,7 +96,12 @@ describe('Claude skill materialization', () => {
           throw new Error('first publication finished before the barrier');
         }),
       ]);
-      await materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources);
+      await materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'claude-code',
+        skillsSubdir: ['.claude', 'skills'],
+        sources: fixture.sources,
+      });
       const marker = join(target, 'winner-marker');
       await writeFile(marker, 'winner');
       releaseFirst.resolve();
@@ -94,19 +123,19 @@ describe('Claude skill materialization', () => {
 
   it('replaces a malformed target a concurrent writer left behind', async () => {
     const fixture = await createFixture();
-    const target = await adapterRoot(fixture);
+    const target = await adapterRoot(fixture, 'claude-code');
     const publishReady = deferred();
     const releasePublish = deferred();
-    const materializing = materializeClaudeSkillAddDir(
-      fixture.cacheDir,
-      fixture.sources,
-      {
-        beforePublish: async () => {
-          publishReady.resolve();
-          await releasePublish.promise;
-        },
+    const materializing = materializeSkillAddDir({
+      cacheDir: fixture.cacheDir,
+      providerDir: 'claude-code',
+      skillsSubdir: ['.claude', 'skills'],
+      sources: fixture.sources,
+      beforePublish: async () => {
+        publishReady.resolve();
+        await releasePublish.promise;
       },
-    );
+    });
     void materializing.catch(() => undefined);
     try {
       await Promise.race([
@@ -138,15 +167,24 @@ describe('Claude skill materialization', () => {
 
   it('allows a later start after publication fails', async () => {
     const fixture = await createFixture();
-    const target = await adapterRoot(fixture);
+    const target = await adapterRoot(fixture, 'claude-code');
     await expect(
-      materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources, {
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'claude-code',
+        skillsSubdir: ['.claude', 'skills'],
+        sources: fixture.sources,
         beforePublish: () => writeFile(target, 'not an adapter directory'),
       }),
-    ).rejects.toThrow(`invalid Claude skill adapter directory at ${target}`);
+    ).rejects.toThrow(`invalid skill adapter directory at ${target}`);
     await rm(target);
     await expect(
-      materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources),
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'claude-code',
+        skillsSubdir: ['.claude', 'skills'],
+        sources: fixture.sources,
+      }),
     ).resolves.toBe(target);
     expect(await realpath(join(target, '.claude', 'skills', 'review'))).toBe(
       await realpath(fixture.skill),
@@ -156,7 +194,7 @@ describe('Claude skill materialization', () => {
 
   it('refreshes a root left by the previous adapter version in place', async () => {
     const fixture = await createFixture();
-    const target = await adapterRoot(fixture);
+    const target = await adapterRoot(fixture, 'claude-code');
     await mkdir(join(target, '.claude', 'skills'), { recursive: true });
     await symlink(
       fixture.skill,
@@ -173,7 +211,12 @@ describe('Claude skill materialization', () => {
     );
 
     await expect(
-      materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources),
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'claude-code',
+        skillsSubdir: ['.claude', 'skills'],
+        sources: fixture.sources,
+      }),
     ).resolves.toBe(target);
     await expect(
       readFile(join(target, '.dreamux-skill-adapter.json'), 'utf8'),
@@ -187,17 +230,16 @@ describe('Claude skill materialization', () => {
     await expectNoLeftovers(dirname(target));
   });
 
-  /**
-   * An in-place package upgrade renames the skills under a source root whose own
-   * name and path never change. The root is keyed by the roots alone, so the
-   * upgrade lands on the same directory; the manifest records the children, so
-   * the stale view is detected and replaced there.
-   */
   it('refreshes the same adapter root in place when a child skill is renamed under an unchanged root', async () => {
     const fixture = await createFixture();
-    const root = await adapterRoot(fixture);
+    const root = await adapterRoot(fixture, 'antigravity');
     await expect(
-      materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources),
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'antigravity',
+        skillsSubdir: ['.agents', 'skills'],
+        sources: fixture.sources,
+      }),
     ).resolves.toBe(root);
     const beforeManifest = await readFile(
       join(root, '.dreamux-skill-adapter.json'),
@@ -207,15 +249,20 @@ describe('Claude skill materialization', () => {
     const renamedSkill = join(fixture.source, 'code-review');
     await rename(fixture.skill, renamedSkill);
 
-    expect(await adapterRoot(fixture)).toBe(root);
+    expect(await adapterRoot(fixture, 'antigravity')).toBe(root);
     await expect(
-      materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources),
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'antigravity',
+        skillsSubdir: ['.agents', 'skills'],
+        sources: fixture.sources,
+      }),
     ).resolves.toBe(root);
-    expect(await realpath(join(root, '.claude', 'skills', 'code-review'))).toBe(
+    expect(await realpath(join(root, '.agents', 'skills', 'code-review'))).toBe(
       await realpath(renamedSkill),
     );
     await expect(
-      lstat(join(root, '.claude', 'skills', 'review')),
+      lstat(join(root, '.agents', 'skills', 'review')),
     ).rejects.toMatchObject({ code: 'ENOENT' });
     const afterManifest = await readFile(
       join(root, '.dreamux-skill-adapter.json'),
@@ -228,15 +275,49 @@ describe('Claude skill materialization', () => {
 
   it('names the skill source when its root can no longer be read', async () => {
     const fixture = await createFixture();
-    await materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources);
+    await materializeSkillAddDir({
+      cacheDir: fixture.cacheDir,
+      providerDir: 'claude-code',
+      skillsSubdir: ['.claude', 'skills'],
+      sources: fixture.sources,
+    });
 
     await rm(fixture.source, { recursive: true, force: true });
 
     await expect(
-      materializeClaudeSkillAddDir(fixture.cacheDir, fixture.sources),
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'claude-code',
+        skillsSubdir: ['.claude', 'skills'],
+        sources: fixture.sources,
+      }),
     ).rejects.toThrow(
       `skill source "review" root ${fixture.source} cannot be read: `,
     );
+  });
+
+  it('rejects duplicate skill names across distinct roots and relative root paths', async () => {
+    const fixture = await createFixture();
+    const secondRoot = join(dirname(fixture.source), 'second-source');
+    const duplicate = join(secondRoot, 'review');
+    await mkdir(duplicate, { recursive: true });
+    await expect(
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'antigravity',
+        skillsSubdir: ['.agents', 'skills'],
+        sources: [...fixture.sources, { name: 'second', path: secondRoot }],
+      }),
+    ).rejects.toThrow('duplicate skill name "review"');
+
+    await expect(
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'antigravity',
+        skillsSubdir: ['.agents', 'skills'],
+        sources: [{ name: 'rel', path: 'relative/path' }],
+      }),
+    ).rejects.toThrow('path must be absolute');
   });
 
   async function expectNoLeftovers(dir: string): Promise<void> {
@@ -249,7 +330,7 @@ describe('Claude skill materialization', () => {
   }
 
   async function createFixture() {
-    const root = await mkdtemp(join(tmpdir(), 'dreamux-claude-skills-'));
+    const root = await mkdtemp(join(tmpdir(), 'dreamux-skill-add-dir-'));
     roots.push(root);
     const source = join(root, 'source');
     const skill = join(source, 'review');
@@ -260,17 +341,19 @@ describe('Claude skill materialization', () => {
       source,
       skill,
       cacheDir,
-      sources: [{ name: 'review', path: source, source: 'test' }] as const,
+      sources: [{ name: 'review', path: source }] as const,
     };
   }
 
-  /** The root the current on-disk inventory keys, as the materializer derives it. */
-  async function adapterRoot(fixture: {
-    cacheDir: string;
-    sources: readonly AgentRuntimeSkillSource[];
-  }): Promise<string> {
+  async function adapterRoot(
+    fixture: {
+      cacheDir: string;
+      sources: readonly SkillAddDirSource[];
+    },
+    providerDir: string,
+  ): Promise<string> {
     const manifest = await readSkillAdapterManifest(fixture.sources);
-    return join(fixture.cacheDir, 'claude-code', 'skills', manifest.key);
+    return join(fixture.cacheDir, providerDir, 'skills', manifest.key);
   }
 });
 

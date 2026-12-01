@@ -14,7 +14,10 @@ import type {
   RuntimeAdmission,
   TurnTrigger,
 } from '@excitedjs/dreamux-types';
-import { RuntimeStateFence } from '@excitedjs/dreamux-utils';
+import {
+  materializeSkillAddDir,
+  RuntimeStateFence,
+} from '@excitedjs/dreamux-utils';
 import { claudeCodeResidentArgs } from './args.js';
 import type { DispatcherClaudeCodeConfig } from './config.js';
 import { stringifyClaudeCodeMcpConfig } from './mcp-config.js';
@@ -27,7 +30,6 @@ import {
   type NativeActivityState,
 } from './runtime-activity.js';
 import type { ClaudeCodeRuntimeDeps } from './runtime-deps.js';
-import { materializeClaudeSkillAddDir } from './skill-materializer.js';
 import type { ClaudeCodeSession } from './supervisor.js';
 import type { ClaudeProtocolEvent } from './types.js';
 
@@ -132,10 +134,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.assertGeneration(generation);
     await this.publishStatus('starting');
     try {
-      this.skillAddDirRoot = await materializeClaudeSkillAddDir(
-        this.deps.paths.cacheDir(),
-        this.deps.skillSources,
-      );
+      this.skillAddDirRoot = await materializeSkillAddDir({
+        cacheDir: this.deps.paths.cacheDir(),
+        providerDir: 'claude-code',
+        skillsSubdir: ['.claude', 'skills'],
+        sources: this.deps.skillSources,
+      });
       this.assertGeneration(generation);
       // Spawn the resident child up front so the runtime is truly resident
       // (Codex-aligned). A missing/broken `claude` binary fails here and drives
