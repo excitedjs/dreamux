@@ -32,10 +32,11 @@ async function materializeCustomizations(
   context: AgentRuntimeCreateContext<AntigravityConfig>,
 ): Promise<string | null> {
   const promptAppend = (context.systemPrompt?.append ?? []).join('\n\n');
-  const tmux = context.config.transport === 'tmux';
+  const injectViaAddDir =
+    context.config.transport === 'tmux' || context.outputSchema !== undefined;
   const needsRoot =
     context.skillSources.length > 0 ||
-    (tmux && (context.mcpServers.length > 0 || promptAppend !== ''));
+    (injectViaAddDir && (context.mcpServers.length > 0 || promptAppend !== ''));
   if (!needsRoot) return null;
 
   const root = join(
@@ -69,7 +70,7 @@ async function materializeCustomizations(
         );
       }
     }
-    if (tmux) {
+    if (injectViaAddDir) {
       if (context.mcpServers.length > 0) {
         const mcpServers = Object.fromEntries(
           context.mcpServers.map((server) => [

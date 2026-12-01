@@ -14,6 +14,7 @@ import {
 import { antigravityAgentRuntimeDiagnostic } from './diagnostic.js';
 import { prepareNativeCustomizations } from './native-customizations.js';
 import { resolveAntigravityNativeRoots } from './paths.js';
+import { StreamJsonRuntime } from './stream-json/runtime.js';
 import { TmuxRuntime } from './tmux/runtime.js';
 import { readAntigravityRecentActivity } from './transcript/reader.js';
 
@@ -41,10 +42,13 @@ export function createAntigravityAgentRuntimeProvider(): AgentRuntimeProvider<An
     async createRuntime(
       context: AgentRuntimeCreateContext<AntigravityConfig>,
     ): Promise<AgentRuntime> {
-      if (context.outputSchema !== undefined) {
+      if (
+        context.outputSchema !== undefined &&
+        context.outputSchema['type'] !== 'object'
+      ) {
         throw unsupportedFeatureError(
           'outputSchema',
-          'Antigravity does not support neutral structured output',
+          'Antigravity --json-schema requires a root JSON Schema with "type": "object"',
         );
       }
       if (
@@ -57,6 +61,9 @@ export function createAntigravityAgentRuntimeProvider(): AgentRuntimeProvider<An
         );
       }
       const options = await prepareNativeCustomizations(context);
+      if (context.outputSchema !== undefined) {
+        return new StreamJsonRuntime(context, options, context.outputSchema);
+      }
       return context.config.transport === 'acp'
         ? new AcpRuntime(context, options)
         : new TmuxRuntime(context, options);

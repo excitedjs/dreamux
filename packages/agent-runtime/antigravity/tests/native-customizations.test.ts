@@ -75,6 +75,44 @@ describe('prepareNativeCustomizations', () => {
     expect(rule).not.toContain('disabledTools');
   });
 
+  it('adds MCP config and role rules in provider cache for outputSchema even under ACP config', async () => {
+    const { context } = await fixture();
+    const options = await prepareNativeCustomizations({
+      ...context,
+      config: { ...context.config, transport: 'acp' },
+      skillSources: [],
+      mcpServers: [
+        {
+          name: 'selected',
+          command: 'example',
+          args: ['serve'],
+        },
+      ],
+      systemPrompt: { append: ['structured instruction'] },
+      outputSchema: {
+        type: 'object',
+        properties: { ok: { type: 'boolean' } },
+      },
+    });
+    const root = options.skillAddDir!;
+    const mcp = JSON.parse(
+      await readFile(join(root, '.agents', 'mcp_config.json'), 'utf8'),
+    );
+    expect(mcp).toEqual({
+      mcpServers: {
+        selected: {
+          command: 'example',
+          args: ['serve'],
+        },
+      },
+    });
+    const rule = await readFile(
+      join(root, '.agents', 'rules', 'dreamux.md'),
+      'utf8',
+    );
+    expect(rule).toBe('---\ntrigger: always_on\n---\nstructured instruction\n');
+  });
+
   it('omits --add-dir when Core supplies no skills', async () => {
     const { context } = await fixture();
     const options = await prepareNativeCustomizations({
