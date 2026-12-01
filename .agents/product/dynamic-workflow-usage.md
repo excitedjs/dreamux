@@ -431,6 +431,7 @@ describes where they are enforced without duplicating the values.
 |---|---|---|
 | Codex | `turn/start.outputSchema` | Per turn |
 | Claude Code | `--json-schema` | Per spawned session |
+| Antigravity | `--json-schema` (resident `stream-json`, root `"type": "object"`) | Per spawned session |
 
 Unsupported `schema` fails that `agent()` call loudly. Dreamux does not emulate
 schema validation in prompts or silently degrade to free-form text. A built-in

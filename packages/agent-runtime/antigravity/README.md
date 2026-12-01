@@ -51,9 +51,15 @@ fresh tmux runtime publishes its real id on first input before confirming native
 admission. The native full transcript supplies live evidence and bounded cold
 activity reads.
 
-The neutral `outputSchema` capability is unsupported and fails at runtime
-creation with `UnsupportedAgentRuntimeFeatureError`; no prompt-only emulation or
-transport fallback is used.
+The neutral `outputSchema` capability is supported for root schemas declaring
+`"type": "object"` (matching `agy --json-schema` validation) without changing
+`transport` configuration: when `outputSchema` is present, runtime creation
+launches a resident `agy --input-format stream-json --output-format stream-json
+--json-schema` session using the same provider-cache `.agents` `--add-dir`
+injection as `tmux`, publishes the native conversation id, and fails loudly if
+the schema root is not `"type": "object"` or a `SUCCESS` result omits
+`structured_output`. No prompt-only emulation or free-form text fallback is
+used.
 
 ## Boundary
 

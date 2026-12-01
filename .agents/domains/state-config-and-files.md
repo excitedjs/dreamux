@@ -42,8 +42,8 @@ dispatcher workspace.
 
 The external Antigravity provider owns a rebuildable `.agents` customization
 view below the host-supplied runtime cache directory. It contains symlinks to
-Core-selected skills, and for tmux the Core-selected `mcp_config.json` and
-append-only role rules. The view is rebuilt on each launch and passed through
+Core-selected skills, and for tmux and structured-output `stream-json` runs the
+Core-selected `mcp_config.json` and append-only role rules. The view is rebuilt on each launch and passed through
 `--add-dir`; no Dreamux custom-agent profile is written and user skill/global
 configuration directories are not edited. Native conversations and full
 transcripts remain agy-owned under `~/.gemini/antigravity-cli/`, and Dreamux only

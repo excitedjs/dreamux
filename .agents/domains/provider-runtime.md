@@ -1285,8 +1285,13 @@ totals. For streamed `agent_thought_chunk` and `agent_message_chunk` updates
 where agy structurally omits `messageId`, `AcpActivity` allocates monotonic
 process-local live display block ids solely for live display grouping (never
 persisted or used by cold reads), and `acp/tool-display.ts` maps Antigravity's
-built-in and MCP tools plus plain-text tool results. Neutral `outputSchema` is
-rejected at provider creation.
+built-in and MCP tools plus plain-text tool results. When a create context
+carries `outputSchema`, `provider.ts` validates root `"type": "object"` (failing
+loudly with `UnsupportedAgentRuntimeFeatureError('outputSchema')` otherwise),
+materializes additive `.agents/` skills, MCP config, and role rules via
+`--add-dir`, and runs `StreamJsonRuntime` over resident
+`agy --input-format stream-json --output-format stream-json --json-schema`
+without altering `config.transport`.
 
 Source:
 
@@ -1296,6 +1301,8 @@ Source:
 - `/packages/agent-runtime/antigravity/src/acp/runtime.ts`
 - `/packages/agent-runtime/antigravity/src/acp/activity.ts`
 - `/packages/agent-runtime/antigravity/src/acp/tool-display.ts`
+- `/packages/agent-runtime/antigravity/src/stream-json/protocol.ts`
+- `/packages/agent-runtime/antigravity/src/stream-json/runtime.ts`
 - `/packages/agent-runtime/antigravity/src/transcript/reader.ts`
 
 ## Invariants
