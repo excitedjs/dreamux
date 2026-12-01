@@ -556,7 +556,7 @@ if (process.env.FAKE_PI_STARTUP_DIALOG !== '1') {
             },
           });
           if (process.env.FAKE_PI_EXIT_AFTER_STATS === '1') {
-            setTimeout(() => process.exit(1), 5);
+            process.stdout.write('', () => process.exit(1));
           }
         } else if (cmd.type === 'prompt') {
           void handlePrompt(cmd);

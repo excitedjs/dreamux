@@ -213,8 +213,9 @@ describe('PiRuntime contract', () => {
           publish: async (update) => {
             h.states.push(update);
             if (update.kind === 'session') {
-              // Give the child time to exit right after stats while session publish is pending.
-              await new Promise((r) => setTimeout(r, 80));
+              // Give the child (including Windows cmd.exe wrapper) time to exit
+              // right after stats while session publish is still pending.
+              await new Promise((r) => setTimeout(r, 500));
             }
           },
         },

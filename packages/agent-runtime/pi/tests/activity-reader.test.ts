@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtemp,
   open,
+  realpath,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -145,7 +146,7 @@ describe('readPiRecentActivity', () => {
       { sessionId: id, limit: 2, includeTools: true },
       context,
     );
-    expect(page1.transcriptPath).toBe(filePath);
+    expect(page1.transcriptPath).toBe(await realpath(filePath));
     expect(page1.truncated).toBe(false);
     expect(page1.records).toEqual([
       {
