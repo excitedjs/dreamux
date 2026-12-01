@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import { allocateCodexSocketPath } from './internal/socket.js';
 
 import type {
   AgentRuntime,
@@ -239,20 +238,9 @@ export class CodexRuntime implements AgentRuntime {
       );
     }
     const cwd = this.deps.cwd;
-    const transport =
-      globalThis.process.platform === 'win32'
-        ? {}
-        : {
-            socketPath: allocateCodexSocketPath(
-              this.paths.runtimeSocketDirs(),
-              this.dispatcherId,
-            ),
-          };
     const codexLogDir = join(this.paths.logsDir(), 'codex-app-server');
     const process = new CodexProcess({
-      ...transport,
       cwd,
-      stdoutLogPath: join(codexLogDir, `${this.dispatcherId}.log`),
       stderrLogPath: join(codexLogDir, `${this.dispatcherId}.stderr.log`),
       binPath: this.deps.codexBinPath,
       extraArgs: this.deps.extraArgs,
@@ -642,7 +630,7 @@ export class CodexRuntime implements AgentRuntime {
 
   private handleClientClose(reason: Error): void {
     this.scheduleRestart(
-      `codex app-server websocket closed: ${reason.message}`,
+      `codex app-server connection closed: ${reason.message}`,
     );
   }
 

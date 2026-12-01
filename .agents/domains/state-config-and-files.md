@@ -586,10 +586,11 @@ lock remains a filesystem file. Before admitting Commands, startup gives the
 pipe a protected current-user DACL. The default Windows pipe ACL is not used
 as an owner-only guarantee. Different Dreamux roots have different endpoints.
 
-Codex uses private child stdio on Windows and allocates no runtime Unix socket;
-the Windows host does not sweep Unix socket roots. On POSIX, runtime sockets
-are fresh, random per start, and live only in process memory. Allocation
-prefers `$XDG_RUNTIME_DIR/dreamux/sockets/`, then
+Codex uses private child `stdio://` pipes on all platforms and allocates no
+runtime Unix socket. The Windows host does not sweep Unix socket roots; on
+POSIX, providers that still require volatile runtime sockets (such as
+Antigravity's tmux mode) allocate fresh random paths per start that live only
+in process memory. Allocation prefers `$XDG_RUNTIME_DIR/dreamux/sockets/`, then
 `~/.dreamux/run/sockets/`, then a private per-user OS temp directory; shared
 `/tmp` and `/var/tmp` are not valid socket roots. Runtime directories use
 `0700` on POSIX and a protected current-user DACL on Windows.
@@ -625,8 +626,8 @@ Source:
 `~/.dreamux/logs/` is diagnostics, not durable state, and is split by component:
 the server log `dreamux-server.log`, per-dispatcher Channel diagnostics under
 `channel/`, and Dynamic Workflow lifecycle logs under `workflow/`. A runtime
-composes its own subpaths under the same root — Codex app-server logs use
-`logs/codex-app-server/<dispatcher>.log`. Host logging is pino JSON through
+composes its own subpaths under the same root — Codex app-server stderr logs use
+`logs/codex-app-server/<dispatcher>.stderr.log`. Host logging is pino JSON through
 `platform/logger.ts`; message bodies are not logged and secrets are redacted.
 
 There is deliberately no per-server MCP log. A shim is launched with a socket

@@ -67,13 +67,10 @@ import { createCodexAgentRuntimeProvider } from '@excitedjs/agent-runtime-codex'
 ```
 
 The provider accepts `restartBackoffBaseMs` and `restartBackoffMaxMs` options.
-It constructs the native process and RPC client directly. Linux and macOS use a
-private Unix socket: each start allocates a fresh socket from the neutral path
-capability. Windows uses Codex's native `stdio://` transport over the supervised
-child's stdin/stdout pipes, without a network listener or socket path. Both
-transports share initialization, thread continuity, turn handling, and restart
-semantics. Protocol stdout is not logged on Windows; stderr remains the child
-diagnostic log.
+It constructs the native process and RPC client directly. All platforms use
+Codex's native `stdio://` transport over the supervised child's stdin/stdout
+pipes, without a network listener or Unix socket path. Protocol stdout is not
+logged; stderr remains the child diagnostic log.
 
 On Windows the default Codex home is the operating system account's `.codex`
 directory, matching native Codex. Set `CODEX_HOME` for an explicit override;

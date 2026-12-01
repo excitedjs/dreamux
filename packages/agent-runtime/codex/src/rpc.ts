@@ -1,10 +1,5 @@
 /**
- * Codex app-server JSON-RPC client over WebSocket or private child stdio.
- *
- * Adapted from claudemux's `plugins/claudemux/core/src/engines/codex/rpc.ts`
- * (excitedjs/dreamux#2 "key code-reuse conclusions"). Two differences:
- *   - uses the public `ws` npm package instead of the vendored `#ws`;
- *   - replaces the `codex-protocol` import with the in-tree `./types.ts`.
+ * Codex app-server JSON-RPC client over private child stdio pipes.
  *
  * The wire envelope codex emits is *not* strict JSON-RPC 2.0 — the
  * `jsonrpc` version field is omitted. Frame routing is by structural probe:
@@ -13,9 +8,11 @@
  *   - id + result|error    → response
  */
 
-import { createInterface } from 'node:readline';
+import {
+  createInterface,
+  type Interface as ReadlineInterface,
+} from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import WebSocket from 'ws';
 
 import type {
   ErrResponseEnvelope,
@@ -26,10 +23,10 @@ import type {
   ServerRequest,
 } from './types.js';
 
-export type CodexRpcClientOptions =
-  | { socketPath: string }
-  | { url: string }
-  | { stdio: { stdin: Writable; stdout: Readable } };
+export interface CodexRpcClientOptions {
+  stdin: Writable;
+  stdout: Readable;
+}
 
 export type NotificationHandler = (notif: ServerNotification) => void;
 export type ServerRequestHandler = (req: ServerRequest) => Promise<unknown>;
@@ -40,8 +37,9 @@ export type CloseHandler = (reason: Error) => void;
  * One instance per Dispatcher; lifetime matches the dispatcher runtime.
  */
 export class CodexRpcClient {
-  private readonly sendFrame: (frame: string) => void;
-  private readonly closeTransport: () => void;
+  private readonly stdin: Writable;
+  private readonly stdout: Readable;
+  private readonly lines: ReadlineInterface;
   private readonly pending = new Map<
     number,
     { resolve: (v: unknown) => void; reject: (e: Error) => void }
@@ -56,68 +54,31 @@ export class CodexRpcClient {
     );
   };
   private nextId = 1;
-  private readonly opened: Promise<void>;
-  private rejectOpened: ((error: Error) => void) | null = null;
   private closed = false;
+  private transportClosed = false;
   private closeReason: Error | null = null;
 
   constructor(opts: CodexRpcClientOptions) {
-    if ('stdio' in opts) {
-      const { stdin, stdout } = opts.stdio;
-      const lines = createInterface({ input: stdout, crlfDelay: Infinity });
-      this.opened = Promise.resolve();
-      this.sendFrame = (frame) => {
-        stdin.write(`${frame}\n`, (error) => {
-          if (error) this.tearDown(error);
-        });
-      };
-      this.closeTransport = () => {
-        lines.close();
-        stdin.end();
-        stdout.destroy();
-      };
-      lines.on('line', (line) => this.onFrame(line));
-      lines.once('close', () =>
-        this.tearDown(new Error('codex daemon closed the connection')),
-      );
-      lines.on('error', (error) => this.tearDown(error));
-      stdin.on('error', (error) => this.tearDown(error));
-      if (stdin.destroyed || stdout.destroyed || stdout.readableEnded) {
-        this.tearDown(new Error('codex daemon closed the connection'));
-      }
-      return;
-    }
-    // `perMessageDeflate: false` is load-bearing — the codex app-server's
-    // WebSocket upgrade is strict about Sec-WebSocket-Extensions and would
-    // reject the `ws` package's default permessage-deflate proposal.
-    // Verified empirically against codex 0.133.0 by claudemux.
-    const wsOpts = { perMessageDeflate: false };
-    const ws = new WebSocket(
-      'socketPath' in opts ? `ws+unix://${opts.socketPath}` : opts.url,
-      wsOpts,
-    );
-    this.sendFrame = (frame) => ws.send(frame);
-    this.closeTransport = () => ws.terminate();
+    this.stdin = opts.stdin;
+    this.stdout = opts.stdout;
+    this.lines = createInterface({ input: this.stdout, crlfDelay: Infinity });
 
-    this.opened = new Promise<void>((res, rej) => {
-      this.rejectOpened = rej;
-      ws.once('open', () => {
-        this.rejectOpened = null;
-        res();
-      });
-      ws.once('error', (e) =>
-        rej(e instanceof Error ? e : new Error(String(e))),
-      );
-    });
-    void this.opened.catch(() => undefined);
-
-    ws.on('message', (data) => this.onFrame(data.toString('utf8')));
-    ws.on('close', () =>
+    this.lines.on('line', (line) => this.onFrame(line));
+    this.lines.once('close', () =>
       this.tearDown(new Error('codex daemon closed the connection')),
     );
-    ws.on('error', (e) =>
-      this.tearDown(e instanceof Error ? e : new Error(String(e))),
-    );
+    this.lines.on('error', (error) => this.tearDown(error, true));
+    this.stdin.on('error', (error) => this.tearDown(error, true));
+    this.stdout.on('error', (error) => this.tearDown(error, true));
+
+    if (
+      this.stdin.destroyed ||
+      this.stdin.writableEnded ||
+      this.stdout.destroyed ||
+      this.stdout.readableEnded
+    ) {
+      this.tearDown(new Error('codex daemon closed the connection'), true);
+    }
   }
 
   ready(): Promise<void> {
@@ -126,7 +87,7 @@ export class CodexRpcClient {
         this.closeReason ?? new Error('codex client closed'),
       );
     }
-    return this.opened;
+    return Promise.resolve();
   }
 
   onNotification(handler: NotificationHandler): () => void {
@@ -157,7 +118,7 @@ export class CodexRpcClient {
   }
 
   request<R = unknown>(method: string, params: unknown): Promise<R> {
-    if (this.closed) {
+    if (this.closed || this.stdin.destroyed || this.stdin.writableEnded) {
       return Promise.reject(
         this.closeReason ?? new Error('codex client closed'),
       );
@@ -183,7 +144,7 @@ export class CodexRpcClient {
    * uses these for the `initialized` handshake confirmation, among others.
    */
   notify(method: string, params: unknown): void {
-    if (this.closed) {
+    if (this.closed || this.stdin.destroyed || this.stdin.writableEnded) {
       throw this.closeReason ?? new Error('codex client closed');
     }
     const envelope = { method, params };
@@ -191,11 +152,17 @@ export class CodexRpcClient {
   }
 
   close(): void {
-    this.tearDown(new Error('codex client closed by caller'));
-    this.closeTransport();
+    this.tearDown(new Error('codex client closed by caller'), true);
+  }
+
+  private sendFrame(frame: string): void {
+    this.stdin.write(`${frame}\n`, (error) => {
+      if (error) this.tearDown(error, true);
+    });
   }
 
   private onFrame(text: string): void {
+    if (this.closed) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -204,11 +171,12 @@ export class CodexRpcClient {
         new Error(
           `codex daemon sent a non-JSON frame: ${(e as Error).message}`,
         ),
+        true,
       );
       return;
     }
     if (typeof parsed !== 'object' || parsed === null) {
-      this.tearDown(new Error('codex daemon sent a non-object envelope'));
+      this.tearDown(new Error('codex daemon sent a non-object envelope'), true);
       return;
     }
     const env = parsed as Record<string, unknown>;
@@ -220,7 +188,10 @@ export class CodexRpcClient {
 
     if (hasMethod && hasId) {
       this.handleServerRequest(env as unknown as ServerRequest).catch((err) =>
-        this.tearDown(err instanceof Error ? err : new Error(String(err))),
+        this.tearDown(
+          err instanceof Error ? err : new Error(String(err)),
+          true,
+        ),
       );
     } else if (hasMethod) {
       this.dispatchNotification(env as unknown as ServerNotification);
@@ -229,6 +200,7 @@ export class CodexRpcClient {
     } else {
       this.tearDown(
         new Error('codex daemon sent envelope with neither id nor method'),
+        true,
       );
     }
   }
@@ -257,23 +229,41 @@ export class CodexRpcClient {
   private async handleServerRequest(env: ServerRequest): Promise<void> {
     try {
       const result = await this.serverReqHandler(env);
+      if (this.closed) return;
       const reply: OkResponseEnvelope = { id: env.id, result };
       this.sendFrame(JSON.stringify(reply));
     } catch (e) {
+      if (this.closed) return;
       const message = e instanceof Error ? e.message : String(e);
       const reply: ErrResponseEnvelope = { id: env.id, error: { message } };
       this.sendFrame(JSON.stringify(reply));
     }
   }
 
-  private tearDown(reason: Error): void {
+  private tearDown(reason: Error, closeTransport = false): void {
     if (this.closed) return;
     this.closed = true;
     this.closeReason = reason;
-    this.rejectOpened?.(reason);
-    this.rejectOpened = null;
     for (const { reject } of this.pending.values()) reject(reason);
     this.pending.clear();
+    if (closeTransport && !this.transportClosed) {
+      this.transportClosed = true;
+      try {
+        this.lines.close();
+      } catch {
+        // Best-effort stream teardown.
+      }
+      try {
+        this.stdin.end();
+      } catch {
+        // Best-effort stream teardown.
+      }
+      try {
+        this.stdout.destroy();
+      } catch {
+        // Best-effort stream teardown.
+      }
+    }
     for (const handler of this.closeHandlers) {
       try {
         handler(reason);
@@ -281,5 +271,6 @@ export class CodexRpcClient {
         // Close observers are cleanup hooks; one throw must not mask teardown.
       }
     }
+    this.closeHandlers.length = 0;
   }
 }

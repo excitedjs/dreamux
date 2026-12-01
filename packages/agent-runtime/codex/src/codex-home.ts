@@ -5,50 +5,29 @@
  * This is the codex-engine readiness check: it validates that the Codex home a
  * runtime will actually use (its `extra_env`'s `CODEX_HOME` override, or else
  * `~/.codex` — see `paths.ts`'s `resolveCodexHomeDir`) exists, parses its
- * `config.toml`, carries usable auth, and that the representative app-server
- * socket placement is sane. It is codex-specific and carries NO `~/.dreamux`
- * knowledge — the host's socket placement arrives as a neutral sample
- * (`socketPath`) computed from the path context's `runtimeSocketDirs()`.
+ * `config.toml`, and carries usable auth. It is codex-specific and carries NO
+ * `~/.dreamux` knowledge.
  */
 import { readFile } from 'node:fs/promises';
-import { join, normalize, sep } from 'node:path';
+import { join } from 'node:path';
 
 import { parse as parseToml, TomlError } from 'smol-toml';
 
-import {
-  DREAMUX_UNIX_SOCKET_PATH_MAX_BYTES,
-  pathExists,
-  unixSocketPathFitsBudget,
-} from '@excitedjs/dreamux-utils';
+import { pathExists } from '@excitedjs/dreamux-utils';
 import type { DreamuxEnvironment } from '@excitedjs/dreamux-types';
 
 import { resolveCodexHomeDir } from './paths.js';
-
-export const DISPATCHER_APP_SERVER_SOCKET_PATH_MAX_BYTES =
-  DREAMUX_UNIX_SOCKET_PATH_MAX_BYTES;
 
 export interface DispatcherCodexHomeDoctorContext {
   dispatcherId: string;
   codexHome: string;
   configPath: string;
-  /**
-   * A representative socket allocation (issue #182: sockets are random per
-   * start, so this is a sample of the policy, not the path a runtime will
-   * bind). Doctor checks placement (never shared /tmp) and the path budget. An
-   * empty string skips the socket checks (for example, Windows uses stdio).
-   */
-  socketPath: string;
 }
 
 export interface DispatcherCodexHomeDoctorResult {
   ok: boolean;
   errors: string[];
   context: DispatcherCodexHomeDoctorContext;
-}
-
-interface DoctorContextOptions {
-  /** Representative socket sample (from the path context's `runtimeSocketDirs()`). */
-  socketPath?: string;
 }
 
 interface DoctorOptions {
@@ -65,14 +44,12 @@ interface DoctorOptions {
 export function dispatcherCodexHomeDoctorContext(
   dispatcherId: string,
   env: DreamuxEnvironment,
-  options: DoctorContextOptions = {},
 ): DispatcherCodexHomeDoctorContext {
   const codexHome = resolveCodexHomeDir(env);
   return {
     dispatcherId,
     codexHome,
     configPath: join(codexHome, 'config.toml'),
-    socketPath: options.socketPath ?? '',
   };
 }
 
@@ -100,20 +77,6 @@ export async function validateDispatcherCodexHome(
 
   if (!(await pathExists(context.codexHome))) {
     errors.push(`missing Codex home directory: ${context.codexHome}`);
-  }
-  // The caller omits the socket sample when the transport uses no socket.
-  if (context.socketPath !== '') {
-    if (isTmpPath(context.socketPath)) {
-      errors.push(
-        `dispatcher app-server socket must not be under /tmp: ${context.socketPath}`,
-      );
-    }
-    if (!unixSocketPathFitsBudget(context.socketPath)) {
-      const bytes = Buffer.byteLength(context.socketPath, 'utf8');
-      errors.push(
-        `dispatcher app-server socket path is too long for Unix sockets (${bytes} bytes > ${DISPATCHER_APP_SERVER_SOCKET_PATH_MAX_BYTES} safe bytes): ${context.socketPath}`,
-      );
-    }
   }
   // The bundled dispatcher skill is no longer symlinked into the workspace
   // (issue #209 slice 6); core injects it at runtime by role via
@@ -179,11 +142,6 @@ function providerCarriesAuth(
 
 function isSet(value: string | undefined): boolean {
   return value !== undefined && value.trim() !== '';
-}
-
-function isTmpPath(path: string): boolean {
-  const normalized = normalize(path);
-  return normalized === '/tmp' || normalized.startsWith(`/tmp${sep}`);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

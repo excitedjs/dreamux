@@ -1,46 +1,37 @@
 /**
  * Codex app-server child process supervisor.
  *
- * Heavily simplified from claudemux's
- * `plugins/claudemux/core/src/engines/codex/supervisor.ts`. Differences:
- *   - one process per Dispatcher, owned in-memory (no /tmp registry)
- *   - no IPC bridge subprocess (the server owns its transport)
- *   - no spawn lock / borrow lock (Dispatcher is the single owner)
- *   - lifecycle bound to CodexRuntime, not a CLI invocation
+ * One process per CodexRuntime; lifecycle bound to the runtime. Spawns
+ * `<bin> app-server --listen stdio://` and hands its private stdin/stdout
+ * pipes to `CodexRpcClient`, avoiding Unix socket path limits and filesystem
+ * rendezvous endpoints across all platforms.
  *
  * Issue #2 "implementation pitfalls": codex CLI is a node wrapper that spawns
  * the Rust binary as a child. Reap must terminate the whole process tree,
  * including the native child, through the shared platform supervisor.
  */
 
-import { mkdir, open, rm, stat } from 'node:fs/promises';
+import { mkdir, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
   ensureOwnerOnlyDir,
   ensureOwnerOnlyFile,
-  isProcessAlive,
   removeEmptyLogFile,
   SupervisedChild,
 } from '@excitedjs/dreamux-utils';
 import type { CodexRpcClientOptions } from './rpc.js';
 
 export interface CodexProcessOptions {
-  /** Unix socket path, or omitted for private stdio transport on Windows. */
-  socketPath?: string;
   /** Working directory for the daemon. */
   cwd: string;
-  /** Where to log stdout. */
-  stdoutLogPath: string;
   /** Where to log stderr. */
   stderrLogPath: string;
   /** Codex binary path, already resolved by `bin.ts`'s `resolveCodexBinPath`. */
   binPath: string;
-  /** Extra args after `app-server --listen <transport>`. */
+  /** Extra args after `app-server --listen stdio://`. */
   extraArgs?: string[];
   /** Environment for the daemon. */
   env?: NodeJS.ProcessEnv;
-  /** Ready-probe timeout in ms (how long to wait for the socket to appear). */
-  readyTimeoutMs?: number;
 }
 
 export interface CodexProcessExit {
@@ -52,7 +43,6 @@ export type CodexProcessExitHandler = (exit: CodexProcessExit) => void;
 
 /** A handle to one running codex app-server child process. */
 export class CodexProcess {
-  readonly socketPath: string | undefined;
   readonly cwd: string;
   private supervisor: SupervisedChild | null = null;
   private connection: CodexRpcClientOptions | null = null;
@@ -64,7 +54,6 @@ export class CodexProcess {
   private readonly exitHandlers: CodexProcessExitHandler[] = [];
 
   constructor(private readonly opts: CodexProcessOptions) {
-    this.socketPath = opts.socketPath;
     this.cwd = opts.cwd;
   }
 
@@ -83,7 +72,7 @@ export class CodexProcess {
     this.exitHandlers.push(handler);
   }
 
-  /** Spawn the daemon and resolve once its transport is available. */
+  /** Spawn the daemon and resolve once its stdio transport is available. */
   async start(): Promise<void> {
     if (this.supervisor !== null || this.startTask !== null) {
       throw new Error('CodexProcess.start: already started');
@@ -100,48 +89,22 @@ export class CodexProcess {
 
   private async startProcess(): Promise<void> {
     const binPath = this.opts.binPath;
-    const socketPath = this.opts.socketPath;
     const args = [
       'app-server',
       '--listen',
-      socketPath === undefined ? 'stdio://' : `unix://${socketPath}`,
+      'stdio://',
       ...(this.opts.extraArgs ?? []),
     ];
 
-    // The socket dir is a private runtime root (issue #182): owner-only, so
-    // other local users can never reach the rendezvous endpoint. Enforce it
-    // even when the dir already exists with a permissive mode.
-    if (socketPath !== undefined) {
-      await ensureOwnerOnlyDir(dirname(socketPath));
-    }
     await mkdir(this.opts.cwd, { recursive: true });
-    await ensureOwnerOnlyDir(dirname(this.opts.stdoutLogPath));
-    // Stale socket from a previous crashed run would otherwise prevent
-    // the daemon from binding.
-    if (socketPath !== undefined) {
-      try {
-        await rm(socketPath, { force: true });
-      } catch {
-        /* ignore — bind will fail loudly if it really is busy */
-      }
-    }
+    await ensureOwnerOnlyDir(dirname(this.opts.stderrLogPath));
 
-    // Open the log files as FileHandles and hand their fds to the child's
-    // stdio. The handles are kept in locals (referenced by the finally below)
-    // so they cannot be garbage-collected — and thus closed out from under the
-    // child — between open and spawn. They are closed once the child owns the
-    // inherited fds, matching the previous openSync/closeSync timing.
+    // Open the stderr log as a FileHandle and hand its fd to the child. Keeping
+    // the handle in a local prevents GC from closing it before spawn; it is
+    // closed once the child owns the inherited fd. Stdout carries protocol
+    // envelopes rather than logs.
     const logHandles: Array<Awaited<ReturnType<typeof open>>> = [];
     try {
-      // With stdio transport stdout carries protocol envelopes, not logs.
-      const stdoutHandle =
-        socketPath === undefined
-          ? null
-          : await open(this.opts.stdoutLogPath, 'a', 0o600);
-      if (stdoutHandle !== null) {
-        logHandles.push(stdoutHandle);
-        await ensureOwnerOnlyFile(this.opts.stdoutLogPath);
-      }
       const stderrHandle = await open(this.opts.stderrLogPath, 'a', 0o600);
       logHandles.push(stderrHandle);
       await ensureOwnerOnlyFile(this.opts.stderrLogPath);
@@ -153,10 +116,7 @@ export class CodexProcess {
         options: {
           cwd: this.opts.cwd,
           env: this.opts.env ?? process.env,
-          stdio:
-            stdoutHandle === null
-              ? ['pipe', 'pipe', stderrHandle.fd]
-              : ['ignore', stdoutHandle.fd, stderrHandle.fd],
+          stdio: ['pipe', 'pipe', stderrHandle.fd],
         },
       });
       supervisor.onError(() => {
@@ -181,18 +141,10 @@ export class CodexProcess {
         this.assertStartAllowed();
         const pid = child.pid!;
         this._pid = pid;
-        if (socketPath === undefined) {
-          this.connection = {
-            stdio: { stdin: child.stdin!, stdout: child.stdout! },
-          };
-        } else {
-          await waitForSocket(
-            socketPath,
-            pid,
-            this.opts.readyTimeoutMs ?? 10000,
-          );
-          this.connection = { socketPath };
+        if (child.stdin === null || child.stdout === null) {
+          throw new Error('CodexProcess.start: child stdio pipes unavailable');
         }
+        this.connection = { stdin: child.stdin, stdout: child.stdout };
         this.assertStartAllowed();
       } catch (error) {
         try {
@@ -206,8 +158,8 @@ export class CodexProcess {
         throw error;
       }
     } finally {
-      // The child already inherited these descriptors. Parent-side close
-      // errors cannot make a successfully supervised child unowned.
+      // The child already inherited this descriptor. Parent-side close errors
+      // cannot make a successfully supervised child unowned.
       await Promise.all(
         logHandles.map((handle) => handle.close().catch(() => undefined)),
       );
@@ -238,17 +190,8 @@ export class CodexProcess {
   private async terminateSpawnedProcess(): Promise<void> {
     const supervisor = this.supervisor;
     await supervisor?.stop();
-    if (this.opts.socketPath !== undefined) {
-      try {
-        await rm(this.opts.socketPath, { force: true });
-      } catch {
-        /* best effort */
-      }
-    }
-    // The child has exited, so its inherited stdout/stderr fds are released.
-    // Drop the log files if the child produced no output — normal Codex traffic
-    // flows over the socket, so they are usually empty (issue #182 logs stage).
-    await removeEmptyLogFile(this.opts.stdoutLogPath);
+    // The child has exited, so its inherited stderr fd is released. Drop the
+    // log file when empty (issue #182 logs stage).
     await removeEmptyLogFile(this.opts.stderrLogPath);
     if (this.supervisor === supervisor) {
       this.supervisor = null;
@@ -262,29 +205,4 @@ export class CodexProcess {
       throw new Error('CodexProcess.start: stopped during start');
     }
   }
-}
-
-async function waitForSocket(
-  path: string,
-  pid: number,
-  timeoutMs: number,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const st = await stat(path);
-      if (st.isSocket()) return;
-    } catch {
-      /* not bound yet or race; keep polling */
-    }
-    if (!isProcessAlive(pid)) {
-      throw new Error(
-        `codex daemon (pid ${pid}) exited before binding ${path}`,
-      );
-    }
-    await new Promise<void>((r) => setTimeout(r, 25));
-  }
-  throw new Error(
-    `codex daemon (pid ${pid}) did not bind ${path} within ${timeoutMs}ms`,
-  );
 }

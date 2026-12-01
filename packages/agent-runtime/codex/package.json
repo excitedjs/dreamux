@@ -44,13 +44,11 @@
   "dependencies": {
     "@excitedjs/dreamux-types": "workspace:*",
     "@excitedjs/dreamux-utils": "workspace:*",
-    "smol-toml": "^1.6.1",
-    "ws": "^8.18.0"
+    "smol-toml": "^1.6.1"
   },
   "devDependencies": {
     "@excitedjs/eslint-config": "workspace:*",
     "@types/node": "^22.10.0",
-    "@types/ws": "^8.5.13",
     "eslint": "^9.39.0",
     "prettier": "^3.9.9",
     "typescript": "^5.7.0",

@@ -8,6 +8,7 @@
  * `turn/completed` / `error` notification stream. Nothing here knows about
  * Dreamux core; that is exactly the seam CodexRuntime is supposed to hide.
  */
+import { PassThrough } from 'node:stream';
 import type {
   NotificationHandler,
   ServerRequestHandler,
@@ -381,7 +382,10 @@ export class FakeCodexRpcClient {
 
 /** A scriptable fake of `CodexProcess`'s public surface. */
 export class FakeCodexProcess {
-  readonly connectionOptions = { url: 'ws://fake-codex' };
+  readonly connectionOptions = {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+  };
   reapCalls = 0;
   startCalls = 0;
   private exitHandlers: Array<

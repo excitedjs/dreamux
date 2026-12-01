@@ -49,19 +49,16 @@ export interface HandshakeOptions {
   capabilities?: InitializeCapabilities | null;
   /**
    * Hard ceiling on how long to wait for the daemon's InitializeResponse
-   * before failing the handshake. Without this, a codex that accepts the
-   * WebSocket upgrade but never replies (hang, crash mid-response, wrong
-   * protocol version, …) would deadlock dispatcher startup indefinitely,
-   * blocking both server boot and any retry path. Default: 10_000 ms,
-   * which matches the spawn-readiness budget in CodexProcess.
+   * before failing the handshake. Without this, a codex that starts but never
+   * replies (hang, crash mid-response, wrong protocol version, …) would
+   * deadlock dispatcher startup indefinitely, blocking both server boot and any
+   * retry path. Default: 10_000 ms.
    */
   timeoutMs?: number | undefined;
 }
 
 /**
  * Default cap on the initialize round-trip. See HandshakeOptions.timeoutMs.
- * 10s mirrors CodexProcess's spawn ready-probe so a hung handshake doesn't
- * outlive the codex spawn that produced it.
  */
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 
