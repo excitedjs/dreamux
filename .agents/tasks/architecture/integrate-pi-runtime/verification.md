@@ -8,15 +8,15 @@
 | `node common/scripts/install-run-rush.js build` | Pass | 11/11 packages built cleanly (including `@excitedjs/agent-runtime-pi`). |
 | `node common/scripts/install-run-rush.js lint` | Pass | 11/11 packages passed ESLint (including no-sync-IO, provider import boundary, and 700-line cap) and Prettier. |
 | `node common/scripts/install-run-rush.js typecheck:tests` | Pass | 10/10 packages with tests passed strict test typechecking (including `exactOptionalPropertyTypes`). |
-| `cd packages/agent-runtime/pi && ./node_modules/.bin/vitest run` | Pass | 9/9 test files, 57/57 tests passed after Round 3 review fixes (covering Round 1 B1–B11/N1/N2/N4, Round 2 R2-B1–R2-B5/R2-N1–R2-N3, and Round 3 R3-B1–R3-B3/R3-N1–R3-N2). |
+| `cd packages/agent-runtime/pi && ./node_modules/.bin/vitest run` | Pass | 9/9 test files, 64/64 tests passed (including Round 1–3 regressions, `outputSchema` terminating-tool unit/runtime tests, and Devbox PR #500 review regressions). |
+| Live `@earendil-works/pi-coding-agent@1.7.0` E2E smoke test | Pass | 7/7 live checks passed against real `pi 1.7.0` binary and live model API: diagnostic version gate (`0.74.2` rejected, `1.7.0` passed), fresh session + real turn + `token.usage`, cold `readRecentActivity` on Pi v3 JSONL, exact resume + context recall, `outputSchema` object root, `outputSchema` array root (wrapper/unwrap), and real stdio MCP server injection (`dreamux-probe` direct tool call) coexisting with `outputSchema`. |
 | `node common/scripts/install-run-rush.js test` (initial full run) | Partial (9/10 packages passed) | `@excitedjs/dreamux` and all non-tmux packages passed. Unrelated `@excitedjs/agent-runtime-antigravity` `tests/tmux-runtime.test.ts` (13 cases) fails locally because `tmux` is not installed in this Linux container. |
 
 ## Coverage Limits and Residual Risks
 
-- **No live `pi` CLI / LLM end-to-end run on this host**: `@earendil-works/pi-coding-agent` (`pi`) is not installed and no live Pi provider credentials are present in this environment. Runtime contract tests run against `packages/agent-runtime/pi/tests/helpers/fake-pi-rpc.mjs`, written directly from inspected `@earendil-works/pi-coding-agent@1.7.0` compiled runtime source. Real `pi` CLI startup, MCP stdio tool round-trips, and live model streaming remain unverified until tested on an environment with `pi >= 1.1.0` installed.
 - **No `tmux` binary in this local container**: Unrelated Antigravity tmux tests could not execute locally; CI runs on a runner with `tmux`.
 - **Empty-session resume**: Pi flushes a new `.jsonl` file only upon the first user/assistant message (`_hasConversation()`), so resuming a session that stopped before receiving any prompt fails loud as a missing session rather than silently creating a fresh session.
-- **Structured output (`outputSchema`)**: Unsupported by Pi CLI/RPC and rejected loudly at `createRuntime` with `UnsupportedAgentRuntimeFeatureError`.
+- **Structured output (`outputSchema`)**: Implemented via Pi's official terminating-tool extension pattern (`dreamux_structured_output` with `constrainedSampling: { type: "json_schema", strict: "prefer" }` and `terminate: true`, ratified 2026-12-01). Turns ending without calling `dreamux_structured_output` fail loudly.
 - **Mid-session extension session switches (B7b, deferred)**: Pi RPC emits no session-switch event when an optional custom extension calls `ctx.newSession()` or `ctx.switchSession()` (such as Pi's optional `examples/extensions/handoff.ts`). Dreamux retains the startup session identity.
 - **Background `entry_appended` token usage (N3, deferred)**: Standalone background `usage` entries forwarded by Pi via `entry_appended` (such as cache warming) are currently ignored during live runs and are reflected on the next restart's `get_session_stats` seed (operator ruling 2026-12-01: auxiliary display info, no per-turn async polling needed).
 
@@ -99,6 +99,24 @@ accept the current implementation, document both Pi RPC protocol boundaries in
 `packages/agent-runtime/pi/README.md` Known Limitations and this verification
 record without adding speculative queue-mirroring state machinery, and proceed
 to knowledge closeout and PR delivery.
+
+### External PR #500 Review Dispositions (Devbox)
+
+External review by Devbox on
+[PR #500](https://github.com/excitedjs/dreamux/pull/500) returned **Request
+Changes** with 2 blocking items, 4 non-blocking edge cases, and 3 nits (and
+explicitly rejected adding an `extra_args` parser consistent with R2-B6). All 9
+actionable items were fixed and covered by unit/regression tests:
+
+| Finding | Disposition | Evidence and reason |
+| --- | --- | --- |
+| D-B1 (built-in `/skill:name` & prompt template expansion breaks `clear_queue` exact text match) | Accept & Fixed | `rpc.ts` now tracks user-message delivery via `message_start` (`role === 'user'`) to clear `queuedBehavior` on delivered submissions, and `settleMatchingQueued` runs a 2-pass match (exact text first, then newest-to-oldest undelivered queued submissions up to the unmatched cleared count); added `/skill:review` expansion regression in `rpc-abort-races.test.ts`. |
+| D-B2 (cold-read pagination dead-end when an active branch ancestor lies outside the 20,000-record window) | Accept & Fixed | `activity-reader.ts` added optional `seek` parent-ID continuation to `PiCursor` so paging across >20,000 abandoned entries advances `windowEnd` until the missing ancestor is reached instead of returning empty `records` with `truncated: true` and no `nextCursor`; added 20,005-abandoned-entry continuation regression in `activity-reader.test.ts`. |
+| D-N1 (FIFO named `*.jsonl` hangs `open()` during session discovery) | Accept & Fixed | `paths.ts` now `stat()`s candidates and verifies `isFile()` before `open(filePath, 'r')` in `readSessionHeader`; added POSIX FIFO regression in `paths-and-version.test.ts`. |
+| D-N2 (exact 8 MiB line-aligned tail window drops the first complete line at `windowStart`) | Accept & Fixed | `activity-reader.ts` peeks 1 byte before `windowStart` (`windowStart - 1`) to check whether `windowStart` begins right after `\n`; added exact 8 MiB boundary regression in `activity-reader.test.ts`. |
+| D-N3 (symlinked `reuse-cwd` workspace produces mismatched session directory encoding) | Accept & Fixed | `paths.ts` canonicalizes `cwd` via `realpath(cwd)` fallback `resolve(cwd)` in `resolvePiSessionsDir` and custom-dir header comparison; added symlink regression in `paths-and-version.test.ts`. |
+| D-N4 (`childStopTask` not scoped to the specific `SupervisedChild` instance) | Accept & Fixed | `runtime.ts` now stores `childStopTask: { child: SupervisedChild; task: Promise<void> } | null` and checks `childStopTask.child === child`. |
+| D-Nit1..3 (`rpc-abort-races.test.ts` silent early `return`, dead `wasEofLine` param in `activity-reader.ts`, missing `auto_retry_end` failure test) | Accept & Fixed | Replaced early `return` with explicit `expect`/`throw`, removed dead `allowTrailingPartial`/`wasEofLine` plumbing, and added `auto_retry_end` `success: false` regression in `rpc-abort-races.test.ts`. |
 
 ## Knowledge Closeout Audit
 

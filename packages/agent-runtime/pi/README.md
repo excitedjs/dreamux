@@ -50,12 +50,20 @@ workspace or `~/.pi/agent/`:
 - **System prompt** uses `systemPrompt.append` (XML-escaped `<system-reminder>`
   blocks passed via `--append-system-prompt`), preserving Pi's native base
   prompt.
+- **Structured output (`outputSchema`)** uses Pi's official terminating-tool
+  extension pattern (`examples/extensions/structured-output.ts`): when
+  `outputSchema` is supplied at runtime creation, the bundled extension
+  registers `dreamux_structured_output` with
+  `constrainedSampling: { type: "json_schema", strict: "prefer" }` and
+  `terminate: true` (reading `DREAMUX_PI_OUTPUT_SCHEMA` from child env, wrapping
+  non-object root schemas into `{ value: ... }` while hoisting `$defs` /
+  `definitions` and unwrapping on execution). Pi validates tool arguments via
+  `@earendil-works/pi-schema` before `execute()` runs; turns that end without a
+  successful `dreamux_structured_output` call fail loudly.
 
 Unattended extension UI dialogs (`select`, `confirm`, `input`, `editor`) are
 cancelled immediately over RPC during live runs; a blocking dialog emitted
-during `session_start` before RPC stdin becomes ready fails startup loudly. The
-neutral `outputSchema` capability is not supported by Pi CLI/RPC and fails loud
-at runtime creation with `UnsupportedAgentRuntimeFeatureError`.
+during `session_start` before RPC stdin becomes ready fails startup loudly.
 
 ## Known Limitations
 

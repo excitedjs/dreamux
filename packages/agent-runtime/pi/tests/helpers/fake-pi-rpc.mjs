@@ -428,6 +428,69 @@ async function handlePrompt(cmd) {
     return;
   }
 
+  if (msg === 'STRUCTURED_OK') {
+    // First attempt fails schema validation (isError: true) -> must be ignored.
+    send({
+      type: 'tool_execution_start',
+      toolCallId: 'so-bad',
+      toolName: 'dreamux_structured_output',
+      args: { ok: 'wrong-type' },
+    });
+    send({
+      type: 'tool_execution_end',
+      toolCallId: 'so-bad',
+      toolName: 'dreamux_structured_output',
+      result: {
+        content: [{ type: 'text', text: 'Validation failed' }],
+      },
+      isError: true,
+    });
+    // Retry succeeds and terminates turn without extra follow-up assistant text.
+    const json = JSON.stringify({
+      ok: true,
+      count: 3,
+      env: Boolean(process.env.DREAMUX_PI_OUTPUT_SCHEMA),
+      ext: argv.includes('-e'),
+    });
+    send({
+      type: 'tool_execution_start',
+      toolCallId: 'so-ok',
+      toolName: 'dreamux_structured_output',
+      args: { ok: true, count: 3 },
+    });
+    send({
+      type: 'tool_execution_end',
+      toolCallId: 'so-ok',
+      toolName: 'dreamux_structured_output',
+      result: {
+        content: [{ type: 'text', text: json }],
+        details: { dreamuxStructuredOutput: true, json },
+      },
+      isError: false,
+    });
+    send({
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'so-ok',
+        toolName: 'dreamux_structured_output',
+        content: [{ type: 'text', text: json }],
+        details: { dreamuxStructuredOutput: true, json },
+        isError: false,
+      },
+    });
+    isStreaming = false;
+    activeTurnMessages = [];
+    send({ type: 'agent_end', messages: [], willRetry: false });
+    send({ type: 'agent_settled', aborted: false });
+    return;
+  }
+
+  if (msg === 'STRUCTURED_MISSING') {
+    finishRun({ aborted: false, text: 'plain text instead of tool call' });
+    return;
+  }
+
   if (msg === 'NATIVE_ERROR') {
     finishRun({
       aborted: false,

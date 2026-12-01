@@ -12,6 +12,7 @@ export interface PiRpcArgsInput {
   readonly config: PiConfig;
   readonly resumeSessionPath?: string | undefined;
   readonly mcpServers: readonly AgentRuntimeMcpServer[];
+  readonly outputSchemaEnabled?: boolean | undefined;
   readonly skillSources: readonly AgentRuntimeSkillSource[];
   readonly systemPromptAppend?: readonly string[] | undefined;
   readonly mcpExtensionPath?: string | undefined;
@@ -75,7 +76,7 @@ export function buildPiRpcArgs(input: PiRpcArgsInput): string[] {
   if (input.resumeSessionPath !== undefined && input.resumeSessionPath !== '') {
     args.push('--session', input.resumeSessionPath);
   }
-  if (input.mcpServers.length > 0) {
+  if (input.mcpServers.length > 0 || input.outputSchemaEnabled === true) {
     args.push('-e', input.mcpExtensionPath ?? defaultPiMcpExtensionPath());
   }
   const seenSkillPaths = new Set<string>();

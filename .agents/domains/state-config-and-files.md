@@ -53,8 +53,9 @@ volatile runtime socket directories.
 
 The external Pi provider writes no Dreamux state or secret files into the
 workspace or Pi's operator state root (`~/.pi/agent` or `PI_CODING_AGENT_DIR`):
-Core MCP descriptors and lease tokens pass exclusively through child
-environment (`DREAMUX_PI_MCP_SERVERS`), Pi owns its persisted v3 session
+Core MCP descriptors, lease tokens, and optional `outputSchema` pass
+exclusively through child environment (`DREAMUX_PI_MCP_SERVERS`,
+`DREAMUX_PI_OUTPUT_SCHEMA`), Pi owns its persisted v3 session
 transcripts under the resolved Pi session directory (`--session-dir`,
 `PI_CODING_AGENT_SESSION_DIR`, `<cwd>/.pi/settings.json`,
 `<agentDir>/settings.json`, or `<agentDir>/sessions/<encoded-cwd>`), and Pi

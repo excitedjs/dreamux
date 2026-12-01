@@ -472,7 +472,9 @@ persisted session file path, live activity streams reasoning, tool calls,
 compactions, session titles, and cumulative `token.usage` (seeded on startup
 from `get_session_stats` plus live `message_end` and `compaction_end` usage),
 cold activity reads walk Pi's active v3 tree branch after stop, and neutral
-`outputSchema` fails explicitly at runtime creation. (Task:
+`outputSchema` uses Pi's terminating-tool extension pattern
+(`dreamux_structured_output` with `constrainedSampling` + `terminate: true`,
+failing the turn loudly if the model ends without calling it). (Task:
 [integrate Pi runtime](/.agents/tasks/architecture/integrate-pi-runtime/README.md).)
 
 ## Codex reasoning effort

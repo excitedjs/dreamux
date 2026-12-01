@@ -43,6 +43,7 @@ interface PiCursor {
   readonly pos: number;
   readonly ord: number;
   readonly bd: string;
+  readonly seek?: string;
 }
 
 interface NativeLine {
@@ -79,6 +80,7 @@ function encodePiCursor(
   pos: number,
   ord: number,
   boundaryBytes: Buffer,
+  seek?: string,
 ): string {
   return Buffer.from(
     JSON.stringify({
@@ -87,6 +89,7 @@ function encodePiCursor(
       pos,
       ord,
       bd: boundaryDigest(boundaryBytes),
+      ...(seek !== undefined ? { seek } : {}),
     }),
     'utf8',
   ).toString('base64url');
@@ -109,6 +112,7 @@ function decodePiCursor(raw: string, fingerprint: string): PiCursor {
   const pos = parsed['pos'];
   const ord = parsed['ord'];
   const bd = parsed['bd'];
+  const seek = parsed['seek'];
   if (
     typeof fp !== 'string' ||
     typeof pos !== 'number' ||
@@ -117,7 +121,9 @@ function decodePiCursor(raw: string, fingerprint: string): PiCursor {
     typeof ord !== 'number' ||
     !Number.isSafeInteger(ord) ||
     ord < 0 ||
-    !isScanDigest(bd)
+    !isScanDigest(bd) ||
+    (seek !== undefined &&
+      (typeof seek !== 'string' || seek.length === 0 || seek.length > 128))
   ) {
     throw new ActivityError('cursor_invalid', 'Pi activity cursor is invalid');
   }
@@ -127,7 +133,7 @@ function decodePiCursor(raw: string, fingerprint: string): PiCursor {
       'Pi activity cursor does not match this query',
     );
   }
-  return { pos, ord, bd };
+  return seek !== undefined ? { pos, ord, bd, seek } : { pos, ord, bd };
 }
 
 async function validateHeader(
@@ -190,6 +196,11 @@ async function verifyCursorBoundary(
   if (boundaryDigest(trimmedBytes) !== cursor.bd) {
     throw new ActivityError('cursor_stale', 'Pi activity cursor is stale');
   }
+  // Continuation cursors seeking an ancestor strictly before the previous
+  // window end right at `cursor.pos` (excluding the already-scanned window).
+  if (cursor.seek !== undefined) {
+    return cursor.pos;
+  }
   if (newline !== -1) {
     return cursor.pos + newline + 1;
   }
@@ -220,7 +231,6 @@ function parseJsonlTailWindow(
   bytes: Buffer,
   windowStart: number,
   skipFirstPartialLine: boolean,
-  allowTrailingPartial: boolean,
 ): { lines: NativeLine[]; boundReached: boolean } {
   const budget = createScanBudget({
     maxEntries: MAX_NATIVE_RECORDS,
@@ -232,7 +242,7 @@ function parseJsonlTailWindow(
       ),
   });
   let minOffset = 0;
-  let boundReached = skipFirstPartialLine;
+  let boundReached = windowStart > 0;
   if (skipFirstPartialLine) {
     const firstNewline = bytes.indexOf(0x0a);
     if (firstNewline === -1) {
@@ -243,7 +253,6 @@ function parseJsonlTailWindow(
 
   const reversed: NativeLine[] = [];
   let cursorEnd = bytes.length;
-  let isAtEof = true;
   while (cursorEnd > minOffset) {
     let lineEnd = cursorEnd;
     if (bytes[lineEnd - 1] === 0x0a) {
@@ -260,8 +269,6 @@ function parseJsonlTailWindow(
       sliceEnd -= 1;
     }
     const lineBytes = bytes.subarray(lineStartInBuf, sliceEnd);
-    const wasEofLine = isAtEof;
-    isAtEof = false;
     if (lineBytes.length === 0) continue;
     const raw = lineBytes.toString('utf8').trim();
     if (raw === '') continue;
@@ -276,8 +283,6 @@ function parseJsonlTailWindow(
     try {
       parsed = JSON.parse(raw);
     } catch {
-      // Tolerate an in-progress trailing line while Pi is actively appending.
-      if (wasEofLine && allowTrailingPartial) continue;
       continue;
     }
     if (!isRecord(parsed)) continue;
@@ -294,22 +299,31 @@ function parseJsonlTailWindow(
 /**
  * Follow Pi's v3 tree (`id` / `parentId`) back to root.
  *
- * When paginating with a cursor, anchor traversal at the cursor's entry so a
- * later branch switch or append does not drop ancestors from the branch the
- * caller is paging through.
+ * When paginating with a cursor, anchor traversal at the cursor's entry (or
+ * continuation `seekId`) so a later branch switch or append does not drop
+ * ancestors from the branch the caller is paging through.
  */
 function selectActiveBranch(
   lines: readonly NativeLine[],
   cursorPos: number | null,
-): { branch: NativeLine[]; rootTruncated: boolean; hasTreeIds: boolean } {
+  seekId?: string,
+): {
+  branch: NativeLine[];
+  missingParentId: string | null;
+  hasTreeIds: boolean;
+} {
   const nonHeaders = lines.filter((line) => line.entry['type'] !== 'session');
   if (nonHeaders.length === 0) {
-    return { branch: [], rootTruncated: false, hasTreeIds: false };
+    return {
+      branch: [],
+      missingParentId: seekId ?? null,
+      hasTreeIds: seekId !== undefined,
+    };
   }
   const byId = new Map<string, NativeLine>();
   let latestLeaf: NativeLine | null = null;
   let cursorAnchor: NativeLine | null = null;
-  let hasTreeIds = false;
+  let hasTreeIds = seekId !== undefined;
   for (const line of nonHeaders) {
     const id = line.entry['id'];
     if (typeof id === 'string' && id !== '') {
@@ -322,16 +336,25 @@ function selectActiveBranch(
     }
   }
   if (!hasTreeIds) {
-    return { branch: nonHeaders, rootTruncated: false, hasTreeIds: false };
+    return { branch: nonHeaders, missingParentId: null, hasTreeIds: false };
   }
-  const startNode = cursorPos !== null ? cursorAnchor : latestLeaf;
+  const startNode =
+    seekId !== undefined
+      ? (byId.get(seekId) ?? null)
+      : cursorPos !== null
+        ? cursorAnchor
+        : latestLeaf;
   if (startNode === null) {
-    return { branch: [], rootTruncated: false, hasTreeIds: true };
+    return {
+      branch: [],
+      missingParentId: seekId ?? null,
+      hasTreeIds: true,
+    };
   }
   const active: NativeLine[] = [];
   const visited = new Set<string>();
   let current: NativeLine | undefined = startNode;
-  let rootTruncated = false;
+  let missingParentId: string | null = null;
   while (current !== undefined) {
     const id = current.entry['id'];
     if (typeof id === 'string') {
@@ -343,13 +366,13 @@ function selectActiveBranch(
     if (typeof parentId !== 'string' || parentId === '') break;
     const parent = byId.get(parentId);
     if (parent === undefined) {
-      rootTruncated = true;
+      missingParentId = parentId;
       break;
     }
     current = parent;
   }
   active.reverse();
-  return { branch: active, rootTruncated, hasTreeIds: true };
+  return { branch: active, missingParentId, hasTreeIds: true };
 }
 
 function entryOccurredAt(
@@ -488,24 +511,29 @@ export async function readPiRecentActivity(
         ? await verifyCursorBoundary(opened, cursor)
         : opened.size;
     const windowStart = Math.max(0, windowEnd - MAX_DECODED_BYTES);
-    const bytes = await readBytesAt(
+    // Peek 1 byte before `windowStart` when non-zero so a byte-aligned window
+    // starting right after a newline does not discard a valid first line.
+    const readStart = windowStart > 0 ? windowStart - 1 : 0;
+    const rawBytes = await readBytesAt(
       opened.handle,
-      windowStart,
-      windowEnd - windowStart,
+      readStart,
+      windowEnd - readStart,
     );
+    const skipFirstPartialLine = windowStart > 0 && rawBytes[0] !== 0x0a;
+    const bytes = windowStart > 0 ? rawBytes.subarray(1) : rawBytes;
     const parsed = parseJsonlTailWindow(
       bytes,
       windowStart,
-      windowStart > 0,
-      cursor === null,
+      skipFirstPartialLine,
     );
-    const { branch, rootTruncated, hasTreeIds } = selectActiveBranch(
+    const { branch, missingParentId, hasTreeIds } = selectActiveBranch(
       parsed.lines,
       cursor?.pos ?? null,
+      cursor?.seek,
     );
     const projected = projectActiveBranch(branch, includeTools);
     const eligible =
-      cursor === null
+      cursor === null || cursor.seek !== undefined
         ? projected
         : projected.filter(
             (item) =>
@@ -514,25 +542,39 @@ export async function readPiRecentActivity(
           );
     const page = eligible.slice(-limit);
     const anchor = page[0] ?? null;
-    const branchTruncated = hasTreeIds
-      ? rootTruncated && parsed.boundReached
-      : parsed.boundReached;
-    const hasOlder =
-      anchor !== null && (eligible.length > page.length || branchTruncated);
+    const oldestParsedLine = parsed.lines[0] ?? null;
+    const hasOlderInEligible = eligible.length > page.length;
+    const hasTruncatedAncestor =
+      parsed.boundReached && (hasTreeIds ? missingParentId !== null : true);
+
+    let nextCursor: string | undefined;
+    if (hasOlderInEligible && anchor !== null) {
+      nextCursor = encodePiCursor(
+        fingerprint,
+        anchor.start,
+        anchor.ord,
+        anchor.boundaryBytes,
+      );
+    } else if (
+      hasTruncatedAncestor &&
+      oldestParsedLine !== null &&
+      (cursor === null || oldestParsedLine.start < cursor.pos)
+    ) {
+      // Ancestor lies before this bounded window: step strictly backwards from
+      // `oldestParsedLine.start` so follow-up pagination always makes progress.
+      nextCursor = encodePiCursor(
+        fingerprint,
+        oldestParsedLine.start,
+        0,
+        oldestParsedLine.boundaryBytes,
+        hasTreeIds ? (missingParentId ?? undefined) : undefined,
+      );
+    }
     return {
       records: page.map((item) => item.record),
       transcriptPath: opened.path,
-      ...(hasOlder && anchor !== null
-        ? {
-            nextCursor: encodePiCursor(
-              fingerprint,
-              anchor.start,
-              anchor.ord,
-              anchor.boundaryBytes,
-            ),
-          }
-        : {}),
-      truncated: branchTruncated,
+      ...(nextCursor !== undefined ? { nextCursor } : {}),
+      truncated: nextCursor !== undefined && hasTruncatedAncestor,
     };
   } catch (error) {
     if (error instanceof ActivityError) throw error;

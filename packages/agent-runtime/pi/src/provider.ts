@@ -3,7 +3,6 @@ import type {
   AgentRuntimeCreateContext,
   AgentRuntimeProvider,
 } from '@excitedjs/dreamux-types';
-import { unsupportedFeatureError } from '@excitedjs/dreamux-utils';
 
 import { readPiRecentActivity } from './activity-reader.js';
 import { DEFAULT_PI_BIN, readPiConfig, type PiConfig } from './config.js';
@@ -35,12 +34,6 @@ export function createPiAgentRuntimeProvider(): AgentRuntimeProvider<PiConfig> {
     async createRuntime(
       context: AgentRuntimeCreateContext<PiConfig>,
     ): Promise<AgentRuntime> {
-      if (context.outputSchema !== undefined) {
-        throw unsupportedFeatureError(
-          'outputSchema',
-          'Pi CLI RPC mode does not support neutral structured output',
-        );
-      }
       return new PiRuntime(context);
     },
   };

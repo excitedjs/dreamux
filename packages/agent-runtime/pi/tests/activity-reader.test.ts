@@ -45,8 +45,12 @@ async function setupSession(lines: string[], sessionId = 'sess-reader-1') {
   tempDirs.push(root);
   const cwd = join(root, 'repo');
   const agentDir = join(root, 'agent');
-  const sessionDir = join(agentDir, 'sessions', encodePiCwd(cwd));
   await mkdir(cwd, { recursive: true });
+  const sessionDir = join(
+    agentDir,
+    'sessions',
+    encodePiCwd(await realpath(cwd)),
+  );
   await mkdir(sessionDir, { recursive: true });
   const filePath = join(
     sessionDir,
@@ -548,5 +552,132 @@ describe('readPiRecentActivity', () => {
     ]);
     expect(page.truncated).toBe(false);
     expect(page.nextCursor).toBeUndefined();
+  });
+
+  it('continues paging past the 20,000-record window when an active branch ancestor lies outside the initial window', async () => {
+    const id = 'sess-distant-ancestor';
+    const lines: string[] = [
+      headerLine(id, '/tmp/placeholder'),
+      JSON.stringify({
+        type: 'message',
+        id: 'root-A',
+        parentId: null,
+        timestamp: '2026-12-01T00:00:01.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ancestor-A' }],
+          timestamp: 1,
+        },
+      }),
+    ];
+    for (let i = 0; i < 20_005; i += 1) {
+      lines.push(
+        JSON.stringify({
+          type: 'message',
+          id: `ab-${i}`,
+          parentId: i === 0 ? 'root-A' : `ab-${i - 1}`,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: `abandoned-${i}` }],
+            timestamp: 10 + i,
+          },
+        }),
+      );
+    }
+    lines.push(
+      JSON.stringify({
+        type: 'message',
+        id: 'leaf-B',
+        parentId: 'root-A',
+        timestamp: '2026-12-01T01:00:00.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'leaf-B' }],
+          timestamp: 999_999,
+        },
+      }),
+    );
+    const { context } = await setupSession(lines, id);
+
+    const page1 = await readPiRecentActivity(
+      { sessionId: id, limit: 5 },
+      context,
+    );
+    expect(page1.records).toMatchObject([
+      { kind: 'assistant_message', text: 'leaf-B' },
+    ]);
+    expect(page1.truncated).toBe(true);
+    expect(page1.nextCursor).toBeDefined();
+
+    const page2 = await readPiRecentActivity(
+      { sessionId: id, limit: 5, cursor: page1.nextCursor! },
+      context,
+    );
+    expect(page2.records).toMatchObject([
+      { kind: 'assistant_message', text: 'ancestor-A' },
+    ]);
+    expect(page2.truncated).toBe(false);
+    expect(page2.nextCursor).toBeUndefined();
+  });
+
+  it('does not drop a complete line starting exactly on the 8 MiB tail-window boundary', async () => {
+    const id = 'sess-8mib-boundary';
+    const eightMiB = 8 * 1024 * 1024;
+    const prefix = `${headerLine(id, '/tmp/placeholder')}\n`;
+    const boundaryLine = `${JSON.stringify({
+      type: 'message',
+      id: 'boundary-entry',
+      parentId: null,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'exact-boundary' }],
+        timestamp: 1,
+      },
+    })}\n`;
+    const tailPrefix =
+      '{"type":"message","id":"tail-entry","parentId":"boundary-entry","message":{"role":"assistant","content":[{"type":"text","text":"';
+    const tailSuffix = '"}],"timestamp":2}}\n';
+    const fillerLen =
+      eightMiB -
+      Buffer.byteLength(boundaryLine, 'utf8') -
+      Buffer.byteLength(tailPrefix, 'utf8') -
+      Buffer.byteLength(tailSuffix, 'utf8');
+    expect(fillerLen).toBeGreaterThan(0);
+    const tailLine = `${tailPrefix}${'x'.repeat(fillerLen)}${tailSuffix}`;
+    expect(
+      Buffer.byteLength(boundaryLine, 'utf8') +
+        Buffer.byteLength(tailLine, 'utf8'),
+    ).toBe(eightMiB);
+
+    const root = await mkdtemp(join(tmpdir(), 'dreamux-pi-boundary-'));
+    tempDirs.push(root);
+    const cwd = join(root, 'repo');
+    const agentDir = join(root, 'agent');
+    await mkdir(cwd, { recursive: true });
+    const sessionDir = join(
+      agentDir,
+      'sessions',
+      encodePiCwd(await realpath(cwd)),
+    );
+    await mkdir(sessionDir, { recursive: true });
+    const filePath = join(sessionDir, `2026-12-01T00-00-00-000Z_${id}.jsonl`);
+    await writeFile(filePath, `${prefix}${boundaryLine}${tailLine}`, 'utf8');
+
+    const page = await readPiRecentActivity(
+      { sessionId: id, limit: 10 },
+      {
+        config: {
+          ...defaultPiConfig(),
+          extra_env: { PI_CODING_AGENT_DIR: agentDir },
+        },
+        cwd,
+        logger: silentLogger,
+      },
+    );
+    expect(
+      page.records.map((r) =>
+        r.kind === 'assistant_message' ? r.text.slice(0, 14) : '',
+      ),
+    ).toEqual(['exact-boundary', 'xxxxxxxxxxxxxx']);
   });
 });

@@ -37,7 +37,7 @@ All new implementation code lives in `packages/agent-runtime/pi/src/`:
 | `rpc.ts` | Strict LF-only UTF-8 JSONL framing over child stdin/stdout (`StringDecoder`, never Node `readline`), request-ID correlation (`get_state`, `get_session_stats`, `prompt`, `abort`), immediate cancellation of unattended `extension_ui_request` dialogs (`select`, `confirm`, `input`, `editor`), active-run submission binding, `turn.result` emission ahead of settlement, and clean teardown/failure convergence. |
 | `runtime.ts` | `PiRuntime implements AgentRuntime`: manages `SupervisedChild`, `RuntimeStateFence`, `start()` (exact resume check + spawn + `get_state`/`get_session_stats` handshake + durable `session` and `ready` publish), `submit()` (pending-admission tracking), `interrupt()`, `stop()` (synchronous input fence, stdin EOF orderly shutdown before awaiting pending work, full admission convergence), and unexpected-exit handling (`degraded` + `turn.ended` `interrupted` + clean settlement). |
 | `activity-reader.ts` | Cold `readRecentActivity` using `findPiSessionFile` + `@excitedjs/dreamux-utils` `openActivityFile` / `activityQueryFingerprint` / `ActivityError`. Reads Pi v3 JSONL (active or closed), verifies session header `id`, walks the active leaf branch (`id`/`parentId`), projects `assistant_message` and `tool` records, enforces byte/record/time read bounds, and provides stable opaque cursor pagination plus `transcriptPath`. |
-| `provider.ts` | `createPiAgentRuntimeProvider()`: wires `config`, `onboard`, `diagnostic`, `operatorStateRoot`, `readRecentActivity`, and `createRuntime` (failing loud on `outputSchema` via `unsupportedFeatureError`). |
+| `provider.ts` | `createPiAgentRuntimeProvider()`: wires `config`, `onboard`, `diagnostic`, `operatorStateRoot`, `readRecentActivity`, and `createRuntime`. |
 
 ## 3. Key Protocol and Lifecycle Semantics
 
@@ -158,8 +158,7 @@ All new implementation code lives in `packages/agent-runtime/pi/src/`:
   `packages/dreamux-utils/**`, or other runtime/channel packages.
 - Promoting Pi to `builtin:pi` or adding `@excitedjs/agent-runtime-pi` to
   `@excitedjs/dreamux`'s dependencies.
-- In-process Pi SDK integration, Pi auth/login flows, or fake `outputSchema`
-  emulation.
+- In-process Pi SDK integration or Pi auth/login flows.
 
 ## 5. Verification Plan and Known Limitations
 
@@ -204,5 +203,9 @@ All new implementation code lives in `packages/agent-runtime/pi/src/`:
   session file only on the first user/assistant message (`_hasConversation()`),
   so resuming a session that never received any prompt fails loud as missing
   session rather than silently creating a fresh session.
-- **Structured output (`outputSchema`)**: Unsupported by Pi CLI/RPC and
-  rejected loudly at `createRuntime`.
+- **Structured output (`outputSchema`)**: Supported via Pi's official
+  terminating-tool extension pattern (`dreamux_structured_output` with
+  `constrainedSampling: { type: "json_schema", strict: "prefer" }` and
+  `terminate: true`), validated by Pi's `@earendil-works/pi-schema`. Because Pi
+  has no message-level `--json-schema` flag, turns where the model exits with
+  plain text instead of invoking `dreamux_structured_output` fail loudly.

@@ -49,7 +49,10 @@ describe('PiRpcClient abort and clear_queue race regressions', () => {
         command: 'prompt',
         success: true,
         data: { disposition: 'started' },
-      })}\n${JSON.stringify({ type: 'agent_start' })}\n`,
+      })}\n${JSON.stringify({ type: 'agent_start' })}\n${JSON.stringify({
+        type: 'message_start',
+        message: { role: 'user', content: 'A' },
+      })}\n`,
     );
     const admA = await pA;
 
@@ -69,7 +72,14 @@ describe('PiRpcClient abort and clear_queue race regressions', () => {
       throw new Error('expected submitted');
     }
 
-    // B was delivered into the active turn, then an extension queued 'E'.
+    // B is delivered into the active turn by Pi, then an extension queues 'E'.
+    stdout.write(
+      `${JSON.stringify({
+        type: 'message_start',
+        message: { role: 'user', content: 'B' },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 10));
     const abortPromise = rpc.abort();
     await new Promise((r) => setTimeout(r, 10));
     expect(sent.map((c) => c['type'])).toEqual([
@@ -188,13 +198,15 @@ describe('PiRpcClient abort and clear_queue race regressions', () => {
       })}\n`,
     );
     const admC = await pC;
+    expect(admA.status).toBe('submitted');
+    expect(admB.status).toBe('submitted');
     expect(admC.status).toBe('submitted');
     if (
       admA.status !== 'submitted' ||
       admB.status !== 'submitted' ||
       admC.status !== 'submitted'
     ) {
-      return;
+      throw new Error('expected submitted');
     }
     await new Promise((r) => setTimeout(r, 10));
 
@@ -259,5 +271,138 @@ describe('PiRpcClient abort and clear_queue race regressions', () => {
     await expect(abortPromise).rejects.toThrow(
       'simulated EIO during clear_queue',
     );
+  });
+
+  it('settles an undelivered queued submission stopped when Pi expands /skill or prompt templates before clear_queue', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const sent = collectJsonLines(stdin);
+    const rpc = new PiRpcClient(stdin, stdout, () => undefined, silentLogger);
+
+    const pA = rpc.submit({ text: 'A', trigger: 'user' });
+    await new Promise((r) => setTimeout(r, 10));
+    stdout.write(
+      `${JSON.stringify({
+        id: sent[0]!['id'],
+        type: 'response',
+        command: 'prompt',
+        success: true,
+        data: { disposition: 'started' },
+      })}\n${JSON.stringify({ type: 'agent_start' })}\n${JSON.stringify({
+        type: 'message_start',
+        message: { role: 'user', content: 'A' },
+      })}\n`,
+    );
+    const admA = await pA;
+
+    const pB = rpc.submit({ text: '/skill:review', trigger: 'user' });
+    await new Promise((r) => setTimeout(r, 10));
+    stdout.write(
+      `${JSON.stringify({
+        id: sent[1]!['id'],
+        type: 'response',
+        command: 'prompt',
+        success: true,
+        data: { disposition: 'queued' },
+      })}\n`,
+    );
+    const admB = await pB;
+    if (admA.status !== 'submitted' || admB.status !== 'submitted') {
+      throw new Error('expected submitted');
+    }
+
+    // Interrupt while B is still undelivered; Pi returns the expanded skill body
+    // in clear_queue instead of the raw '/skill:review' input.
+    const abortPromise = rpc.abort();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sent.map((c) => c['type'])).toEqual([
+      'prompt',
+      'prompt',
+      'clear_queue',
+    ]);
+
+    stdout.write(
+      `${JSON.stringify({
+        id: sent[2]!['id'],
+        type: 'response',
+        command: 'clear_queue',
+        success: true,
+        data: {
+          steering: ['<skill name="review">Expanded skill body</skill>'],
+          followUp: [],
+        },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sent.map((c) => c['type'])).toEqual([
+      'prompt',
+      'prompt',
+      'clear_queue',
+      'abort',
+    ]);
+
+    // Active run A finishes naturally before abort arrives; B was cleared and must settle stopped.
+    stdout.write(
+      `${JSON.stringify({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'A-done' }],
+          stopReason: 'stop',
+        },
+      })}\n${JSON.stringify({ type: 'agent_settled', aborted: false })}\n${JSON.stringify(
+        {
+          id: sent[3]!['id'],
+          type: 'response',
+          command: 'abort',
+          success: true,
+        },
+      )}\n`,
+    );
+    await abortPromise;
+
+    expect(await admA.submission.settled).toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'A-done' },
+    });
+    expect(await admB.submission.settled).toEqual({ kind: 'stopped' });
+    rpc.closeForStop();
+  });
+
+  it('settles failed with finalError when auto_retry_end reports exhausted retries', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const sent = collectJsonLines(stdin);
+    const rpc = new PiRpcClient(stdin, stdout, () => undefined, silentLogger);
+
+    const pA = rpc.submit({ text: 'A', trigger: 'user' });
+    await new Promise((r) => setTimeout(r, 10));
+    stdout.write(
+      `${JSON.stringify({
+        id: sent[0]!['id'],
+        type: 'response',
+        command: 'prompt',
+        success: true,
+        data: { disposition: 'started' },
+      })}\n${JSON.stringify({ type: 'agent_start' })}\n${JSON.stringify({
+        type: 'auto_retry_end',
+        success: false,
+        attempt: 3,
+        finalError: 'Rate limit exhausted',
+      })}\n${JSON.stringify({ type: 'agent_settled', aborted: false })}\n`,
+    );
+    const admA = await pA;
+    if (admA.status !== 'submitted') {
+      throw new Error('expected submitted');
+    }
+    const settled = await admA.submission.settled;
+    expect(settled.kind).toBe('completion');
+    if (settled.kind === 'completion') {
+      expect(settled.completion.status).toBe('failed');
+      if (settled.completion.status === 'failed') {
+        expect(settled.completion.error.message).toBe('Rate limit exhausted');
+      }
+    }
+    rpc.closeForStop();
   });
 });

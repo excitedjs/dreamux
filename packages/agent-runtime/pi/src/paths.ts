@@ -1,4 +1,4 @@
-import { open, opendir, readFile, realpath } from 'node:fs/promises';
+import { open, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
@@ -161,6 +161,14 @@ async function readSettingsSessionDir(
   return globalValue !== undefined && globalValue !== '' ? globalValue : null;
 }
 
+async function canonicalizeCwd(cwd: string): Promise<string> {
+  try {
+    return await realpath(cwd);
+  } catch {
+    return resolve(cwd);
+  }
+}
+
 /**
  * Resolve Pi's session storage directory following Pi 1.7.0 `main.js:606-610`
  * and `SettingsManager.create(cwd, agentDir)`:
@@ -175,34 +183,48 @@ export async function resolvePiSessionsDir(
   extraArgs: readonly string[] = [],
   homeOverride?: string,
 ): Promise<ResolvedPiSessionDir> {
+  const physicalCwd = await canonicalizeCwd(cwd);
   const cliSessionDir = readTwoTokenFlagValue(extraArgs, '--session-dir');
   if (cliSessionDir !== null) {
     return {
-      dir: resolveRelativePath(cliSessionDir, cwd, env, homeOverride),
+      dir: resolveRelativePath(cliSessionDir, physicalCwd, env, homeOverride),
       customDir: true,
     };
   }
   const envSessionDir = env['PI_CODING_AGENT_SESSION_DIR'];
   if (envSessionDir !== undefined && envSessionDir.trim() !== '') {
     return {
-      dir: resolveRelativePath(envSessionDir.trim(), cwd, env, homeOverride),
+      dir: resolveRelativePath(
+        envSessionDir.trim(),
+        physicalCwd,
+        env,
+        homeOverride,
+      ),
       customDir: true,
     };
   }
   const cliAgentDir = readTwoTokenFlagValue(extraArgs, '--agent-dir');
   const agentDir =
     cliAgentDir !== null
-      ? resolveRelativePath(cliAgentDir, cwd, env, homeOverride)
-      : resolvePiAgentDir(env, homeOverride, cwd);
-  const settingsSessionDir = await readSettingsSessionDir(cwd, agentDir);
+      ? resolveRelativePath(cliAgentDir, physicalCwd, env, homeOverride)
+      : resolvePiAgentDir(env, homeOverride, physicalCwd);
+  const settingsSessionDir = await readSettingsSessionDir(
+    physicalCwd,
+    agentDir,
+  );
   if (settingsSessionDir !== null) {
     return {
-      dir: resolveRelativePath(settingsSessionDir, cwd, env, homeOverride),
+      dir: resolveRelativePath(
+        settingsSessionDir,
+        physicalCwd,
+        env,
+        homeOverride,
+      ),
       customDir: true,
     };
   }
   return {
-    dir: join(agentDir, 'sessions', encodePiCwd(cwd)),
+    dir: join(agentDir, 'sessions', encodePiCwd(physicalCwd)),
     customDir: false,
   };
 }
@@ -223,6 +245,10 @@ interface PiSessionHeader {
 async function readSessionHeader(
   filePath: string,
 ): Promise<PiSessionHeader | null> {
+  // Check file type before open() so a FIFO/socket named `*.jsonl` cannot
+  // block open(O_RDONLY) indefinitely ahead of the discovery scan budget.
+  const preInfo = await stat(filePath).catch(() => null);
+  if (preInfo === null || !preInfo.isFile()) return null;
   const handle = await open(filePath, 'r').catch(() => null);
   if (handle === null) return null;
   try {
@@ -270,13 +296,12 @@ async function matchCandidateSessionFile(input: {
 }): Promise<LocatedPiSession | null> {
   const header = await readSessionHeader(input.candidatePath);
   if (header === null || header.id !== input.sessionId) return null;
-  if (
-    input.customDir &&
-    header.cwd !== null &&
-    header.cwd !== '' &&
-    !pathsEqual(header.cwd, input.cwd)
-  ) {
-    return null;
+  if (input.customDir && header.cwd !== null && header.cwd !== '') {
+    const headerCwd = await canonicalizeCwd(header.cwd);
+    const targetCwd = await canonicalizeCwd(input.cwd);
+    if (!pathsEqual(headerCwd, targetCwd)) {
+      return null;
+    }
   }
   let canonicalPath: string;
   try {

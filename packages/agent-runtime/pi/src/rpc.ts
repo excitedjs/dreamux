@@ -15,6 +15,7 @@ import {
   PiLiveActivity,
   type PiUsageSeed,
 } from './activity-live.js';
+import { PI_STRUCTURED_OUTPUT_TOOL_NAME } from './mcp-extension.js';
 
 export interface PiRpcStateData {
   readonly sessionId: string;
@@ -30,16 +31,18 @@ interface PendingCommand {
 }
 
 interface ActiveSubmission {
-  readonly queuedBehavior: 'steer' | 'followUp' | null;
-  readonly queuedText: string | null;
+  queuedBehavior: 'steer' | 'followUp' | null;
+  queuedText: string | null;
   readonly settle: (settlement: RuntimeSubmissionSettlement) => void;
 }
 
 interface ActiveRun {
   readonly submissions: ActiveSubmission[];
+  userMessagesSeen: number;
   lastAssistantText: string | null;
   lastAssistantError: string | null;
   retryFailure: string | null;
+  structuredOutputJson: string | null;
 }
 
 interface Deferred<T> {
@@ -113,6 +116,7 @@ export class PiRpcClient {
     private readonly logger: DreamuxLogger,
     private readonly onFatalTransportError: (error: Error) => void = () =>
       undefined,
+    private readonly outputSchemaEnabled = false,
   ) {
     this.activity = new PiLiveActivity(events);
     // Keep error listeners attached for the stream's lifetime so late async
@@ -417,22 +421,42 @@ export class PiRpcClient {
   ): void {
     if (this.activeRun === null || clearedTexts.length === 0) return;
     const submissions = this.activeRun.submissions;
+    // Pass 1: exact text match (newest to oldest) for unexpanded inputs.
+    let unmatchedCleared = 0;
     let searchFrom = submissions.length - 1;
-    // Match cleared queue entries from newest to oldest against queued Dreamux
-    // submissions with the same behavior and text so extension-injected queue
-    // entries (never submitted by Dreamux) cannot settle an already-delivered
-    // Dreamux submission as `stopped`.
-    for (let k = clearedTexts.length - 1; k >= 0 && searchFrom >= 0; k -= 1) {
+    for (let k = clearedTexts.length - 1; k >= 0; k -= 1) {
       const targetText = clearedTexts[k]!;
+      let matchedIndex = -1;
       for (let i = searchFrom; i >= 0; i -= 1) {
         const sub = submissions[i]!;
         if (sub.queuedBehavior === behavior && sub.queuedText === targetText) {
-          submissions.splice(i, 1);
-          sub.settle({ kind: 'stopped' });
-          searchFrom = i - 1;
+          matchedIndex = i;
           break;
         }
       }
+      if (matchedIndex !== -1) {
+        const [removed] = submissions.splice(matchedIndex, 1);
+        removed!.settle({ kind: 'stopped' });
+        searchFrom = matchedIndex - 1;
+      } else {
+        unmatchedCleared += 1;
+      }
+    }
+    // Pass 2: Pi expands built-in `/skill:` commands and prompt templates
+    // before queueing, so `clear_queue` returns the expanded text rather than
+    // the raw submission text. Settle remaining undelivered queued submissions
+    // of this behavior from newest to oldest up to the unmatched cleared count
+    // (already-delivered submissions cleared `queuedBehavior` on
+    // `message_start` for `role: "user"`).
+    for (
+      let i = submissions.length - 1;
+      i >= 0 && unmatchedCleared > 0;
+      i -= 1
+    ) {
+      if (submissions[i]!.queuedBehavior !== behavior) continue;
+      const [removed] = submissions.splice(i, 1);
+      removed!.settle({ kind: 'stopped' });
+      unmatchedCleared -= 1;
     }
   }
 
@@ -589,6 +613,46 @@ export class PiRpcClient {
       this.ensureActiveRun();
       return;
     }
+    if (type === 'message_start') {
+      const message = event['message'];
+      if (isRecord(message) && message['role'] === 'user') {
+        const run = this.ensureActiveRun();
+        run.userMessagesSeen += 1;
+        // First user message belongs to the initial started turn; each later
+        // user message means Pi dequeued and delivered the oldest queued
+        // submission into the active run.
+        if (run.userMessagesSeen > 1) {
+          const delivered = run.submissions.find(
+            (sub) => sub.queuedBehavior !== null,
+          );
+          if (delivered !== undefined) {
+            delivered.queuedBehavior = null;
+            delivered.queuedText = null;
+          }
+        }
+      }
+      this.activity.onEvent(event);
+      return;
+    }
+    if (type === 'tool_execution_end') {
+      if (
+        this.outputSchemaEnabled &&
+        event['toolName'] === PI_STRUCTURED_OUTPUT_TOOL_NAME &&
+        event['isError'] !== true
+      ) {
+        const result = event['result'];
+        const details = isRecord(result) ? result['details'] : null;
+        if (
+          isRecord(details) &&
+          details['dreamuxStructuredOutput'] === true &&
+          typeof details['json'] === 'string'
+        ) {
+          this.ensureActiveRun().structuredOutputJson = details['json'];
+        }
+      }
+      this.activity.onEvent(event);
+      return;
+    }
     if (type === 'message_end') {
       const message = event['message'];
       if (isRecord(message) && message['role'] === 'assistant') {
@@ -605,6 +669,21 @@ export class PiRpcClient {
         } else if (stopReason !== 'aborted') {
           run.lastAssistantText = extractAssistantText(message);
           run.lastAssistantError = null;
+        }
+      } else if (
+        this.outputSchemaEnabled &&
+        isRecord(message) &&
+        message['role'] === 'toolResult' &&
+        message['toolName'] === PI_STRUCTURED_OUTPUT_TOOL_NAME &&
+        message['isError'] !== true
+      ) {
+        const details = message['details'];
+        if (
+          isRecord(details) &&
+          details['dreamuxStructuredOutput'] === true &&
+          typeof details['json'] === 'string'
+        ) {
+          this.ensureActiveRun().structuredOutputJson = details['json'];
         }
       }
       this.activity.onEvent(event);
@@ -632,9 +711,11 @@ export class PiRpcClient {
     if (this.activeRun === null) {
       this.activeRun = {
         submissions: [],
+        userMessagesSeen: 0,
         lastAssistantText: null,
         lastAssistantError: null,
         retryFailure: null,
+        structuredOutputJson: null,
       };
       this.activity.onRunStart();
     }
@@ -653,13 +734,22 @@ export class PiRpcClient {
       }
       return;
     }
-    const failureReason = run?.lastAssistantError ?? run?.retryFailure ?? null;
+    let failureReason = run?.lastAssistantError ?? run?.retryFailure ?? null;
+    if (
+      failureReason === null &&
+      this.outputSchemaEnabled &&
+      (run === null || run.structuredOutputJson === null)
+    ) {
+      failureReason = `Pi turn did not return structured output via ${PI_STRUCTURED_OUTPUT_TOOL_NAME} for an outputSchema session`;
+    }
     const completion: RuntimeCompletion =
       failureReason !== null
         ? Object.freeze({ status: 'failed', error: new Error(failureReason) })
         : Object.freeze({
             status: 'completed',
-            resultText: run?.lastAssistantText ?? null,
+            resultText: this.outputSchemaEnabled
+              ? (run?.structuredOutputJson ?? null)
+              : (run?.lastAssistantText ?? null),
           });
     // Contract: publish `turn.result` once BEFORE settling submissions, using
     // the exact same immutable completion object reference.

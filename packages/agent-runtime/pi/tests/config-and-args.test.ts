@@ -122,7 +122,7 @@ describe('buildPiRpcArgs', () => {
     ]);
   });
 
-  it('omits optional flags when inputs are empty', () => {
+  it('omits optional flags when inputs are empty and loads extension when outputSchemaEnabled is set', () => {
     const args = buildPiRpcArgs({
       config: defaultPiConfig(),
       mcpServers: [],
@@ -131,6 +131,20 @@ describe('buildPiRpcArgs', () => {
     expect(args).toEqual(['--mode', 'rpc']);
     expect(piSystemPromptAppendContent([])).toBeUndefined();
     expect(serializePiMcpServers([])).toBeUndefined();
+
+    const schemaArgs = buildPiRpcArgs({
+      config: defaultPiConfig(),
+      mcpServers: [],
+      outputSchemaEnabled: true,
+      skillSources: [],
+      mcpExtensionPath: '/pkg/dist/mcp-extension.js',
+    });
+    expect(schemaArgs).toEqual([
+      '--mode',
+      'rpc',
+      '-e',
+      '/pkg/dist/mcp-extension.js',
+    ]);
   });
 });
 

@@ -1,4 +1,11 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +20,6 @@ import type {
   DreamuxLogger,
   RuntimeCompletion,
 } from '@excitedjs/dreamux-types';
-import { isUnsupportedFeatureError } from '@excitedjs/dreamux-utils';
 
 import { defaultPiConfig, type PiConfig } from '../src/config.js';
 import providerFactory from '../src/index.js';
@@ -145,13 +151,44 @@ afterEach(async () => {
 });
 
 describe('PiRuntime contract', () => {
-  it('rejects outputSchema loudly with UnsupportedAgentRuntimeFeatureError', async () => {
+  it('supports outputSchema via bundled dreamux_structured_output tool and fails loudly when omitted by model', async () => {
     const h = await createHarness();
-    await expect(
-      h.createRuntime({ outputSchema: { type: 'object' } }),
-    ).rejects.toSatisfy((error: unknown) =>
-      isUnsupportedFeatureError(error, 'outputSchema'),
-    );
+    const runtime = await h.createRuntime({
+      outputSchema: {
+        type: 'object',
+        properties: { ok: { type: 'boolean' }, count: { type: 'integer' } },
+        required: ['ok', 'count'],
+      },
+    });
+    await runtime.start();
+
+    // Valid terminating tool call (after an initial validation-error retry) settles with exact JSON.
+    const okAdm = await runtime.submit({ text: 'STRUCTURED_OK' });
+    expect(okAdm.status).toBe('submitted');
+    if (okAdm.status !== 'submitted') return;
+    const okSettlement = await okAdm.submission.settled;
+    expect(okSettlement).toEqual({
+      kind: 'completion',
+      completion: {
+        status: 'completed',
+        resultText: '{"ok":true,"count":3,"env":true,"ext":true}',
+      },
+    });
+
+    // Plain-text turn without invoking dreamux_structured_output fails loudly.
+    const missAdm = await runtime.submit({ text: 'STRUCTURED_MISSING' });
+    expect(missAdm.status).toBe('submitted');
+    if (missAdm.status !== 'submitted') return;
+    const missSettlement = await missAdm.submission.settled;
+    expect(missSettlement.kind).toBe('completion');
+    if (missSettlement.kind === 'completion') {
+      expect(missSettlement.completion.status).toBe('failed');
+      if (missSettlement.completion.status === 'failed') {
+        expect(missSettlement.completion.error.message).toMatch(
+          /dreamux_structured_output/,
+        );
+      }
+    }
   });
 
   it('starts fresh, publishes sessionId and ready, and handles single-chunk fast completion without microtask races', async () => {
@@ -248,7 +285,11 @@ describe('PiRuntime contract', () => {
     await expect(missingRuntime.start()).rejects.toThrow(/not found/);
     expect(h.states.some((s) => s.kind === 'session')).toBe(false);
 
-    const sessionDir = join(h.agentDir, 'sessions', encodePiCwd(h.cwd));
+    const sessionDir = join(
+      h.agentDir,
+      'sessions',
+      encodePiCwd(await realpath(h.cwd)),
+    );
     await mkdir(sessionDir, { recursive: true });
     await writeFile(
       join(sessionDir, '2026-12-01T00-00-00-000Z_resume-ok.jsonl'),

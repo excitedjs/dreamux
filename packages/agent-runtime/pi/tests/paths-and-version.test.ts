@@ -1,6 +1,15 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import {
+  mkdtemp,
+  mkdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -147,7 +156,7 @@ describe('Pi path resolution', () => {
         ['--agent-dir', cliAgentDir],
       ),
     ).toEqual({
-      dir: join(cliAgentDir, 'sessions', encodePiCwd(cwd)),
+      dir: join(cliAgentDir, 'sessions', encodePiCwd(await realpath(cwd))),
       customDir: false,
     });
   });
@@ -195,5 +204,89 @@ describe('Pi path resolution', () => {
       env: { PI_CODING_AGENT_SESSION_DIR: customDir },
     });
     expect(miss).toBeNull();
+  });
+
+  it('canonicalizes symlinked workspace cwd and skips non-regular FIFO files during discovery', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dreamux-pi-sym-'));
+    tempDirs.push(root);
+    const realWork = join(root, 'real-work');
+    const linkWork = join(root, 'link-work');
+    const agentDir = join(root, 'agent');
+    await mkdir(realWork, { recursive: true });
+    await mkdir(agentDir, { recursive: true });
+
+    let symlinkCreated = true;
+    try {
+      await symlink(realWork, linkWork, 'dir');
+    } catch {
+      symlinkCreated = false;
+    }
+
+    if (symlinkCreated) {
+      const resolvedReal = await resolvePiSessionsDir(
+        realWork,
+        { PI_CODING_AGENT_DIR: agentDir },
+        [],
+      );
+      const resolvedLink = await resolvePiSessionsDir(
+        linkWork,
+        { PI_CODING_AGENT_DIR: agentDir },
+        [],
+      );
+      expect(resolvedLink).toEqual(resolvedReal);
+
+      // Custom --session-dir header cwd matching also canonicalizes symlinks.
+      const customDir = join(root, 'custom');
+      await mkdir(customDir, { recursive: true });
+      const physicalWork = await realpath(realWork);
+      await writeFile(
+        join(customDir, '2026-12-01T00-00-00-000Z_sess-sym.jsonl'),
+        `${JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'sess-sym',
+          timestamp: '2026-12-01T00:00:00.000Z',
+          cwd: physicalWork,
+        })}\n`,
+        'utf8',
+      );
+      const hit = await findPiSessionFile({
+        sessionId: 'sess-sym',
+        cwd: linkWork,
+        env: { PI_CODING_AGENT_SESSION_DIR: customDir },
+      });
+      expect(hit?.sessionId).toBe('sess-sym');
+    }
+
+    if (process.platform !== 'win32') {
+      const fifoDir = join(root, 'fifo-sessions');
+      await mkdir(fifoDir, { recursive: true });
+      const execFileAsync = promisify(execFile);
+      let fifoCreated = true;
+      try {
+        await execFileAsync('mkfifo', [join(fifoDir, '2026-12-01_pipe.jsonl')]);
+      } catch {
+        fifoCreated = false;
+      }
+      if (fifoCreated) {
+        await writeFile(
+          join(fifoDir, '2026-12-01T00-00-00-000Z_sess-fifo.jsonl'),
+          `${JSON.stringify({
+            type: 'session',
+            version: 3,
+            id: 'sess-fifo',
+            timestamp: '2026-12-01T00:00:00.000Z',
+            cwd: realWork,
+          })}\n`,
+          'utf8',
+        );
+        const found = await findPiSessionFile({
+          sessionId: 'sess-fifo',
+          cwd: realWork,
+          env: { PI_CODING_AGENT_SESSION_DIR: fifoDir },
+        });
+        expect(found?.sessionId).toBe('sess-fifo');
+      }
+    }
   });
 });

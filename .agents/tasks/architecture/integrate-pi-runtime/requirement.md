@@ -110,9 +110,16 @@
     - Declares `pi --version` binary check and verifies Pi `>= 1.1.0`.
     - Implements `onboard.collect` (CLI binary path) and `operatorStateRoot`
       (`PI_CODING_AGENT_DIR` or `~/.pi/agent`).
-  - Unsupported feature handling:
-    - Rejects `context.outputSchema` at `createRuntime` with
-      `UnsupportedAgentRuntimeFeatureError('outputSchema', ...)`.
+  - Structured output (`outputSchema`, added via 2026-12-01 re-approval card):
+    - Supports `context.outputSchema` via Pi's official terminating-tool
+      extension pattern (`examples/extensions/structured-output.ts`): passes
+      the schema via `DREAMUX_PI_OUTPUT_SCHEMA` child env to the bundled `-e`
+      extension, registers `dreamux_structured_output` with
+      `constrainedSampling: { type: "json_schema", strict: "prefer" }` and
+      `terminate: true` (wrapping non-object root schemas in `{ value }` while
+      hoisting `$defs`/`definitions` and unwrapping on execution), settles turns
+      with the validated JSON string, and fails turns loudly when the model ends
+      without calling `dreamux_structured_output`.
 - Scope:
   - New Rush workspace package `packages/agent-runtime/pi`
     (`@excitedjs/agent-runtime-pi`) registered in `rush.json`.
@@ -128,7 +135,6 @@
   - Any Core (`packages/dreamux/src/**`) or `@excitedjs/dreamux-types` /
     `@excitedjs/dreamux-utils` contract changes.
   - Managing Pi installation, OAuth/API-key auth, or model catalogs.
-  - Emulating `outputSchema` via synthetic prompts or wrapper tools.
   - Implementing dynamic mid-session model/effort switching (no neutral
     `AgentRuntime` method exists).
 - Constraints and invariants:
@@ -168,9 +174,10 @@
 7. Cold `readRecentActivity` reads active and closed Pi v3 JSONL sessions,
    respects active branch lineage, pagination cursors, `includeTools`, and read
    bounds, and surfaces neutral `AgentActivityError` reasons.
-8. `outputSchema` fails loud with `UnsupportedAgentRuntimeFeatureError`;
-   diagnostics enforce Pi `>= 1.1.0`; `operatorStateRoot` resolves Pi's agent
-   directory.
+8. `outputSchema` registers `dreamux_structured_output` via the bundled `-e`
+   extension (`constrainedSampling` + `terminate: true`), returns validated JSON
+   as `resultText`, and fails turns loudly when omitted; diagnostics enforce
+   Pi `>= 1.1.0`; `operatorStateRoot` resolves Pi's agent directory.
 9. Rush `update`, `build`, `lint`, `test`, `typecheck:tests`, and
    `node .agents/scripts/check.mjs` all pass.
 

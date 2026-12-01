@@ -15,7 +15,10 @@ import { RuntimeStateFence, SupervisedChild } from '@excitedjs/dreamux-utils';
 
 import { buildPiRpcArgs, serializePiMcpServers } from './args.js';
 import type { PiConfig } from './config.js';
-import { DREAMUX_PI_MCP_SERVERS_ENV } from './mcp-extension.js';
+import {
+  DREAMUX_PI_MCP_SERVERS_ENV,
+  DREAMUX_PI_OUTPUT_SCHEMA_ENV,
+} from './mcp-extension.js';
 import { findPiSessionFile, piSpawnEnv } from './paths.js';
 import { PiRpcClient } from './rpc.js';
 
@@ -55,7 +58,10 @@ export class PiRuntime implements AgentRuntime {
   private stopped = false;
   private startTask: Promise<AgentRuntimeStartOutcome> | null = null;
   private stopTask: Promise<void> | null = null;
-  private childStopTask: Promise<void> | null = null;
+  private childStopTask: {
+    readonly child: SupervisedChild;
+    readonly task: Promise<void>;
+  } | null = null;
   private readonly pendingAdmissions = new Set<Promise<RuntimeAdmission>>();
 
   constructor(private readonly context: AgentRuntimeCreateContext<PiConfig>) {
@@ -176,16 +182,24 @@ export class PiRuntime implements AgentRuntime {
       }
 
       const serializedMcp = serializePiMcpServers(this.context.mcpServers);
+      const serializedOutputSchema =
+        this.context.outputSchema !== undefined
+          ? JSON.stringify(this.context.outputSchema)
+          : undefined;
       const childEnv: Record<string, string | undefined> = {
         ...env,
         ...(serializedMcp !== undefined
           ? { [DREAMUX_PI_MCP_SERVERS_ENV]: serializedMcp }
+          : {}),
+        ...(serializedOutputSchema !== undefined
+          ? { [DREAMUX_PI_OUTPUT_SCHEMA_ENV]: serializedOutputSchema }
           : {}),
       };
       const args = buildPiRpcArgs({
         config: this.context.config,
         resumeSessionPath,
         mcpServers: this.context.mcpServers,
+        outputSchemaEnabled: this.context.outputSchema !== undefined,
         skillSources: this.context.skillSources,
         systemPromptAppend: normalizedSystemPromptAppend(
           this.context.systemPrompt?.append,
@@ -250,6 +264,7 @@ export class PiRuntime implements AgentRuntime {
           unexpectedFailure ??= error;
           this.handleUnexpectedFailure(activeChild, activeRpc, error);
         },
+        this.context.outputSchema !== undefined,
       );
       activeRpc = rpc;
       this.rpc = rpc;
@@ -389,22 +404,22 @@ export class PiRuntime implements AgentRuntime {
     if (this.child !== child) {
       return child.stop();
     }
-    if (this.childStopTask !== null) {
-      return this.childStopTask;
+    if (this.childStopTask !== null && this.childStopTask.child === child) {
+      return this.childStopTask.task;
     }
     const task = child.stop().then(
       () => {
         if (this.child === child) this.child = null;
-        if (this.childStopTask === task) this.childStopTask = null;
+        if (this.childStopTask?.task === task) this.childStopTask = null;
       },
       (error: unknown) => {
         // Keep `this.child` retained on failure so a subsequent stop() retry
         // operates on the same SupervisedChild handle.
-        if (this.childStopTask === task) this.childStopTask = null;
+        if (this.childStopTask?.task === task) this.childStopTask = null;
         throw error;
       },
     );
-    this.childStopTask = task;
+    this.childStopTask = { child, task };
     return task;
   }
 

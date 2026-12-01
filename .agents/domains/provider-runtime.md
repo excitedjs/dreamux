@@ -1318,10 +1318,15 @@ by a bundled static extension (`-e`) reading `DREAMUX_PI_MCP_SERVERS` from
 child environment so lease tokens never touch disk and Core servers do not
 collide with ambient `mcp.json`; skills pass via repeatable `--skill <path>`;
 and `systemPrompt.append` passes as XML-escaped `<system-reminder>` blocks via
-`--append-system-prompt`. Neutral `outputSchema` is rejected at runtime
-creation with `UnsupportedAgentRuntimeFeatureError`. `extra_args` stays verbatim
-passthrough (matching `codex` and `claude-code`), while ephemeral startups that
-return a null `sessionFile` are rejected loudly.
+`--append-system-prompt`. Neutral `outputSchema` passes via
+`DREAMUX_PI_OUTPUT_SCHEMA` child env to the same bundled extension, which
+registers Pi's official terminating-tool pattern (`dreamux_structured_output`
+with `constrainedSampling: { type: 'json_schema', strict: 'prefer' }` and
+`terminate: true`, wrapping non-object root schemas in `{ value }` while
+hoisting `$defs`/`definitions` and unwrapping on execution); turns that end
+without a successful `dreamux_structured_output` call settle `failed`.
+`extra_args` stays verbatim passthrough (matching `codex` and `claude-code`),
+while ephemeral startups that return a null `sessionFile` are rejected loudly.
 
 Exact resume locates the persisted Pi v3 JSONL session file following Pi's
 session-dir precedence (`--session-dir` > `PI_CODING_AGENT_SESSION_DIR` >

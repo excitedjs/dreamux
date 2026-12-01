@@ -40,14 +40,21 @@
   with the two remaining Pi RPC custom-extension protocol boundaries documented
   in `README.md` Known Limitations and `verification.md`, and authorizing
   knowledge closeout and PR delivery.
+- 2026-12-01 scope re-approval (`outputSchema`): After inspecting Pi 1.7.0
+  source and official `examples/extensions/structured-output.ts`, operator
+  selected "批准方案并立即实现 (Recommended)" on the re-approval card,
+  authorizing adding neutral `outputSchema` support inside this same PR via
+  Pi's official terminating-tool extension pattern
+  (`dreamux_structured_output` with `constrainedSampling` + `terminate: true`,
+  passed via `DREAMUX_PI_OUTPUT_SCHEMA` child env, failing turns loudly if
+  omitted).
 
 ## Development approval
 
 - Status: Granted on 2026-12-01 (14:27+08:00) through the interactive
-  solution-and-development-authorization card playing back the final
-  requirement, verified Pi 1.7.0 facts, technical solution, implementation
-  boundary, verification plan, and known limitations; operator answered
-  "批准方案并授权开发 (Recommended)".
+  solution-and-development-authorization card and amended on 2026-12-01
+  (18:01+08:00) through the `outputSchema` re-approval card; operator answered
+  "批准方案并立即实现 (Recommended)".
 - Approved implementation boundary: New external package
   `packages/agent-runtime/pi/**` (`@excitedjs/agent-runtime-pi`), `rush.json`
   registration + lockfile update, maintenance/docs updates
@@ -55,7 +62,7 @@
   `docs/configuration.md`), KB domain updates at knowledge closeout, and Rush
   change files. No edits to `packages/dreamux/src/**`, `dreamux-types`,
   `dreamux-utils`, or other runtime/channel packages; no `builtin:pi`
-  promotion, SDK embedding, auth flows, or fake `outputSchema` emulation.
+  promotion, SDK embedding, or auth flows.
 
 ## Delivery
 
