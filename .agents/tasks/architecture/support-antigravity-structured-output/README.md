@@ -79,7 +79,7 @@
 
 ## Delivery
 
-- Pull request: Pending creation.
+- Pull request: [PR #501](https://github.com/excitedjs/dreamux/pull/501).
 - Knowledge closeout: Complete.
   - `.agents/product/README.md`: Updated Antigravity structured output behavior.
   - `.agents/product/dynamic-workflow-usage.md`: Added Antigravity row to structured output table.
