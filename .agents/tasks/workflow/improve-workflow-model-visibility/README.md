@@ -9,7 +9,7 @@
 - Solution review Issue: Not created.
 - Blockers: None.
 - Verification: [Verification](/.agents/tasks/workflow/improve-workflow-model-visibility/verification.md)
-- Next action: Open the PR to `next` and obtain the external Devbox review.
+- Next action: Obtain the external Devbox review on #504, wait for CI, then the merge card.
 - Follow-ups: Workflow resume (operator: wanted, not in this task); per-agent tool summary and token usage, if wanted, belong to the agent layer (`last` / teammate `status`).
 - Related tasks: supersedes [PR #406](https://github.com/excitedjs/dreamux/pull/406) (no task record); revisits the Workflow status projection slimmed by [simplify-mcp-results](/.agents/tasks/mcp/simplify-mcp-results/README.md).
 
@@ -39,7 +39,7 @@
 
 ## Delivery
 
-- Pull request: Not opened.
+- Pull request: [#504](https://github.com/excitedjs/dreamux/pull/504).
 - Knowledge closeout: Done. Updated the product catalog, the dynamic-workflow
   usage guide and bundled skill, `model-facing-writing.md`,
   `state-config-and-files.md` (record `name` / `description` / agent
