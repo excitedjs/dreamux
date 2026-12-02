@@ -103,10 +103,9 @@ export class CodexProcess {
     // the handle in a local prevents GC from closing it before spawn; it is
     // closed once the child owns the inherited fd. Stdout carries protocol
     // envelopes rather than logs.
-    const logHandles: Array<Awaited<ReturnType<typeof open>>> = [];
+    let stderrHandle: Awaited<ReturnType<typeof open>> | null = null;
     try {
-      const stderrHandle = await open(this.opts.stderrLogPath, 'a', 0o600);
-      logHandles.push(stderrHandle);
+      stderrHandle = await open(this.opts.stderrLogPath, 'a', 0o600);
       await ensureOwnerOnlyFile(this.opts.stderrLogPath);
       this.assertStartAllowed();
       const supervisor = new SupervisedChild({
@@ -160,9 +159,7 @@ export class CodexProcess {
     } finally {
       // The child already inherited this descriptor. Parent-side close errors
       // cannot make a successfully supervised child unowned.
-      await Promise.all(
-        logHandles.map((handle) => handle.close().catch(() => undefined)),
-      );
+      await stderrHandle?.close().catch(() => undefined);
     }
   }
 

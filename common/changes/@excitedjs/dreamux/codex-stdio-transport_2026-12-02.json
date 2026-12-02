@@ -2,8 +2,8 @@
   "changes": [
     {
       "packageName": "@excitedjs/dreamux",
-      "comment": "",
-      "type": "none"
+      "comment": "Update bundled dreamux-maintenance service-lifecycle guidance and Codex live protocol tests for all-platform Codex stdio transport.",
+      "type": "patch"
     }
   ],
   "packageName": "@excitedjs/dreamux"

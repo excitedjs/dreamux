@@ -55,7 +55,6 @@ export class CodexRpcClient {
   };
   private nextId = 1;
   private closed = false;
-  private transportClosed = false;
   private closeReason: Error | null = null;
 
   constructor(opts: CodexRpcClientOptions) {
@@ -246,8 +245,7 @@ export class CodexRpcClient {
     this.closeReason = reason;
     for (const { reject } of this.pending.values()) reject(reason);
     this.pending.clear();
-    if (closeTransport && !this.transportClosed) {
-      this.transportClosed = true;
+    if (closeTransport) {
       try {
         this.lines.close();
       } catch {

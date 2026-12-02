@@ -23,7 +23,7 @@
  *     logs/
  *       dreamux-server.log
  *       codex-app-server/
- *         <dispatcher-id>.log
+ *         <dispatcher-id>.stderr.log
  *       channel/
  *         <dispatcher-id>.log
  *     cache/                  rebuildable provider/cache artifacts
