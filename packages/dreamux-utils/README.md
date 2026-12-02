@@ -127,3 +127,11 @@ directly; operating-system libraries load only when a Windows operation runs.
   store: one file, one owner-supplied loader, one committed in-memory value,
   and one serialized queue for every change (`TransactionalStore`,
   `TransactionalStoreOptions`).
+- **skill-add-dir** — shared, manifest-validated `--add-dir` skill cache
+  materialization keyed by sorted unique `(name, path)` skill source roots
+  (`materializeSkillAddDir`, `readSkillAdapterManifest`,
+  `validateSkillAdapter`, `SkillAddDirSource`, `SkillAdapterManifest`,
+  `MaterializeSkillAddDirOptions`). Used by CLI providers (such as Claude Code
+  and Antigravity) to share one rebuildable `<cacheDir>/<providerDir>/skills/<key>`
+  view per skill-root set with atomic in-place refresh, per-root concurrent
+  publish serialization, and Windows directory junctions.

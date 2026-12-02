@@ -40,16 +40,22 @@ honored consistently everywhere Dreamux looks at Codex's home. Dreamux bundled
 skills are injected at runtime by role and are never installed into a
 dispatcher workspace.
 
-The external Antigravity provider owns a rebuildable `.agents` customization
-view below the host-supplied runtime cache directory. It contains symlinks to
-Core-selected skills, and for tmux the Core-selected `mcp_config.json` and
-append-only role rules. The view is rebuilt on each launch and passed through
-`--add-dir`; no Dreamux custom-agent profile is written and user skill/global
-configuration directories are not edited. Native conversations and full
-transcripts remain agy-owned under `~/.gemini/antigravity-cli/`, and Dreamux only
-reads the bound session's transcript. Antigravity launch logs live below the
-host-supplied runtime log directory, while private tmux sockets use the neutral
-volatile runtime socket directories.
+The external Antigravity provider owns rebuildable `.agents` views below the
+host-supplied runtime cache directory: skills-only launches (including ACP)
+share `<cacheDir>/antigravity/skills/<key>/.agents/skills/` per `skillSources`
+root set through the shared `materializeSkillAddDir` primitive in
+`@excitedjs/dreamux-utils` (matching Claude Code's
+`<cacheDir>/claude-code/skills/<key>/.claude/skills/`), while tmux and
+structured-output `stream-json` launches that also carry per-runtime
+`mcp_config.json` or append-only role rules write a per-runtime
+`<cacheDir>/antigravity/native-customizations/dreamux-<runtimeKey>/.agents/`
+view. Either view is passed through `--add-dir`; no Dreamux custom-agent profile
+is written and user skill/global configuration directories are not edited.
+Native conversations and full transcripts remain agy-owned under
+`~/.gemini/antigravity-cli/`, and Dreamux only reads the bound session's
+transcript. Antigravity launch logs live below the host-supplied runtime log
+directory, while private tmux sockets use the neutral volatile runtime socket
+directories.
 
 The external Pi provider writes no Dreamux state or secret files into the
 workspace or Pi's operator state root (`~/.pi/agent` or `PI_CODING_AGENT_DIR`):
@@ -74,6 +80,7 @@ Source:
 - `/packages/dreamux/src/service/dispatcher-service/agent.ts`
 - `/packages/agent-runtime/codex/src/paths.ts`
 - `/packages/agent-runtime/codex/src/skill-roots.ts`
+- `/packages/dreamux-utils/src/skill-add-dir.ts`
 - `/packages/agent-runtime/claude-code/src/args.ts`
 - `/packages/agent-runtime/antigravity/src/native-customizations.ts`
 - `/packages/agent-runtime/antigravity/src/paths.ts`
@@ -597,10 +604,11 @@ lock remains a filesystem file. Before admitting Commands, startup gives the
 pipe a protected current-user DACL. The default Windows pipe ACL is not used
 as an owner-only guarantee. Different Dreamux roots have different endpoints.
 
-Codex uses private child stdio on Windows and allocates no runtime Unix socket;
-the Windows host does not sweep Unix socket roots. On POSIX, runtime sockets
-are fresh, random per start, and live only in process memory. Allocation
-prefers `$XDG_RUNTIME_DIR/dreamux/sockets/`, then
+Codex uses private child `stdio://` pipes on all platforms and allocates no
+runtime Unix socket. The Windows host does not sweep Unix socket roots; on
+POSIX, providers that still require volatile runtime sockets (such as
+Antigravity's tmux mode) allocate fresh random paths per start that live only
+in process memory. Allocation prefers `$XDG_RUNTIME_DIR/dreamux/sockets/`, then
 `~/.dreamux/run/sockets/`, then a private per-user OS temp directory; shared
 `/tmp` and `/var/tmp` are not valid socket roots. Runtime directories use
 `0700` on POSIX and a protected current-user DACL on Windows.
@@ -636,8 +644,8 @@ Source:
 `~/.dreamux/logs/` is diagnostics, not durable state, and is split by component:
 the server log `dreamux-server.log`, per-dispatcher Channel diagnostics under
 `channel/`, and Dynamic Workflow lifecycle logs under `workflow/`. A runtime
-composes its own subpaths under the same root — Codex app-server logs use
-`logs/codex-app-server/<dispatcher>.log`. Host logging is pino JSON through
+composes its own subpaths under the same root — Codex app-server stderr logs use
+`logs/codex-app-server/<dispatcher>.stderr.log`. Host logging is pino JSON through
 `platform/logger.ts`; message bodies are not logged and secrets are redacted.
 
 There is deliberately no per-server MCP log. A shim is launched with a socket

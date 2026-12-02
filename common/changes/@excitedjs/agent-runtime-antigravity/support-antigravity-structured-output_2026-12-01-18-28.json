@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/agent-runtime-antigravity",
+      "comment": "Support session-bound outputSchema via native agy resident stream-json (--json-schema) without changing transport configuration; require root type object, inject additive .agents customizations via --add-dir, publish native conversation ids before settling, and fail loud when structured_output is missing.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-antigravity"
+}

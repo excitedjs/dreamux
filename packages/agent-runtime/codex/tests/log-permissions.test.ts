@@ -64,7 +64,7 @@ describe('provider log permissions', () => {
       const providerDir = join(logs, 'codex-app-server');
       const stderr = join(providerDir, 'agent.stderr.log');
       const stdout = join(providerDir, 'agent.log');
-      const files = process.platform === 'win32' ? [stderr] : [stdout, stderr];
+      const files = [stderr];
       if (kind === 'existing') {
         await ensureOwnerOnlyDir(providerDir);
         for (const file of files) {
@@ -106,20 +106,16 @@ describe('provider log permissions', () => {
         expect(JSON.parse(await readFile(observation, 'utf8'))).toEqual([]);
         await expectOwnerOnlyPermissions(providerDir, 0o700);
         for (const file of files) await expectOwnerOnlyPermissions(file, 0o600);
-        if (process.platform === 'win32')
-          await expect(readFile(stdout)).rejects.toMatchObject({
-            code: 'ENOENT',
-          });
+        await expect(readFile(stdout)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
         await runtime.stop();
         runtime = undefined;
       }
-      for (const file of files) {
-        const marker =
-          file === stderr ? 'fixture stderr\n' : 'fixture stdout\n';
-        expect(await readFile(file, 'utf8')).toBe(
-          (kind === 'existing' ? 'existing log\n' : '') + marker.repeat(2),
-        );
-      }
+      expect(await readFile(stderr, 'utf8')).toBe(
+        (kind === 'existing' ? 'existing log\n' : '') +
+          'fixture stderr\n'.repeat(2),
+      );
     },
     15_000,
   );
@@ -139,7 +135,6 @@ describe('provider log permissions', () => {
       const child = new CodexProcess({
         binPath: process.execPath,
         cwd: dir,
-        stdoutLogPath: join(providerDir, 'unused.log'),
         stderrLogPath: stderr,
       });
       try {

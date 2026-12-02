@@ -42,12 +42,9 @@ it.skipIf(skipLiveCodex)(
     const dir = await mkdtemp(join(tmpdir(), 'dreamux-codex-protocol-'));
     const cwd = join(dir, 'cwd');
     const codexHome = join(dir, 'codex');
-    const socketPath = join(dir, 'rpc.sock');
     const proc = new CodexProcess({
       binPath: bin,
-      ...(process.platform === 'win32' ? {} : { socketPath }),
       cwd,
-      stdoutLogPath: join(dir, 'stdout.log'),
       stderrLogPath: join(dir, 'stderr.log'),
       // No operator config, auth file or model credential environment enters
       // this process. Initialize/thread creation must work on hosted CI too.
@@ -61,7 +58,6 @@ it.skipIf(skipLiveCodex)(
         USERPROFILE: dir,
         CODEX_HOME: codexHome,
       },
-      readyTimeoutMs: 15_000,
     });
     let client: CodexRpcClient | undefined;
     try {

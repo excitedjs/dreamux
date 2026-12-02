@@ -2,7 +2,6 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { WebSocketServer } from 'ws';
 
 import { CodexRpcClient } from '../src/rpc.js';
 
@@ -15,7 +14,7 @@ function stdioClient() {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const received = createInterface({ input: stdin });
-  const client = new CodexRpcClient({ stdio: { stdin, stdout } });
+  const client = new CodexRpcClient({ stdin, stdout });
   cleanup.push(() => {
     client.close();
     received.close();
@@ -94,32 +93,26 @@ describe('Codex stdio RPC', () => {
       );
     },
   );
-});
 
-it('preserves WebSocket request and notification routing', async () => {
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  await once(server, 'listening');
-  cleanup.push(
-    () => new Promise<void>((resolve) => server.close(() => resolve())),
-  );
-  const address = server.address();
-  if (typeof address === 'string' || address === null)
-    throw new Error('missing TCP address');
-  const connected = once(server, 'connection');
-  const client = new CodexRpcClient({ url: `ws://127.0.0.1:${address.port}` });
-  cleanup.push(() => client.close());
-  const [socket] = await connected;
-  await client.ready();
-  const frame = once(socket, 'message');
-  const request = client.request('thread/start', {});
-  const sent = JSON.parse((await frame)[0].toString());
-  socket.send(
-    JSON.stringify({ id: sent.id, result: { thread: { id: 'thread-1' } } }),
-  );
-  await expect(request).resolves.toEqual({ thread: { id: 'thread-1' } });
-  const notification = once(socket, 'message');
-  client.notify('initialized', undefined);
-  expect(JSON.parse((await notification)[0].toString())).toEqual({
-    method: 'initialized',
+  it('tears down transport and rejects pending requests on malformed stdout frames', async () => {
+    const { client, stdout, stdin } = stdioClient();
+    const closed = new Promise<Error>((resolve) => client.onClose(resolve));
+    const pending = client.request('turn/start', {});
+    stdout.write('not json\n');
+    await expect(pending).rejects.toThrow(/non-JSON frame/);
+    expect((await closed).message).toMatch(/non-JSON frame/);
+    expect(stdin.writableEnded).toBe(true);
+  });
+
+  it('rejects ready when constructed with already-ended streams', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    stdout.end();
+    stdout.resume();
+    await once(stdout, 'end');
+    const client = new CodexRpcClient({ stdin, stdout });
+    await expect(client.ready()).rejects.toThrow(
+      /codex daemon closed the connection/,
+    );
   });
 });

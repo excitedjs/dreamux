@@ -1276,8 +1276,11 @@ id and exact-resumes that conversation. ACP publishes fresh ids during start;
 the default TUI can create a conversation lazily, so tmux publishes a fresh id
 on first input before reporting admission. Both modes use agy's default agent.
 Core-selected skills, MCP descriptors, and append-only role instructions are
-materialized additively in a provider-cache `.agents` view or passed through ACP
-session setup; no custom-agent profile or user skill-directory write exists.
+materialized additively in provider cache or passed through ACP session setup
+(skills-only launches including ACP share `<cacheDir>/antigravity/skills/<key>`
+through `@excitedjs/dreamux-utils`'s `materializeSkillAddDir`, matching Claude
+Code, while per-runtime MCP/rules launches use `native-customizations/`); no
+custom-agent profile or user skill-directory write exists.
 Native `disabledTools` is not applied. Full native transcripts under
 `~/.gemini/antigravity-cli/brain/<conversation>/` supply live input/completion
 evidence and bounded cold activity reads. ACP tool, compaction, and
@@ -1287,8 +1290,13 @@ totals. For streamed `agent_thought_chunk` and `agent_message_chunk` updates
 where agy structurally omits `messageId`, `AcpActivity` allocates monotonic
 process-local live display block ids solely for live display grouping (never
 persisted or used by cold reads), and `acp/tool-display.ts` maps Antigravity's
-built-in and MCP tools plus plain-text tool results. Neutral `outputSchema` is
-rejected at provider creation.
+built-in and MCP tools plus plain-text tool results. When a create context
+carries `outputSchema`, `provider.ts` validates root `"type": "object"` (failing
+loudly with `UnsupportedAgentRuntimeFeatureError('outputSchema')` otherwise),
+materializes additive `.agents/` skills, MCP config, and role rules via
+`--add-dir`, and runs `StreamJsonRuntime` over resident
+`agy --input-format stream-json --output-format stream-json --json-schema`
+without altering `config.transport`.
 
 Source:
 
@@ -1298,6 +1306,8 @@ Source:
 - `/packages/agent-runtime/antigravity/src/acp/runtime.ts`
 - `/packages/agent-runtime/antigravity/src/acp/activity.ts`
 - `/packages/agent-runtime/antigravity/src/acp/tool-display.ts`
+- `/packages/agent-runtime/antigravity/src/stream-json/protocol.ts`
+- `/packages/agent-runtime/antigravity/src/stream-json/runtime.ts`
 - `/packages/agent-runtime/antigravity/src/transcript/reader.ts`
 
 ## Pi External Provider

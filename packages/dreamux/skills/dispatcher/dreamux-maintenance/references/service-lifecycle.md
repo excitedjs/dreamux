@@ -151,11 +151,12 @@ check for leftover runtime processes after such an exit.
   current-user DACL before Commands are admitted; there is no filesystem socket
   to remove. POSIX keeps the private Unix socket. Use Dreamux commands to reach
   the endpoint rather than substituting a TCP listener.
-- Codex app-server uses private child stdio on Windows and Unix WebSocket
-  transport on Linux/macOS. Windows readiness is the initialize handshake,
-  not appearance of a socket file. Stdout carries protocol frames; stderr is
-  the diagnostic stream. An explicit `CODEX_HOME` overrides Codex's native home;
-  `HOME` alone does not relocate native Windows Codex.
+- Codex app-server uses private child `stdio://` pipes on all platforms.
+  Readiness is the `initialize` handshake, not appearance of a socket file.
+  Stdout carries protocol frames; stderr is the diagnostic stream
+  (`logs/codex-app-server/<runtime-id>.stderr.log`). An explicit `CODEX_HOME`
+  overrides Codex's native home; `HOME` alone does not relocate native Windows
+  Codex.
 - Native Windows executables and npm Node command shims are supported. The npm
   Node target launches directly so multiline system prompts remain intact.
   Arbitrary batch commands cannot carry multiline arguments; configure the

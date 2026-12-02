@@ -10,6 +10,7 @@ import {
 import { dirname, join } from 'node:path';
 
 import type { AgentRuntimeCreateContext } from '@excitedjs/dreamux-types';
+import { materializeSkillAddDir } from '@excitedjs/dreamux-utils';
 
 import type { AntigravityConfig } from './config.js';
 import {
@@ -32,11 +33,18 @@ async function materializeCustomizations(
   context: AgentRuntimeCreateContext<AntigravityConfig>,
 ): Promise<string | null> {
   const promptAppend = (context.systemPrompt?.append ?? []).join('\n\n');
-  const tmux = context.config.transport === 'tmux';
-  const needsRoot =
-    context.skillSources.length > 0 ||
-    (tmux && (context.mcpServers.length > 0 || promptAppend !== ''));
-  if (!needsRoot) return null;
+  const injectViaAddDir =
+    context.config.transport === 'tmux' || context.outputSchema !== undefined;
+  const needsPerRuntimeFiles =
+    injectViaAddDir && (context.mcpServers.length > 0 || promptAppend !== '');
+  if (!needsPerRuntimeFiles) {
+    return materializeSkillAddDir({
+      cacheDir: context.paths.cacheDir(),
+      providerDir: 'antigravity',
+      skillsSubdir: ['.agents', 'skills'],
+      sources: context.skillSources,
+    });
+  }
 
   const root = join(
     context.paths.cacheDir(),
@@ -69,32 +77,30 @@ async function materializeCustomizations(
         );
       }
     }
-    if (tmux) {
-      if (context.mcpServers.length > 0) {
-        const mcpServers = Object.fromEntries(
-          context.mcpServers.map((server) => [
-            server.name,
-            {
-              command: server.command,
-              args: server.args,
-              ...(server.env === undefined ? {} : { env: server.env }),
-            },
-          ]),
-        );
-        await writeFile(
-          join(temporary, '.agents', 'mcp_config.json'),
-          `${JSON.stringify({ mcpServers }, null, 2)}\n`,
-          { mode: 0o600 },
-        );
-      }
-      if (promptAppend !== '') {
-        await mkdir(join(temporary, '.agents', 'rules'), { recursive: true });
-        await writeFile(
-          join(temporary, '.agents', 'rules', 'dreamux.md'),
-          `---\ntrigger: always_on\n---\n${promptAppend}\n`,
-          { mode: 0o600 },
-        );
-      }
+    if (context.mcpServers.length > 0) {
+      const mcpServers = Object.fromEntries(
+        context.mcpServers.map((server) => [
+          server.name,
+          {
+            command: server.command,
+            args: server.args,
+            ...(server.env === undefined ? {} : { env: server.env }),
+          },
+        ]),
+      );
+      await writeFile(
+        join(temporary, '.agents', 'mcp_config.json'),
+        `${JSON.stringify({ mcpServers }, null, 2)}\n`,
+        { mode: 0o600 },
+      );
+    }
+    if (promptAppend !== '') {
+      await mkdir(join(temporary, '.agents', 'rules'), { recursive: true });
+      await writeFile(
+        join(temporary, '.agents', 'rules', 'dreamux.md'),
+        `---\ntrigger: always_on\n---\n${promptAppend}\n`,
+        { mode: 0o600 },
+      );
     }
     await mkdir(dirname(root), { recursive: true });
     await rm(root, { recursive: true, force: true });

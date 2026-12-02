@@ -39,8 +39,12 @@ provider never falls back to the other transport. Both transports launch with
 unexpected `session/request_permission` callbacks fail-fast.
 
 Both transports use agy's default agent, not a generated custom-agent. ACP
-receives prompt append and MCP descriptors natively; tmux discovers Core-provided
-rules, skills, and MCP configuration from a provider-cache `.agents` directory
+receives prompt append and MCP descriptors natively and reuses one shared
+`<cacheDir>/antigravity/skills/<key>/.agents/skills/` view per `skillSources`
+root set through `--add-dir` (using the shared `materializeSkillAddDir` cache
+from `@excitedjs/dreamux-utils`, matching Claude Code); tmux and
+structured-output `stream-json` launches that inject per-runtime MCP config or
+role rules materialize `.agents` under a per-runtime provider-cache directory
 through `--add-dir`. These additions preserve the user's existing native
 customizations and never write user skill directories. Native `disabledTools`
 is not emulated or blocked.
@@ -51,9 +55,15 @@ fresh tmux runtime publishes its real id on first input before confirming native
 admission. The native full transcript supplies live evidence and bounded cold
 activity reads.
 
-The neutral `outputSchema` capability is unsupported and fails at runtime
-creation with `UnsupportedAgentRuntimeFeatureError`; no prompt-only emulation or
-transport fallback is used.
+The neutral `outputSchema` capability is supported for root schemas declaring
+`"type": "object"` (matching `agy --json-schema` validation) without changing
+`transport` configuration: when `outputSchema` is present, runtime creation
+launches a resident `agy --input-format stream-json --output-format stream-json
+--json-schema` session using the same provider-cache `.agents` `--add-dir`
+injection as `tmux`, publishes the native conversation id, and fails loudly if
+the schema root is not `"type": "object"` or a `SUCCESS` result omits
+`structured_output`. No prompt-only emulation or free-form text fallback is
+used.
 
 ## Boundary
 

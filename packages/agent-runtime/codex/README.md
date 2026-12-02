@@ -18,12 +18,11 @@ diagnostics.
 
 This package depends only on the neutral `@excitedjs/dreamux-types` contracts
 and shared `@excitedjs/dreamux-utils`; it never imports `@excitedjs/dreamux`
-core. Everything host-specific — per-dispatcher paths, the volatile
-rendezvous-socket root, the durable state sink, the process `PATH` seeded from
-the host package bins, and bundled-skill installation — is supplied by the
-Dreamux host through the neutral `AgentRuntimeCreateContext` and provider
-factory options. The package owns only Codex-engine mechanics and its own
-`~/.codex` home/config paths.
+core. Everything host-specific — per-dispatcher log/cache paths, the durable
+state sink, the process `PATH` seeded from the host package bins, and
+bundled-skill installation — is supplied by the Dreamux host through the
+neutral `AgentRuntimeCreateContext` and provider factory options. The package
+owns only Codex-engine mechanics and its own `~/.codex` home/config paths.
 
 The host resolves `builtin:codex` to this package and wraps it with a
 core-owned adapter that maps its private dispatcher objects onto the neutral
@@ -35,8 +34,7 @@ contract; see
 The package logs through the required `DreamuxLogger` in the neutral runtime
 create context. The provider binds that logger, skill sources, and extra CLI
 arguments when it constructs the runtime. Each successful thread start/resume
-constructs a TurnManager bound to that thread id; socket allocation remains
-per process start on Unix.
+constructs a TurnManager bound to that thread id.
 
 ## Ultrathink
 
@@ -67,13 +65,10 @@ import { createCodexAgentRuntimeProvider } from '@excitedjs/agent-runtime-codex'
 ```
 
 The provider accepts `restartBackoffBaseMs` and `restartBackoffMaxMs` options.
-It constructs the native process and RPC client directly. Linux and macOS use a
-private Unix socket: each start allocates a fresh socket from the neutral path
-capability. Windows uses Codex's native `stdio://` transport over the supervised
-child's stdin/stdout pipes, without a network listener or socket path. Both
-transports share initialization, thread continuity, turn handling, and restart
-semantics. Protocol stdout is not logged on Windows; stderr remains the child
-diagnostic log.
+It constructs the native process and RPC client directly. All platforms use
+Codex's native `stdio://` transport over the supervised child's stdin/stdout
+pipes, without a network listener or Unix socket path. Protocol stdout is not
+logged; stderr remains the child diagnostic log.
 
 On Windows the default Codex home is the operating system account's `.codex`
 directory, matching native Codex. Set `CODEX_HOME` for an explicit override;

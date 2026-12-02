@@ -8,7 +8,6 @@ import {
   validateDispatcherCodexHome,
 } from '../src/codex-home.js';
 import { resolveCodexHomeDir, codexSpawnEnv } from '../src/paths.js';
-import { unixSocketPathFitsBudget } from '@excitedjs/dreamux-utils';
 import { codexAgentRuntimeDiagnostic } from '../src/diagnostic.js';
 import { defaultDispatcherCodexConfig } from '../src/config.js';
 
@@ -95,63 +94,29 @@ describe('global Codex home doctor', () => {
     expect(result.errors).toEqual([]);
   });
 
-  it('reports a host-supplied app-server socket path that exceeds the sun_path budget', async () => {
-    // Socket allocation now belongs to the host (`allocateRuntimeSocketPath`),
-    // not the doctor: the host passes a representative socket sample into the
-    // doctor context. A path that blows the sun_path budget surfaces as a
-    // fail-loud entry in `result.errors` — `validateDispatcherCodexHome` returns
-    // the result and never rejects (only `assertDispatcherCodexHomeReady`
-    // throws). The neutral allocator's own over-budget fail-loud is covered in
-    // runtime-sockets.test.ts; here we assert the codex doctor's reporting.
-    const longSocketPath = join(
-      runtimeDir,
-      'h'.repeat(120),
-      'sockets',
-      `${'x'.repeat(40)}.sock`,
-    );
-    expect(unixSocketPathFitsBudget(longSocketPath)).toBe(false);
-
-    const context = dispatcherCodexHomeDoctorContext(
-      'dispatcher-with-long-id',
-      process.env,
-      { socketPath: longSocketPath },
-    );
-    const result = await validateDispatcherCodexHome(context, { env: {} });
-
-    expect(result.ok).toBe(false);
-    expect(result.errors.join('\n')).toMatch(
-      /app-server socket path is too long for Unix sockets/,
-    );
-  });
-
-  it('accepts Windows runtime directories beyond the Unix socket path budget', async () => {
+  it('accepts runtime directories beyond the Unix socket path budget on any platform', async () => {
     writeCodexHome();
-    vi.stubGlobal('process', { ...process, platform: 'win32' });
-    try {
-      const result = await codexAgentRuntimeDiagnostic.runDiagnostic(
-        {
-          runtime_id: 'windows-agent',
-          config: defaultDispatcherCodexConfig(),
-          scope: 'foreground',
-          env: process.env,
-          paths: {
-            cacheDir: () => runtimeDir,
-            logsDir: () => runtimeDir,
-            runtimeSocketDirs: () => [
-              join(runtimeDir, 'long-directory'.repeat(20)),
-            ],
-          },
+    const result = await codexAgentRuntimeDiagnostic.runDiagnostic(
+      {
+        runtime_id: 'stdio-agent',
+        config: defaultDispatcherCodexConfig(),
+        scope: 'foreground',
+        env: process.env,
+        paths: {
+          cacheDir: () => runtimeDir,
+          logsDir: () => runtimeDir,
+          runtimeSocketDirs: () => [
+            join(runtimeDir, 'long-directory'.repeat(20)),
+          ],
         },
-        {
-          check: async () => true,
-          capture: async () => 'codex-cli 0.137.0',
-        },
-      );
-      expect(result.ok).toBe(true);
-      expect(result.errors).toEqual([]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+      },
+      {
+        check: async () => true,
+        capture: async () => 'codex-cli 0.137.0',
+      },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.errors).toEqual([]);
   });
 
   it('requires auth environment variables to be non-empty and accepts CODEX_ACCESS_TOKEN', async () => {

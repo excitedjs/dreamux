@@ -431,15 +431,30 @@ maintain other native CLIs: Dreamux provides no Antigravity login, OAuth,
 account pool, or rotation. Existing conversations resume by their exact native
 conversation id, and recent activity remains readable after the runtime stops.
 Both modes use agy's default agent and additive provider-cache customizations,
-not a Dreamux custom-agent or a user skill-directory write. A fresh tmux session
+not a Dreamux custom-agent or a user skill-directory write. Skills-only
+launches (including ACP) share one `<cacheDir>/antigravity/skills/<key>` view
+per skill-root set using the same shared cache primitive as Claude Code, while
+launches requiring per-runtime MCP config or role rules materialize a
+per-runtime `.agents` view. (Task:
+[share Antigravity skills cache](/.agents/tasks/architecture/share-antigravity-skill-cache/README.md).) A fresh tmux session
 may be ready before agy allocates its conversation; the first real submission
 publishes that native id before confirming admission. Native `disabledTools` is
 not blocked.
 In tmux mode, busy non-user news uses agy's native input queue through the same
 admission path instead of being rejected by Dreamux; there is no provider-side
-news queue or synthetic `appended` result. Neutral structured output is
-unsupported and fails explicitly. (Task:
+news queue or synthetic `appended` result. (Task:
 [integrate Antigravity runtime](/.agents/tasks/architecture/integrate-antigravity-runtime/README.md).)
+
+Session-bound neutral `outputSchema` (such as Dynamic Workflow steps declaring
+`schema`) is supported without extra transport configuration for root schemas
+declaring `"type": "object"`: when `outputSchema` is present, the provider runs
+a resident `agy --input-format stream-json --output-format stream-json
+--json-schema` session with additive provider-cache `.agents` customizations via
+`--add-dir`, publishes the native conversation id before settling, and fails
+loudly on non-object root schemas or `SUCCESS` turns missing
+`structured_output`. Ordinary sessions without `outputSchema` remain on the
+configured `tmux` or `acp` transport. (Task:
+[support Antigravity structured output](/.agents/tasks/architecture/support-antigravity-structured-output/README.md).)
 
 In ACP mode, live conversation display aligns Antigravity tool rows and streams
 with Claude Code and Codex: `read_file`, `write_file`, and `edit_file` show the

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/agent-runtime-codex",
+      "comment": "Use private child stdio pipes (`--listen stdio://`) across all platforms instead of Unix-socket WebSockets on POSIX, removing the `ws` dependency and runtime socket path allocation.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-codex"
+}
