@@ -588,7 +588,8 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   or fails, the agent that started it receives one tagged
   `<workflow-notification>`: the run id, the terminal status with the run's
   duration, agent counts (completed, failed, stopped) that add up to the run's
-  total and the run error when there is one, a summary naming the script's
+  total and the run error when there is one (its first line, at most 300
+  characters, the full text left in `record.json`), a summary naming the script's
   `meta.description` (the run id when the record has none), the run's
   `record.json` as the output file whose `result` field holds the result, and
   the run's `journal.jsonl` — its phase/log timeline plus one result line per

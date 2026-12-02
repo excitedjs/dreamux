@@ -293,7 +293,8 @@ TeamMate push carries its turn result, inline or spilled to the completion
 cache over the inline budget. A Workflow push states facts instead, in one
 `<workflow-notification>` block: `<task-id>` (the run id), `<status>` (terminal
 status, run duration, agent counts that add up to the total, and any run
-error), `<summary>` (the script's `meta.description`, or the run id),
+error's first line capped at 300 characters, since this push bypasses the
+completion spill), `<summary>` (the script's `meta.description`, or the run id),
 `<output-file>` (the run's `record.json`, whose `result` holds the run result)
 and `<diagnostics>` (the run's `journal.jsonl`, with the hint to read it before
 diagnosing an unexpected result). The run result is never inlined; the model

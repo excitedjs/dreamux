@@ -36,6 +36,10 @@
   (2026-12-02, "批准，进入开发"). The approved boundary is the final solution
   as now written, including section 3a.
 - Review: external Devbox review, per the channel's dev-workflow ruling.
+  Devbox approved PR #504 with three non-blocking findings; the operator ruled
+  them on a card (2026-12-02): empty meta strings not changed, the run error
+  in the push capped to its first line (300 characters), the duplicated meta
+  lookup merged. See the final solution's review adjudication.
 
 ## Delivery
 

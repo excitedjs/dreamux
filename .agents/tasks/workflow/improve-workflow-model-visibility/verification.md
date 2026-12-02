@@ -4,7 +4,12 @@
 
 Run by the TeamLeader on the complete worktree, from the repository root
 through `node common/scripts/install-run-rush.js`, after the renewed approval
-(2026-12-02) and the rebase onto `next`.
+(2026-12-02) and the rebase onto `next`, and again in full after the review
+fixes (run error cap, merged meta lookup). In that round one `test` run failed
+in `agent-runtime-antigravity` (`tmux-runtime.test.ts`, a tmux timing case in
+a package this change does not touch) and passed on rerun; CI's first Windows
+run likewise failed once in `dreamux-utils` `supervised-child.test.ts` and
+passed on rerun.
 
 | Gate | Result |
 |---|---|
@@ -34,6 +39,8 @@ structured payload gains `description: null`.
 | 5. `workflow_list` rows carry description | `workflow-status-layers.test.ts` list row case; `mcp-result-projections.test.ts` list rows |
 | 6. Legacy records load with null and the push falls back to the run id | `workflow-status-layers.test.ts`: record without description, agent without `started_at`; `completion-renderer.test.ts` null-description summary |
 | Meta rejected at submission | `workflow-service.test.ts`: invalid metadata rejected at submission; syntax error still accepted and ends as a durable failed run |
+| Review fix: run error in the push capped to its first line, 300 characters | `completion-renderer.test.ts`: multi-line, over-long and short one-line errors |
+| Review fix: merged meta lookup keeps behavior | `workflow-service.test.ts` invalid-metadata cases; `workflow-runner.test.ts` compile cases |
 | 7. Gates | Table above |
 
 ## Not covered

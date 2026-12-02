@@ -117,6 +117,36 @@ describe('buildCompletionTurnText', () => {
     );
     expect(existsSync(spillDir)).toBe(false);
   });
+
+  it.each([
+    {
+      what: 'a multi-line error',
+      error: 'script failed: boom\n    at step (script.js:3:9)',
+      shown: 'script failed: boom… (full error in record.json)',
+    },
+    {
+      what: 'an over-long one-line error',
+      error: `script failed: ${'r'.repeat(400)}`,
+      shown: `script failed: ${'r'.repeat(285)}… (full error in record.json)`,
+    },
+    {
+      what: 'a short one-line error',
+      error: 'script failed: boom',
+      shown: 'script failed: boom',
+    },
+  ])(
+    'carries the first line of $what inline, at most 300 characters',
+    async ({ error, shown }) => {
+      const text = await buildCompletionTurnText(
+        workflowCompletion({ status: 'failed', error }),
+        temporarySpillDir(),
+      );
+
+      expect(text).toContain(
+        `<status>failed in 1m — 4 agents: 3 completed, 1 failed, 0 stopped — ${shown}</status>`,
+      );
+    },
+  );
 });
 
 function teammateCompletion(

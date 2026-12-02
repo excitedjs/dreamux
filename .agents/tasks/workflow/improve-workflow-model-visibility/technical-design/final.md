@@ -35,7 +35,9 @@ This is an automated notification from Dreamux, not a message from the user.
 </workflow-notification>
 ```
 
-A non-null run error is appended to `<status>` (` — <error>`). The duration is
+A non-null run error is appended to `<status>` (` — <error>`): its first
+line, at most 300 characters, marked `… (full error in record.json)` when cut
+(review adjudication below). The duration is
 the record's `ended_at - created_at`, rendered in whole minutes (seconds below
 one minute). A record without a description renders the run id in `<summary>`.
 The result itself is not inlined (operator, 2026-12-01: "结果我倾向于不内联，内联确实没用").
@@ -243,6 +245,23 @@ Not absorbed, and why:
   its push falls back to the run id and its error names the cause.
 - Declined: escaping dynamic values inside the notification tags — no
   realistic description or error closes a tag.
+
+## Review adjudication (external Devbox review of PR #504)
+
+Devbox approved with three non-blocking findings; the operator ruled each on a
+card (2026-12-02), every answer the recommended option:
+
+- Empty-string `meta.name` / `meta.description` pass validation and render as
+  `""` — "不改（推荐）": not changed; no real script declares an empty
+  description, so a rule against it would defend no named scenario.
+- The run error is the only unbounded field in the push, which no longer
+  passes through the 32,000-character completion spill (a script can throw
+  `JSON.stringify(results)`) — "截断并指向文件（推荐）": `<status>` carries the
+  error's first line, at most 300 characters, marked
+  `… (full error in record.json)` when cut.
+- `readWorkflowMeta` and `compileWorkflowScript` repeated the meta-export
+  lookup and validation — "合并（推荐）": one module-local `readMetaExport`,
+  no behavior change.
 
 ## Human-visible effect
 

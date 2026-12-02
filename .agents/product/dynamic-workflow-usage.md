@@ -466,7 +466,9 @@ This is an automated notification from Dreamux, not a message from the user.
 
 - `<status>` names the terminal status, the run's duration from creation to
   end (seconds under a minute, else rounded minutes), and the agent counts,
-  which add up to the run's total. A run error is appended as ` — <error>`.
+  which add up to the run's total. A run error is appended as ` — <error>`:
+  its first line, at most 300 characters, marked `… (full error in
+  record.json)` when cut.
 - `<summary>` names the script's `meta.description`, or the run id when the
   record has none.
 - `<output-file>` is the run's `record.json`; its `result` field holds the

@@ -37,11 +37,7 @@ export function readWorkflowMeta(source: string): WorkflowMeta | null {
   } catch {
     return null;
   }
-  const metaExport = workflowMetaExport(program.body[0]);
-  if (metaExport === null) {
-    throw new Error('workflow script must start with export const meta');
-  }
-  return validateWorkflowMeta(readPlainLiteralObject(metaExport.initializer));
+  return readMetaExport(program).meta;
 }
 
 /**
@@ -52,16 +48,27 @@ export function readWorkflowMeta(source: string): WorkflowMeta | null {
 export function compileWorkflowScript(source: string): string {
   const program = parseWorkflowScript(source);
   rejectImports(program);
-  const metaExport = workflowMetaExport(program.body[0]);
-  if (metaExport === null) {
-    throw new Error('workflow script must start with export const meta');
-  }
-  validateWorkflowMeta(readPlainLiteralObject(metaExport.initializer));
+  const { metaExport } = readMetaExport(program);
   rejectBodyExports(program);
 
   const removedMeta = source.slice(0, metaExport.statement.end);
   const paddedPrefix = privateClosurePrefix(removedMeta);
   return `${paddedPrefix}${source.slice(metaExport.statement.end)}\n})()`;
+}
+
+/** The leading `export const meta` statement and the words it declares. */
+function readMetaExport(program: Program): {
+  metaExport: WorkflowMetaExport;
+  meta: WorkflowMeta;
+} {
+  const metaExport = workflowMetaExport(program.body[0]);
+  if (metaExport === null) {
+    throw new Error('workflow script must start with export const meta');
+  }
+  const meta = validateWorkflowMeta(
+    readPlainLiteralObject(metaExport.initializer),
+  );
+  return { metaExport, meta };
 }
 
 function privateClosurePrefix(removedMeta: string): string {
