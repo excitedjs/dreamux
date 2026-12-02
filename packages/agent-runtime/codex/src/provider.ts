@@ -25,13 +25,12 @@ import { CodexRuntime } from './runtime.js';
 /**
  * Construction options for the built-in Codex provider. The runtime's host
  * contracts arrive on the NEUTRAL create context, not as factory hooks:
- * volatile socket placement comes from `context.paths.runtimeSocketDirs()` (this
- * package owns the allocation policy). Role-gated bundled skills arrive as
- * neutral `skillSources`. Registration identity is Core's: the provider
- * carries no descriptor. The optional settings here control restart backoff;
- * this package constructs its native process and WebSocket client directly. The Codex home/auth pre-start check
- * runs unconditionally as part of `diagnostic.ts`'s doctor capability, not as
- * a runtime-start hook.
+ * role-gated bundled skills arrive as neutral `skillSources`. Registration
+ * identity is Core's: the provider carries no descriptor. The optional settings
+ * here control restart backoff; this package constructs its native stdio
+ * process and RPC client directly. The Codex home/auth pre-start check runs
+ * unconditionally as part of `diagnostic.ts`'s doctor capability, not as a
+ * runtime-start hook.
  */
 export interface CodexAgentRuntimeProviderOptions {
   restartBackoffBaseMs?: number;

@@ -117,25 +117,24 @@ function requireSubmitted(admission: RuntimeAdmission): RuntimeSubmission {
 }
 
 describe('CodexRuntime start() continuity', () => {
-  it('starts on Windows without allocating a Unix socket', async () => {
-    vi.stubGlobal('process', { ...process, platform: 'win32' });
+  it('starts without allocating a Unix socket even when runtimeSocketDirs exceed sun_path', async () => {
     const { deps } = makeDeps({
       paths: {
         ...FAKE_PATHS,
-        runtimeSocketDirs: () => [
-          'C:/Users/operator/' + 'long-directory/'.repeat(20),
-        ],
+        runtimeSocketDirs: () => ['/tmp/' + 'long-directory/'.repeat(20)],
       },
     });
     const runtime = new CodexRuntime(identity(null), deps);
     try {
       await expect(runtime.start()).resolves.toEqual({ continuity: 'fresh' });
-      expect(
-        vi.mocked(CodexProcess).mock.calls[0]?.[0].socketPath,
-      ).toBeUndefined();
+      expect(vi.mocked(CodexProcess)).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cwd: deps.cwd,
+          stderrLogPath: expect.stringContaining('codex-app-server'),
+        }),
+      );
     } finally {
       await runtime.stop();
-      vi.unstubAllGlobals();
     }
   });
 

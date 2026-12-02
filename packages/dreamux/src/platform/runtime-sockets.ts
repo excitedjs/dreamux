@@ -18,9 +18,9 @@
  *      when it is a private root, not world-shared `/tmp`** (issue #182 final
  *      gate). On macOS `os.tmpdir()` is the per-user `$TMPDIR`
  *      (`/var/folders/<…>/T`, owner-only) and is far shorter than a long
- *      per-run durable `$HOME`, so it keeps Codex sockets within budget when
- *      there is no `$XDG_RUNTIME_DIR` and `~/.dreamux/run/sockets/` is over
- *      budget. On Linux `os.tmpdir()` is `/tmp` (shared) and is rejected, so
+ *      per-run durable `$HOME`, so it keeps provider runtime sockets within
+ *      budget when there is no `$XDG_RUNTIME_DIR` and `~/.dreamux/run/sockets/`
+ *      is over budget. On Linux `os.tmpdir()` is `/tmp` (shared) and is rejected, so
  *      this candidate never reintroduces a world-shared tmp socket.
  * Shared world-writable tmp roots (`/tmp`, `/var/tmp`) are never used for
  * sockets (global-bin decision record). When no candidate fits the `sun_path`

@@ -163,9 +163,8 @@ reuse it instead of rebuilding a filesystem harness for every tool.
 
 `/packages/dreamux/tests/codex-live.test.ts` checks the installed version and
 initializes a real app-server/thread in a disposable home without operator
-config or authentication. On Windows it uses the same private stdio transport
-as production; POSIX retains Unix WebSocket transport. Missing or unsupported
-Codex fails this check.
+config or authentication, using the same private `stdio://` transport as
+production on all platforms. Missing or unsupported Codex fails this check.
 `DREAMUX_SKIP_LIVE_CODEX=1` is an explicit exclusion for an environment that
 intentionally lacks Codex; it does not certify provider compatibility.
 

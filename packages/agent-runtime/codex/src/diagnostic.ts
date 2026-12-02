@@ -10,9 +10,7 @@
  * managed-service check — plus this runtime's `config.extra_env`, via
  * `paths.ts`'s `codexSpawnEnv`) rather than the terminal process running
  * `doctor`, so a per-agent `CODEX_HOME` or auth override is validated where
- * it actually applies. The representative app-server socket sample is
- * derived from the neutral path context's `runtimeSocketDirs()`, so the
- * package never names `~/.dreamux`.
+ * it actually applies.
  */
 import type {
   AgentRuntimeBinCheck,
@@ -27,7 +25,6 @@ import {
   dispatcherCodexHomeDoctorContext,
   validateDispatcherCodexHome,
 } from './codex-home.js';
-import { representativeCodexSocketPath } from './internal/socket.js';
 import { resolveCodexBinPath } from './bin.js';
 import { codexSpawnEnv } from './paths.js';
 import { MIN_CODEX_VERSION, codexVersionSatisfies } from './version.js';
@@ -85,14 +82,6 @@ export const codexAgentRuntimeDiagnostic: AgentRuntimeDiagnosticCapability<Dispa
       const homeContext = dispatcherCodexHomeDoctorContext(
         context.runtime_id,
         env,
-        process.platform === 'win32'
-          ? {}
-          : {
-              socketPath: representativeCodexSocketPath(
-                context.paths.runtimeSocketDirs(),
-                context.runtime_id,
-              ),
-            },
       );
       const home = await validateDispatcherCodexHome(homeContext, { env });
       const errors = [...home.errors];
