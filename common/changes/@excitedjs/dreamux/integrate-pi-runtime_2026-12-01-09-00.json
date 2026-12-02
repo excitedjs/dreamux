@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/dreamux",
+      "comment": "Document npm:@excitedjs/agent-runtime-pi in configuration docs and bundled dreamux-maintenance config-envelope reference.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux"
+}

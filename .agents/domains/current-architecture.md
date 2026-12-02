@@ -37,6 +37,7 @@ the rush path only.
 | `@excitedjs/agent-runtime-codex` | `/packages/agent-runtime/codex/` | always-loaded built-in Codex plugin: contributes the Agent Runtime provider behind `builtin:codex` |
 | `@excitedjs/agent-runtime-claude-code` | `/packages/agent-runtime/claude-code/` | always-loaded built-in Claude Code plugin: contributes the Agent Runtime provider behind `builtin:claude-code` |
 | `@excitedjs/agent-runtime-antigravity` | `/packages/agent-runtime/antigravity/` | external Antigravity CLI provider: config-selected native tmux or resident ACP v1 behind `npm:@excitedjs/agent-runtime-antigravity` |
+| `@excitedjs/agent-runtime-pi` | `/packages/agent-runtime/pi/` | external Pi CLI provider: resident `pi --mode rpc` subprocess behind `npm:@excitedjs/agent-runtime-pi` |
 | `@excitedjs/feishu-transport` | `/packages/channel/feishu-transport/` | platform-I/O core; **sole** importer of `@larksuiteoapi/node-sdk` |
 | `@excitedjs/feishu-channel` | `/packages/channel/feishu-channel/` | always-loaded built-in Feishu plugin: contributes the Channel provider behind `builtin:feishu` and publishes the Feishu extension api |
 | `@excitedjs/dreamux-plugin-bootstrap` | `/packages/plugins/bootstrap/` | built-in opt-in bootstrap plugin behind `builtin:bootstrap`: profile files from the Dispatcher cwd's `.workspace/` in the Dispatcher and TeamLeader launch prompts |

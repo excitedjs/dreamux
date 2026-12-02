@@ -228,9 +228,11 @@ object. The following is a format example, not an existing package to install:
 ```
 
 A provider can also be selected through `npm:<package>` or
-`npm:<package>#<export>`. The package must already be installed where Dreamux's
-loader can resolve it; a config entry does not install dependencies. Only load
-packages you intend to execute in the host process.
+`npm:<package>#<export>`, for example `npm:@excitedjs/agent-runtime-pi` or
+`npm:@excitedjs/agent-runtime-antigravity`. The package must already be
+installed where Dreamux's loader can resolve it; a config entry does not
+install dependencies. Only load packages you intend to execute in the host
+process.
 
 The repository's `builtin:bootstrap` plugin is an unpublished development
 package, not part of a published Dreamux installation. See

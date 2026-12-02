@@ -80,6 +80,11 @@
       "shouldPublish": true
     },
     {
+      "packageName": "@excitedjs/agent-runtime-pi",
+      "projectFolder": "packages/agent-runtime/pi",
+      "shouldPublish": true
+    },
+    {
       "packageName": "@excitedjs/dreamux-plugin-bootstrap",
       "projectFolder": "packages/plugins/bootstrap",
       "shouldPublish": false

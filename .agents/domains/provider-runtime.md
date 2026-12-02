@@ -29,12 +29,13 @@ A provider any plugin contributes is addressed as `builtin:<name>`, with the
 same ref grammar and catalogs; the plugin mechanism is owned by
 [plugins](plugins.md).
 
-The four official package-root defaults implement the neutral provider factory
+The five official package-root defaults implement the neutral provider factory
 contracts, so configured bare `npm:@excitedjs/agent-runtime-codex`,
 `npm:@excitedjs/agent-runtime-claude-code`,
-`npm:@excitedjs/agent-runtime-antigravity` and `npm:@excitedjs/feishu-channel`
+`npm:@excitedjs/agent-runtime-antigravity`, `npm:@excitedjs/agent-runtime-pi`,
+and `npm:@excitedjs/feishu-channel`
 refs load providers directly. Named bare constructors keep their own options.
-Each package also exports its explicit plugin factory (`createCodexPlugin`,
+Each builtin package also exports its explicit plugin factory (`createCodexPlugin`,
 `createClaudeCodePlugin`, `createFeishuPlugin`); builtin plugin composition
 selects that export rather than interpreting a provider as a plugin. There is
 no provider-loader package-name case or configuration rewrite.
@@ -44,6 +45,7 @@ Source:
 - `/packages/agent-runtime/codex/src/index.ts`
 - `/packages/agent-runtime/claude-code/src/index.ts`
 - `/packages/agent-runtime/antigravity/src/index.ts`
+- `/packages/agent-runtime/pi/src/index.ts`
 - `/packages/channel/feishu-channel/src/index.ts`
 - `/packages/dreamux/src/registry/builtins.ts`
 - `/packages/dreamux/src/registry/provider-loader.ts`
@@ -1307,6 +1309,57 @@ Source:
 - `/packages/agent-runtime/antigravity/src/stream-json/protocol.ts`
 - `/packages/agent-runtime/antigravity/src/stream-json/runtime.ts`
 - `/packages/agent-runtime/antigravity/src/transcript/reader.ts`
+
+## Pi External Provider
+
+`@excitedjs/agent-runtime-pi` is an external provider loaded through
+`npm:@excitedjs/agent-runtime-pi`; it is not a builtin plugin and Core has no
+Pi branch. Each agent runs one supervised resident `pi --mode rpc` subprocess
+(`@earendil-works/pi-coding-agent >= 1.1.0`) communicating over strict LF-only
+JSONL framing on stdin/stdout. The provider depends only on
+`@excitedjs/dreamux-types` and `@excitedjs/dreamux-utils` (zero third-party
+dependencies) and uses the operator's authenticated Pi installation
+(`~/.pi/agent` or `PI_CODING_AGENT_DIR`) without implementing login or OAuth.
+
+Core-selected customizations are applied additively per launch without mutating
+the workspace or `~/.pi/agent/`: MCP servers are registered with
+`exposure: 'direct'` under the `dreamux-` server namespace (`dreamux-<name>`)
+by a bundled static extension (`-e`) reading `DREAMUX_PI_MCP_SERVERS` from
+child environment so lease tokens never touch disk and Core servers do not
+collide with ambient `mcp.json`; skills pass via repeatable `--skill <path>`;
+and `systemPrompt.append` passes as XML-escaped `<system-reminder>` blocks via
+`--append-system-prompt`. Neutral `outputSchema` passes via
+`DREAMUX_PI_OUTPUT_SCHEMA` child env to the same bundled extension, which
+registers Pi's official terminating-tool pattern (`dreamux_structured_output`
+with `constrainedSampling: { type: 'json_schema', strict: 'prefer' }` and
+`terminate: true`, wrapping non-object root schemas in `{ value }` while
+hoisting `$defs`/`definitions` and unwrapping on execution); turns that end
+without a successful `dreamux_structured_output` call settle `failed`.
+`extra_args` stays verbatim passthrough (matching `codex` and `claude-code`),
+while ephemeral startups that return a null `sessionFile` are rejected loudly.
+
+Exact resume locates the persisted Pi v3 JSONL session file following Pi's
+session-dir precedence (`--session-dir` > `PI_CODING_AGENT_SESSION_DIR` >
+`<cwd>/.pi/settings.json` > `<agentDir>/settings.json` >
+`<agentDir>/sessions/<encoded-cwd>`) and passes its exact file path via
+`--session` so Pi never prompts interactively across projects. Prompt admission
+writes serialize through admission ACK; `interrupt()` clears pending Pi queues
+first (settling removed Dreamux queued submissions as `stopped` from
+`clear_queue` confirmation) and then sends `abort` while gating new
+submissions. Live `token.usage` seeds from `get_session_stats` at startup and
+accumulates `message_end` (assistant and `toolResult`) plus `compaction_end`
+usage; cold `readRecentActivity` walks Pi's active v3 tree branch with bounded
+tail windows and branch-anchored cursors.
+
+Source:
+
+- `/packages/agent-runtime/pi/src/provider.ts`
+- `/packages/agent-runtime/pi/src/runtime.ts`
+- `/packages/agent-runtime/pi/src/rpc.ts`
+- `/packages/agent-runtime/pi/src/activity-live.ts`
+- `/packages/agent-runtime/pi/src/activity-reader.ts`
+- `/packages/agent-runtime/pi/src/paths.ts`
+- `/packages/agent-runtime/pi/src/mcp-extension.ts`
 
 ## Invariants
 
