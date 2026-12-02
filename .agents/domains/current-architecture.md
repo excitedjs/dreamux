@@ -195,7 +195,8 @@ operation-owned workflow-role append prompt; `schema` passes through the
 neutral `outputSchema` turn input, and a successful structured result is
 parsed exactly once. `workflow_run` creates the durable run and captures
 terminal delivery before runner startup, so compilation failures become
-durable asynchronous failed runs after the immediate `{ run_id }` receipt.
+durable asynchronous failed runs after the immediate `{ run_id, description }`
+receipt.
 
 Natural terminal and explicit stop use one retryable close-first pipeline that
 returns only after terminal persistence and delivery; startup completes a

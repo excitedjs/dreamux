@@ -242,18 +242,28 @@ check for leftover runtime processes after such an exit.
   run's `record.json` and append-only `journal.jsonl` are fully server-owned. Do
   not edit, truncate, copy over, synthesize, or delete either file as a repair
   action.
+- `record.json` holds the run's `name` and `description` from the script's
+  `meta` (null when the record carries none; the terminal notification then
+  names the run id), its terminal `result`, and per agent `status`, `result`,
+  `error`, `created_at` (queued), `started_at` (began running; null until then
+  and for an agent stopped before it ran), and `settled_at`.
 - Use `workflow_status` and `workflow_list` in the original caller scope for
-  public run inspection. Treat `record.json` and `journal.jsonl` as narrow
-  diagnostics only when the supported surfaces are insufficient; sanitize
-  scripts, arguments, results, prompts, paths, ids, and errors before reporting.
+  public run inspection. A terminal run's result is read from its
+  `record.json`: the terminal notification names that file as its output file
+  and `workflow_status` returns it as `output_file`, and the notification and
+  `workflow_status` name `journal.jsonl` as the phase/log timeline with one
+  result line per settled agent. Reading either file is supported; writing
+  either is not. When reporting from them, sanitize scripts, arguments,
+  results, prompts, paths, ids, and errors.
 - `workflow_run.max_concurrency` defaults to 16 and accepts only 1 through 16.
   Do not change durable state to override that bound. A run can start at most
   1000 agents across its complete lifecycle; `parallel()` accepts at most 4096
   functions and `pipeline()` accepts at most 4096 items per call.
-- A returned `{ run_id }` is a durable acceptance receipt, not proof that script
-  compilation, metadata validation, runtime execution, completion delivery,
-  or visible Channel delivery succeeded. Inspect the run's terminal state and
-  then the delivery boundary separately.
+- `workflow_run` refuses a script whose `meta` is missing or invalid as a
+  caller mistake; no run or record exists for it. A returned `{ run_id, description }` is a
+  durable acceptance receipt, not proof that script compilation, runtime
+  execution, completion delivery, or visible Channel delivery succeeded.
+  Inspect the run's terminal state and then the delivery boundary separately.
 - A run stopped by `workflow_stop`, Team dissolve, or host stop converges its
   record and journal to `stopped` and pushes no terminal completion to the
   Agent that started it; a run whose completed or failed terminal was selected

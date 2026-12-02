@@ -22,6 +22,7 @@ import type {
   AgentEntityRuntimeStatus,
 } from '../src/service/agent/identity.js';
 import type { WorkflowRunRecord } from '../src/service/workflow-service/types.js';
+import { workflowRunJournalPath } from '../src/platform/paths.js';
 import { dispatcherFixture } from './helpers/real-dispatcher.js';
 
 const REPO: AgentEntityRuntimeStatus['repo'] = {
@@ -85,6 +86,8 @@ function workflowRecord(
     team_id: null,
     caller_kind: 'dispatcher',
     script_hash: 'hash',
+    name: 'build-all',
+    description: 'Build every package',
     status: 'running',
     max_concurrency: 2,
     phase: 'build',
@@ -99,6 +102,7 @@ function workflowRecord(
         result: null,
         error: null,
         created_at: 1,
+        started_at: 2,
         settled_at: null,
       },
     ],
@@ -491,10 +495,11 @@ describe('last projection', () => {
 });
 
 describe('workflow projections', () => {
-  it('keeps run_id and the reminder for workflow_run', async () => {
+  it('keeps run_id, the description and the reminder for workflow_run', async () => {
     const f = await dispatcherFixture();
     vi.spyOn(f.host.workflows, 'run').mockResolvedValue({
       run_id: 'wf-1',
+      description: 'Review the auth module',
     });
 
     const result = await dispatcherDelegate(f.host).call({
@@ -504,8 +509,10 @@ describe('workflow projections', () => {
 
     expect(result).toEqual({
       ok: true,
-      structured: { run_id: 'wf-1' },
-      text: 'Started workflow run "wf-1".\n\n' + WORKFLOW_RUN_SUCCESS_REMINDER,
+      structured: { run_id: 'wf-1', description: 'Review the auth module' },
+      text:
+        'Started workflow run "wf-1" — "Review the auth module".\n\n' +
+        WORKFLOW_RUN_SUCCESS_REMINDER,
     });
   });
 
@@ -527,7 +534,7 @@ describe('workflow projections', () => {
     });
   });
 
-  it('keeps only identification fields in list rows', async () => {
+  it('keeps only identification fields and the description in list rows', async () => {
     const f = await dispatcherFixture();
     vi.spyOn(f.host.workflows, 'list').mockResolvedValue({
       runs: [workflowRecord()],
@@ -544,6 +551,7 @@ describe('workflow projections', () => {
         runs: [
           {
             run_id: 'wf-1',
+            description: 'Build every package',
             status: 'running',
             phase: 'build',
             created_at: 1,
@@ -553,7 +561,7 @@ describe('workflow projections', () => {
     });
   });
 
-  it('keeps progress and terminal facts', async () => {
+  it('projects the status overview without result payloads', async () => {
     const f = await dispatcherFixture();
     vi.spyOn(f.host.workflows, 'status').mockResolvedValue(workflowRecord());
 
@@ -567,24 +575,30 @@ describe('workflow projections', () => {
       structured: {
         run_id: 'wf-1',
         status: 'running',
+        description: 'Build every package',
         phase: 'build',
         last_log: 'built 3 of 5',
-        result: null,
         error: null,
         created_at: 1,
         updated_at: 2,
         ended_at: null,
-        agents: [
+        journal_path: workflowRunJournalPath({
+          dispatcherId: 'test',
+          teamId: null,
+          runId: 'wf-1',
+        }),
+        phases: [
           {
-            index: 0,
-            name: 'agent-0',
-            label: 'finder',
-            status: 'running',
             phase: 'build',
-            result: null,
-            error: null,
+            total: 1,
+            queued: 0,
+            running: 1,
+            completed: 0,
+            failed: 0,
+            stopped: 0,
           },
         ],
+        failed_agents: [],
       },
     });
   });

@@ -63,7 +63,10 @@ export function workflowCommands(
       args: ANY,
       max_concurrency: INTEGER,
     }),
-    output: objectSchema({ run_id: STRING }, ['run_id']),
+    output: objectSchema(
+      { run_id: STRING, description: { type: ['string', 'null'] } },
+      ['run_id', 'description'],
+    ),
     parse(payload) {
       return { request: workflowRunInput(commandPayload(payload)) };
     },

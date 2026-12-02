@@ -7,7 +7,11 @@ import {
 import { ForkedWorkflowRunner } from './runner-process.js';
 
 import { InFlightWork } from '../../platform/in-flight-work.js';
-import { workflowRunJournalPath } from '../../platform/paths.js';
+import {
+  workflowRunJournalPath,
+  workflowRunRecordPath,
+  type WorkflowRunPathInput,
+} from '../../platform/paths.js';
 import { throwSettledFailures } from '../../platform/shutdown-errors.js';
 import type { LockedTeammate } from '../agent/service-types.js';
 import type { Turn, TurnAdmission } from '../agent/turn.js';
@@ -35,12 +39,13 @@ import {
 import type { WorkflowRunnerHandle } from './runner-process.js';
 import { WorkflowSemaphore } from './semaphore.js';
 import { WorkflowRunStore } from './store.js';
-import type {
-  WorkflowAgentRecord,
-  WorkflowAgentStatus,
-  WorkflowRunRecord,
-  WorkflowTeammateFactory,
-  WorkflowTerminalStatus,
+import {
+  tallyWorkflowAgents,
+  type WorkflowAgentRecord,
+  type WorkflowAgentStatus,
+  type WorkflowRunRecord,
+  type WorkflowTeammateFactory,
+  type WorkflowTerminalStatus,
 } from './types.js';
 
 /** Appended to every agent's system prompt: this call's output is consumed
@@ -139,11 +144,7 @@ export class WorkflowRun {
   constructor(private readonly deps: WorkflowRunDeps) {
     this.record = deps.record;
     this.journal = new WorkflowJournal(
-      workflowRunJournalPath({
-        dispatcherId: deps.record.dispatcher_id,
-        teamId: deps.record.team_id,
-        runId: deps.record.run_id,
-      }),
+      workflowRunJournalPath(this.pathInput()),
     );
     this.recipient = deps.recipient;
     this.semaphore = new WorkflowSemaphore(deps.record.max_concurrency);
@@ -255,6 +256,14 @@ export class WorkflowRun {
 
   private get terminalSuppressDelivery(): boolean {
     return this.terminalIntent !== null;
+  }
+
+  private pathInput(): WorkflowRunPathInput {
+    return {
+      dispatcherId: this.record.dispatcher_id,
+      teamId: this.record.team_id,
+      runId: this.record.run_id,
+    };
   }
 
   /** Reserve the `stopped` intent and signal the runner; a no-op once an
@@ -422,6 +431,7 @@ export class WorkflowRun {
       result: null,
       error: null,
       created_at: createdAt,
+      started_at: null,
       settled_at: null,
     };
     const call: AgentCall = {
@@ -463,9 +473,11 @@ export class WorkflowRun {
         await this.completeAgent(call, 'stopped', null, null);
         return;
       }
+      const startedAt = Date.now();
       call.record.status = 'running';
       call.record.phase = call.options.phase ?? this.record.phase;
-      this.record.updated_at = Date.now();
+      call.record.started_at = startedAt;
+      this.record.updated_at = startedAt;
       await this.persist(() => this.deps.store.write(this.record));
       if (this.terminalRequested !== null) {
         await this.completeAgent(call, 'stopped', null, null);
@@ -776,19 +788,12 @@ export class WorkflowRun {
         source: 'workflow',
         runId: this.record.run_id,
         status: candidate.status as WorkflowTerminalStatus,
-        result: JSON.stringify(
-          {
-            run_id: candidate.run_id,
-            status: candidate.status,
-            result: candidate.result,
-            error: candidate.error,
-            agents: candidate.agents
-              .filter((agent) => agent.name !== null)
-              .map((agent) => ({ index: agent.index, name: agent.name })),
-          },
-          null,
-          2,
-        ),
+        description: candidate.description,
+        error: candidate.error,
+        agents: tallyWorkflowAgents(candidate.agents),
+        durationMs: candidate.ended_at! - candidate.created_at,
+        recordPath: workflowRunRecordPath(this.pathInput()),
+        journalPath: workflowRunJournalPath(this.pathInput()),
       });
       this.recipient = null;
     }

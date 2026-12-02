@@ -14,6 +14,36 @@ interface WorkflowMetaExport {
   initializer: Expression;
 }
 
+/** The words a workflow script declares about itself. */
+export interface WorkflowMeta {
+  name: string;
+  description: string;
+}
+
+/**
+ * Read the metadata a script declares, before any run exists.
+ *
+ * The run record is created at submission and carries the script's own words
+ * from its first write, so they are read here rather than in the runner child.
+ * Missing or invalid metadata throws, and the submission is refused. A script
+ * that does not parse returns null instead: a syntax error keeps reporting as
+ * today, through the runner's compile and a durable failed run, so this read
+ * moves only the metadata check forward.
+ */
+export function readWorkflowMeta(source: string): WorkflowMeta | null {
+  let program: Program;
+  try {
+    program = parseWorkflowScript(source);
+  } catch {
+    return null;
+  }
+  const metaExport = workflowMetaExport(program.body[0]);
+  if (metaExport === null) {
+    throw new Error('workflow script must start with export const meta');
+  }
+  return validateWorkflowMeta(readPlainLiteralObject(metaExport.initializer));
+}
+
 /**
  * Compile the single public Workflow dialect into one private async closure.
  * The metadata source range is replaced with syntax + whitespace that preserves
@@ -192,18 +222,21 @@ function plainPropertyName(property: Property): string {
   throw new Error('workflow meta object keys must be non-computed literals');
 }
 
-function validateWorkflowMeta(meta: Record<string, unknown>): void {
-  if (typeof meta.name !== 'string' || typeof meta.description !== 'string') {
+function validateWorkflowMeta(meta: Record<string, unknown>): WorkflowMeta {
+  const { name, description } = meta;
+  if (typeof name !== 'string' || typeof description !== 'string') {
     throw new Error('workflow meta must include string name and description');
   }
   if (meta.whenToUse !== undefined && typeof meta.whenToUse !== 'string') {
     throw new Error('workflow meta whenToUse must be a string');
   }
-  if (meta.phases === undefined) return;
-  if (!Array.isArray(meta.phases)) {
-    throw new Error('workflow meta phases must be an array of objects');
+  if (meta.phases !== undefined) {
+    if (!Array.isArray(meta.phases)) {
+      throw new Error('workflow meta phases must be an array of objects');
+    }
+    for (const phase of meta.phases) validateWorkflowPhase(phase);
   }
-  for (const phase of meta.phases) validateWorkflowPhase(phase);
+  return { name, description };
 }
 
 function validateWorkflowPhase(phase: unknown): void {

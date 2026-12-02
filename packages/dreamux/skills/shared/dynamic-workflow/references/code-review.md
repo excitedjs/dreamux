@@ -334,10 +334,10 @@ The run returns a structured object rather than a prose comment:
 }
 ```
 
-The caller reads the terminal completion and decides what happens next —
-publish it, feed `findings` into a fix run, or act on `stats` when coverage
-was partial. Formatting it for a human is the caller's job, not the
-workflow's.
+The caller reads `result` from the `record.json` named in the terminal
+notification's `<output-file>`, then decides whether to publish the report,
+feed `findings` into a fix run, or act on `stats` when coverage was partial.
+Formatting it for a human is the caller's job, not the workflow's.
 
 ## Gears
 

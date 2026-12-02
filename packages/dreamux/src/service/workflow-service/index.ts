@@ -4,7 +4,7 @@ import type { WorkAdmission } from '../../platform/work-fence.js';
 
 import type { DreamuxLogger } from '@excitedjs/dreamux-types';
 
-import { RuleViolation } from '@excitedjs/dreamux-utils';
+import { errorMessage, RuleViolation } from '@excitedjs/dreamux-utils';
 import { throwCallerMistake } from '../../command/errors.js';
 import { deduplicate } from '../../platform/deduplicate.js';
 import { ServerShuttingDownError } from '../../platform/errors.js';
@@ -32,6 +32,7 @@ import {
   MAX_SCRIPT_BYTES,
 } from './limits.js';
 import { WorkflowRun } from './run.js';
+import { readWorkflowMeta, type WorkflowMeta } from './script-compiler.js';
 import { WorkflowRunStore } from './store.js';
 import type {
   WorkflowCallerKind,
@@ -118,6 +119,7 @@ export class WorkflowService implements WorkflowOps {
     // the caller's mistake.
     let maxConcurrency: number;
     let script: string;
+    let meta: WorkflowMeta | null;
     try {
       maxConcurrency =
         input.max_concurrency ?? DEFAULT_WORKFLOW_MAX_CONCURRENCY;
@@ -128,6 +130,11 @@ export class WorkflowService implements WorkflowOps {
       script = await resolveWorkflowScript(input);
       if (script.trim() === '') {
         throw new RuleViolation('workflow script must be non-empty');
+      }
+      try {
+        meta = readWorkflowMeta(script);
+      } catch (error) {
+        throw new RuleViolation(errorMessage(error));
       }
     } catch (error) {
       throwCallerMistake(error);
@@ -143,6 +150,8 @@ export class WorkflowService implements WorkflowOps {
       team_id: this.scope.teamId,
       caller_kind: this.callerKind,
       script_hash: createHash('sha256').update(script).digest('hex'),
+      name: meta?.name ?? null,
+      description: meta?.description ?? null,
       status: 'running',
       max_concurrency: maxConcurrency,
       phase: null,
@@ -180,7 +189,7 @@ export class WorkflowService implements WorkflowOps {
       'workflow run created',
     );
     await run.start(script, input.args);
-    return { run_id: runId };
+    return { run_id: runId, description: record.description };
   }
 
   async status(input: WorkflowStatusInput): Promise<WorkflowRunRecord> {

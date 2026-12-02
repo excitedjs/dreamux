@@ -584,6 +584,19 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   that settles behind its fence. A turn that fails or is stopped on its own is
   still reported once.
   (Requirement: [lifecycle-stop pushback](/.agents/tasks/completion-routing/suppress-owner-close-stop-pushback/requirement.md).)
+- **A finished Workflow reports facts, not its result.** When a run completes
+  or fails, the agent that started it receives one tagged
+  `<workflow-notification>`: the run id, the terminal status with the run's
+  duration, agent counts (completed, failed, stopped) that add up to the run's
+  total and the run error when there is one, a summary naming the script's
+  `meta.description` (the run id when the record has none), the run's
+  `record.json` as the output file whose `result` field holds the result, and
+  the run's `journal.jsonl` — its phase/log timeline plus one result line per
+  settled agent — with the hint to read it before diagnosing an unexpected
+  result. The result itself is never inlined into, or spilled
+  beside, the recipient's context; a TeamMate completion still carries its turn
+  result. The COT card label `WORKFLOW FINISHED` is unchanged.
+  (Requirement: [improve Workflow model visibility](/.agents/tasks/workflow/improve-workflow-model-visibility/requirement.md).)
 
 ## Observing agents
 
@@ -603,6 +616,26 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   Claude reads preserve that active tail when attachments or queue/control
   records follow the newest conversation message; those native records are
   not themselves exposed as Activity.
+- **`workflow_status` discloses a run one layer at a time.** Its story: the
+  user asks how a Workflow run is going; the model reads the run layer by
+  layer, each layer either glanceable or naming the parameter the next one
+  takes. `workflow_list` rows give each run's `run_id` and the script's
+  `description`. `workflow_status({run_id})` gives the run header (description,
+  current phase, latest log line, error, times, the `journal.jsonl` path, and
+  `output_file` — the `record.json` holding the result — once the run is
+  terminal), per-phase agent counts (queued, running, completed, failed,
+  stopped) that add up to the agent total, and every failed agent with its
+  error. `workflow_status({run_id, phase})` returns only the run id, its
+  status, the selected phase, and that phase's agents with status, when each
+  began running (not when it was queued) and settled, and its error; an
+  explicit `phase: null` selects agents
+  started outside any phase, and an unknown phase lists none. The owner `last`
+  tool on an agent's name shows that agent's execution process, while it runs
+  and after the run closed it, but not its final result. No layer carries a
+  result payload; the run's result is read from `output_file`. Looking is
+  still for when the user asks: the `workflow_run` receipt names the run's
+  `description` and keeps its don't-poll reminder unchanged.
+  (Requirement: [improve Workflow model visibility](/.agents/tasks/workflow/improve-workflow-model-visibility/requirement.md).)
 - **Live conversation display is a best-effort stream.** Runtime activity flows
   through neutral projection to the Channel as it happens; delivery is
   best-effort with no replay, no retransmission, and no delivery guarantee —
@@ -791,6 +824,13 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   lock finalization; the run's first reserved terminal outcome still wins.
   (Requirement: R73, "停止新建", in the
   [existing-behavior follow-up](/.agents/tasks/architecture/code-organization-refactor/artifacts/product-decisions-20261002.md).)
+- **A Workflow's `meta` is checked when it is submitted.** `workflow_run`
+  reads the script's `export const meta` before it creates a run: missing or
+  invalid metadata is refused as the caller's mistake, with no run and no
+  push. The declared `name` and `description` are stored on the run record. A
+  script that does not parse, and a compile or entry failure after its
+  metadata, still return a `run_id` and end as a failed run with its push.
+  (Requirement: [improve Workflow model visibility](/.agents/tasks/workflow/improve-workflow-model-visibility/requirement.md).)
 - **Tools return receipts, work runs behind them.** Any MCP operation that can
   outlast a runtime's tool timeout (dissolve, spawns, workflow runs) returns an
   immediate acceptance receipt; completion arrives as a push, and one settled

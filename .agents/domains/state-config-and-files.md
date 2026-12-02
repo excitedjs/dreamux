@@ -468,7 +468,10 @@ A Dynamic Workflow run persists a `version: 1` `record.json` plus an append-only
 transition writes `completed`, `failed`, or `stopped`; startup first adopts an
 already-committed terminal journal fact when present and otherwise converts a
 leftover `running` record to `stopped`. Journals are server-written JSONL and
-are not replayed by the current runtime.
+are not replayed by the current runtime. The record carries the script's
+`meta.name` and `meta.description` and, per agent, `started_at` (when it began
+running, after its queue time `created_at`); all three are nullable, so records
+written before they existed load with null.
 
 Source:
 

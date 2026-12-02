@@ -34,6 +34,7 @@ describe('Leader tools admit owner access before invoking children', () => {
           expect(active).toBe(0);
           return f.team.admitLeaderTools(async () => ({
             run_id: 'nested-run',
+            description: null,
           }));
         });
       } else {

@@ -2,7 +2,10 @@ import type { TeammateRole } from '@excitedjs/dreamux-types';
 
 import { resolveCompletionBody } from '@excitedjs/dreamux-utils';
 
-import type { PreparedCompletionFact } from '../completion-router/index.js';
+import type {
+  PreparedCompletionFact,
+  WorkflowCompletionFact,
+} from '../completion-router/index.js';
 
 /**
  * The submission seam carries text only, so a pushed completion reaches the
@@ -12,29 +15,18 @@ import type { PreparedCompletionFact } from '../completion-router/index.js';
 const NOTIFICATION_SENTENCE =
   'This is an automated notification from Dreamux, not a message from the user.';
 
-/** Render any routed completion through the shared inline/spill pipeline. */
 export async function buildCompletionTurnText(
   completion: PreparedCompletionFact,
   spillDir: string,
 ): Promise<string> {
-  const head = `${completionStatusLine(completion)} ${NOTIFICATION_SENTENCE}`;
+  if (completion.kind === 'workflow') return workflowNotification(completion);
+
+  const { role, source, status } = completion;
+  const head = `${teammateStatusLine(role, source, status)} ${NOTIFICATION_SENTENCE}`;
   const body = await resolveCompletionBody(completion, spillDir);
   return body.kind === 'inline'
     ? `${head} Output below:\n\n${body.text}`
     : `${head} The output is too long, so the full result was saved to a file:\n\n${body.path}`;
-}
-
-function completionStatusLine(completion: PreparedCompletionFact): string {
-  switch (completion.kind) {
-    case 'teammate':
-      return teammateStatusLine(
-        completion.role,
-        completion.source,
-        completion.status,
-      );
-    case 'workflow':
-      return workflowStatusLine(completion.runId, completion.status);
-  }
 }
 
 /**
@@ -81,16 +73,33 @@ function roleSubject(
   }
 }
 
-function workflowStatusLine(
-  runId: string,
-  status: PreparedCompletionFact['status'],
-): string {
-  switch (status) {
-    case 'completed':
-      return `Workflow ${runId} has completed.`;
-    case 'failed':
-      return `Workflow ${runId} failed.`;
-    case 'stopped':
-      return `Workflow ${runId} was stopped.`;
-  }
+function workflowNotification({
+  runId,
+  status,
+  description,
+  error,
+  agents: { total, completed, failed, stopped },
+  durationMs,
+  recordPath,
+  journalPath,
+}: WorkflowCompletionFact): string {
+  const counts = `${total} agents: ${completed} completed, ${failed} failed, ${stopped} stopped`;
+  const detail = error === null ? '' : ` — ${error}`;
+  return [
+    NOTIFICATION_SENTENCE,
+    '',
+    '<workflow-notification>',
+    `<task-id>${runId}</task-id>`,
+    `<status>${status} in ${formatDuration(durationMs)} — ${counts}${detail}</status>`,
+    `<summary>Dynamic workflow "${description ?? runId}" ${status}</summary>`,
+    `<output-file>${recordPath}</output-file>`,
+    `<diagnostics>record.json also holds each agent's status, result and error. If the result is unexpected, read the journal before diagnosing — its phase/log timeline and one {"kind":"result"} line per settled agent: ${journalPath}</diagnostics>`,
+    '</workflow-notification>',
+  ].join('\n');
+}
+
+/** Whole minutes, or whole seconds under one minute: a glance, not a timer. */
+function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
 }

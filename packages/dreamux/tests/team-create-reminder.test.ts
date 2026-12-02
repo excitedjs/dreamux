@@ -200,6 +200,7 @@ describe.each(['dispatcher', 'team_leader'] as const)(
       const f = await scoped(kind);
       vi.spyOn(f.owner.workflows, 'run').mockResolvedValueOnce({
         run_id: 'accepted-run',
+        description: null,
       });
       const result = await f.delegate.call({
         name: 'workflow_run',
@@ -207,7 +208,7 @@ describe.each(['dispatcher', 'team_leader'] as const)(
       });
       expect(result).toEqual({
         ok: true,
-        structured: { run_id: 'accepted-run' },
+        structured: { run_id: 'accepted-run', description: null },
         text:
           'Started workflow run "accepted-run".\n\n' +
           WORKFLOW_RUN_SUCCESS_REMINDER,

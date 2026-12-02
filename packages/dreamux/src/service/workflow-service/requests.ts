@@ -12,6 +12,7 @@ import {
   mustNonEmptyString,
   optionalInteger,
   optionalNonBlankString,
+  optionalNullableStringField,
   type CommandPayload,
 } from '../../command/payload.js';
 import type {
@@ -39,6 +40,18 @@ export function workflowRunIdParam(params: CommandPayload): string {
 }
 
 /**
+ * Read which phase a status read selects. An omitted `phase` returns null: the
+ * caller asked for the run overview. A present one, explicit `null` included,
+ * selects that phase's agents, `null` naming those started outside any phase.
+ */
+export function workflowStatusPhaseParam(
+  params: CommandPayload,
+): { phase: string | null } | null {
+  const { phase } = optionalNullableStringField(params, 'phase');
+  return phase === undefined ? null : { phase };
+}
+
+/**
  * Project one workflow run record.
  *
  * Field by field rather than spread, beside the record it copies: the advertised
@@ -55,6 +68,8 @@ export function workflowRunResult(
     team_id: record.team_id,
     caller_kind: record.caller_kind,
     script_hash: record.script_hash,
+    name: record.name,
+    description: record.description,
     status: record.status,
     max_concurrency: record.max_concurrency,
     phase: record.phase,
@@ -78,6 +93,7 @@ function workflowAgentResult(agent: WorkflowAgentRecord): WorkflowAgentRecord {
     result: agent.result ?? null,
     error: agent.error,
     created_at: agent.created_at,
+    started_at: agent.started_at,
     settled_at: agent.settled_at,
   };
 }

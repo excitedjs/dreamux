@@ -1,10 +1,13 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { PreparedCompletionFact } from '../src/service/completion-router/index.js';
+import type {
+  PreparedCompletionFact,
+  WorkflowCompletionFact,
+} from '../src/service/completion-router/index.js';
 import { buildCompletionTurnText } from '../src/service/agent/completion-renderer.js';
 
 const roots: string[] = [];
@@ -55,32 +58,64 @@ describe('buildCompletionTurnText', () => {
   );
 
   it.each([
-    ['completed', 'Workflow report-1 has completed.'],
-    ['failed', 'Workflow report-1 failed.'],
-    ['stopped', 'Workflow report-1 was stopped.'],
-  ] as const)('renders workflow %s wording', async (status, line) => {
-    const text = await buildCompletionTurnText(
-      workflowCompletion(status, 'result'),
-      temporarySpillDir(),
-    );
+    {
+      status: 'completed',
+      description: 'Gather reports',
+      error: null,
+      durationMs: 125_000,
+      statusLine:
+        'completed in 2m — 4 agents: 3 completed, 1 failed, 0 stopped',
+      summary: 'Dynamic workflow "Gather reports" completed',
+    },
+    {
+      status: 'failed',
+      description: 'Gather reports',
+      error: 'Runner disconnected',
+      durationMs: 44_600,
+      statusLine:
+        'failed in 45s — 4 agents: 3 completed, 1 failed, 0 stopped — Runner disconnected',
+      summary: 'Dynamic workflow "Gather reports" failed',
+    },
+    {
+      status: 'stopped',
+      description: null,
+      error: null,
+      durationMs: 200,
+      statusLine: 'stopped in 0s — 4 agents: 3 completed, 1 failed, 0 stopped',
+      summary: 'Dynamic workflow "run-report-1" stopped',
+    },
+  ] as const)(
+    'renders workflow $status as tagged facts',
+    async ({ status, description, error, durationMs, statusLine, summary }) => {
+      const text = await buildCompletionTurnText(
+        workflowCompletion({ status, description, error, durationMs }),
+        temporarySpillDir(),
+      );
 
-    expect(text).toBe(`${line} ${NOTIFICATION} Output below:\n\nresult`);
-  });
+      expect(text).toBe(`${NOTIFICATION}
 
-  it('uses the same spill directory for workflow completions', async () => {
+<workflow-notification>
+<task-id>run-report-1</task-id>
+<status>${statusLine}</status>
+<summary>${summary}</summary>
+<output-file>/workflow/run-report-1/record.json</output-file>
+<diagnostics>record.json also holds each agent's status, result and error. If the result is unexpected, read the journal before diagnosing — its phase/log timeline and one {"kind":"result"} line per settled agent: /workflow/run-report-1/journal.jsonl</diagnostics>
+</workflow-notification>`);
+    },
+  );
+
+  it('keeps workflow facts in the notification without writing a spill file', async () => {
     const spillDir = temporarySpillDir();
+    const description = 'x'.repeat(32_001);
     const text = await buildCompletionTurnText(
-      workflowCompletion('completed', 'x'.repeat(32_001)),
+      workflowCompletion({ description }),
       spillDir,
     );
 
-    const prefix =
-      `Workflow report-1 has completed. ${NOTIFICATION} The output is too ` +
-      'long, so the full result was saved to a file:\n\n';
-    expect(text.startsWith(prefix)).toBe(true);
-    const path = text.slice(prefix.length);
-    expect(dirname(path)).toBe(spillDir);
-    expect(basename(path)).toMatch(/^completion-[0-9a-f-]+\.output$/u);
+    expect(text).toContain(
+      `<summary>Dynamic workflow "${description}" completed</summary>`,
+    );
+    expect(existsSync(spillDir)).toBe(false);
   });
 });
 
@@ -98,15 +133,25 @@ function teammateCompletion(
 }
 
 function workflowCompletion(
-  status: PreparedCompletionFact['status'],
-  result: string,
-): PreparedCompletionFact {
+  overrides: Partial<
+    Pick<
+      WorkflowCompletionFact,
+      'status' | 'description' | 'error' | 'durationMs'
+    >
+  >,
+): WorkflowCompletionFact {
   return {
     kind: 'workflow',
     source: 'workflow',
-    runId: 'report-1',
-    status,
-    result,
+    runId: 'run-report-1',
+    status: 'completed',
+    description: null,
+    error: null,
+    agents: { total: 4, completed: 3, failed: 1, stopped: 0 },
+    durationMs: 60_000,
+    recordPath: '/workflow/run-report-1/record.json',
+    journalPath: '/workflow/run-report-1/journal.jsonl',
+    ...overrides,
   };
 }
 
