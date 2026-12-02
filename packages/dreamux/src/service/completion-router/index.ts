@@ -9,7 +9,6 @@ import { errorInfo } from '@excitedjs/dreamux-utils';
 
 interface CompletionFactBase {
   status: 'completed' | 'failed' | 'stopped';
-  result: string | null;
 }
 
 export interface TeammateCompletionFact extends CompletionFactBase {
@@ -17,12 +16,20 @@ export interface TeammateCompletionFact extends CompletionFactBase {
   source: string;
   /** The producing Agent's runtime role, so delivery can word the notice accordingly. */
   role: TeammateRole;
+  result: string | null;
 }
 
 export interface WorkflowCompletionFact extends CompletionFactBase {
   kind: 'workflow';
   source: 'workflow';
   runId: string;
+  description: string | null;
+  error: string | null;
+  agents: { total: number; completed: number; failed: number; stopped: number };
+  /** Wall time from the run's creation to its terminal. */
+  durationMs: number;
+  recordPath: string;
+  journalPath: string;
 }
 
 export type PreparedCompletionFact =

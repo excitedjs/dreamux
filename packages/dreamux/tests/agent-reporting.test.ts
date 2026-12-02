@@ -298,7 +298,10 @@ describe('AgentService owns requested result reports', () => {
     await f.turn.settled;
     await vi.waitFor(() => expect(f.delivered).toHaveLength(1));
     expect(f.host.fence.isClosing()).toBe(true);
-    expect(f.delivered[0]?.result).toBe('selected before aggregate fence');
+    expect(f.delivered[0]).toMatchObject({
+      kind: 'teammate',
+      result: 'selected before aggregate fence',
+    });
   });
   it('drops a requested report when the dispatcher fence precedes the settlement reaction', async () => {
     const f = await fixture();

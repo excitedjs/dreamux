@@ -78,10 +78,10 @@ the TeamLeader, interactive and revisable.
 
 Three practical consequences:
 
-- `workflow_run` returns only `{ run_id }` immediately — a durable acceptance
-  receipt, not the result. Save the id, wait for the terminal completion that
-  Dreamux pushes, and build the next run's `args` from that completion's
-  `result`; feeding the receipt into the next run is the classic mistake.
+- `workflow_run` returns only `{ run_id, description }` immediately — a
+  durable acceptance receipt, not the result. Save the id and wait for the terminal notification.
+  Read `result` from the `record.json` named in `<output-file>` to build the
+  next run's `args`.
   `workflow_status({ run_id })` is for explicit recovery, not a polling loop.
 - return STRUCTURED results (not just prose) from each run so the next run's
   `args` can be built from them mechanically;

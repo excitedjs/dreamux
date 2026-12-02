@@ -17,12 +17,27 @@ overlapping writes.
 ## Run Tools
 
 - `workflow_run` accepts an inline `script`, optional `args`, and optional
-  `max_concurrency`. It returns `{ run_id }` immediately; Dreamux pushes one
-  terminal completion when the run finishes. Pass object and array `args`
-  directly as JSON values; do not use `JSON.stringify`.
-- `workflow_status` reads the current phase, agent progress, concrete TeamMate
-  names, and terminal result for one `run_id`.
-- `workflow_list` lists runs in the current caller scope.
+  `max_concurrency`. It returns `{ run_id, description }` immediately, or
+  rejects a script whose `meta` is missing or invalid without starting a run.
+  Pass object and array `args` directly as JSON values; do not use
+  `JSON.stringify`.
+- When a run completes or fails, Dreamux pushes one `<workflow-notification>`
+  with its status, duration, agent counts, and the `record.json` path whose
+  `result` field holds the run's result. Read that file for the result; never
+  edit it. If the result is unexpected, read the run's `journal.jsonl` before
+  diagnosing: it holds one `{"kind":"result"}` line per settled agent.
+- `workflow_status({ run_id })` returns an overview without results: current
+  phase, agent counts per phase, failed agents with their errors,
+  `journal_path`, and, once the run is terminal, `output_file` (the same
+  `record.json`).
+- `workflow_status({ run_id, phase })` returns `run_id`, `status`, the
+  selected `phase`, and that phase's agents with `name`, status, `started_at`,
+  `settled_at`, and error. `phase: null` selects unphased agents.
+- `last` with an agent's `name` shows that agent's execution process, while it
+  runs or after the run closed it, but not its final result. A queued agent has
+  no `name` yet.
+- `workflow_list` lists runs in the current caller scope with each run's
+  `description`.
 - `workflow_stop` stops a running `run_id` through the same close-first terminal
   pipeline used by natural completion. It returns only after every Workflow
   TeamMate is closed, the terminal journal and record agree, member locks are
@@ -34,8 +49,8 @@ Invalid values are rejected before a run is created rather than clamped. Each
 run can start at most 1000 agents across its complete lifecycle.
 
 Use `workflow_status` for an explicit progress check or recovery, not as a polling
-loop. After a run, use a recorded concrete TeamMate name with `send` when a result
-needs an interactive follow-up.
+loop. After a run, use an agent `name` from `workflow_status` with `send` when a
+result needs an interactive follow-up.
 
 ## Script Entry
 
@@ -79,8 +94,9 @@ Comments and whitespace may precede `meta`, but no executable statement may.
 modules or export anything else, including a default entry function. Top-level
 `await`, early `return`, helpers, loops, and promise chaining are supported.
 
-Metadata requires string `name` and `description`. `whenToUse` is an optional
-string. `phases` contains objects shaped as `{ title, detail?, model? }`;
+Metadata requires string `name` and `description`; `description` labels the run
+in `workflow_status`, `workflow_list`, and the terminal notification, so say
+what this run is for. `whenToUse` is an optional string. `phases` contains objects shaped as `{ title, detail?, model? }`;
 `detail` and `model` are descriptive metadata only. A phase's `model` does not
 select an agent runtime or model. Unknown recursively plain literal metadata
 keys are accepted and currently ignored.

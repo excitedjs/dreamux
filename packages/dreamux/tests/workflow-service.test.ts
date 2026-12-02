@@ -22,6 +22,14 @@ import { AgentNameRegistry } from '../src/service/agent/store.js';
 import { AgentServiceFactory } from '../src/service/agent/factory.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 import { AGENT_TASK_REMINDER } from '../src/service/submission-sources.js';
+import { compileWorkflowScript } from '../src/service/workflow-service/script-compiler.js';
+
+const WORKFLOW_META = {
+  name: 'fixture',
+  description: 'Exercise Workflow service',
+};
+const WORKFLOW_SCRIPT = `export const meta = ${JSON.stringify(WORKFLOW_META)};\nreturn null;`;
+
 interface RunnerProbe {
   started: boolean;
   stopped: boolean;
@@ -99,6 +107,8 @@ function baseRecord(
     team_id: null,
     caller_kind: 'dispatcher',
     script_hash: 'hash',
+    name: null,
+    description: null,
     status: 'running',
     max_concurrency: 4,
     phase: null,
@@ -196,32 +206,33 @@ function captureAgents() {
   });
   return held;
 }
-it('converges a running record with no committed terminal journal to stopped, backfilling the journal, without creating a runner', async () => {
+it('converges a legacy running record to stopped without a runner, backfilling the journal', async () => {
   const f = await workflowFixture(false);
-  await json(
-    paths('run-a').record,
-    baseRecord({
-      agents: [
-        {
-          index: 0,
-          name: 'agent-1',
-          label: null,
-          phase: null,
-          status: 'running',
-          result: null,
-          error: null,
-          created_at: 1,
-          settled_at: null,
-        },
-      ],
-    }),
-  );
+  const { name: _name, description: _description, ...legacyRun } = baseRecord();
+  await json(paths('run-a').record, {
+    ...legacyRun,
+    agents: [
+      {
+        index: 0,
+        name: 'agent-1',
+        label: null,
+        phase: null,
+        status: 'running',
+        result: null,
+        error: null,
+        created_at: 1,
+        settled_at: null,
+      },
+    ],
+  });
   await journal(paths('run-a').journal, [header]);
   const before = Date.now();
   await f.host.start();
   const recovered = await f.workflows.status({ run_id: 'run-a' });
   expect(recovered).toMatchObject({
     status: 'stopped',
+    name: null,
+    description: null,
     error: expect.stringContaining(
       'Dreamux stopped before the workflow reached a terminal result',
     ),
@@ -230,6 +241,7 @@ it('converges a running record with no committed terminal journal to stopped, ba
   expect(recovered.ended_at).toBeLessThanOrEqual(Date.now());
   expect(recovered.agents[0]).toMatchObject({
     status: 'stopped',
+    started_at: null,
     settled_at: recovered.ended_at,
   });
   expect(
@@ -263,6 +275,7 @@ it('converges a running record whose journal already committed a terminal event,
           result: { answer: 42 },
           error: null,
           created_at: 1,
+          started_at: 1,
           settled_at: 2,
         },
       ],
@@ -314,9 +327,65 @@ it('needs no synthesis for an empty scope: start() succeeds and list() is empty,
   expect(controls.runners).toHaveLength(0);
   expect(f.provider.runtimes).toHaveLength(0);
 });
+it.each([
+  ['return null;', 'workflow script must start with export const meta'],
+  [
+    'export const meta = {}; return null;',
+    'workflow meta must include string name and description',
+  ],
+])('rejects invalid metadata at submission: %s', async (script, message) => {
+  const f = await workflowFixture();
+  await expect(f.workflows.run({ script })).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+    message,
+  });
+  expect(await f.workflows.list()).toEqual({ runs: [] });
+  expect(controls.runners).toHaveLength(0);
+  expect(notices(f)).toEqual([]);
+});
+it('accepts a syntax error before the runner reports a durable failure', async () => {
+  const f = await workflowFixture();
+  const runs = captureRuns();
+  const script = `${WORKFLOW_SCRIPT}\nreturn (;`;
+  const accepted = await f.workflows.run({ script });
+  const runner = controls.runners[0]!;
+  expect(runner.sent).toContainEqual({
+    type: 'run_start',
+    script,
+    args: undefined,
+  });
+  expect(await f.workflows.status(accepted)).toMatchObject({
+    status: 'running',
+  });
+
+  // This fixture replaces IPC, so use the runner's compiler to produce its failure.
+  let failure: string | undefined;
+  try {
+    compileWorkflowScript(script);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    failure = error.message;
+  }
+  expect(failure).toMatch(/Unexpected token/);
+  runner.emit({ type: 'run_result', status: 'failed', error: failure });
+  await runs[0]!.settled;
+
+  expect(
+    JSON.parse(await readFile(paths(accepted.run_id).record, 'utf8')),
+  ).toMatchObject({
+    status: 'failed',
+    name: null,
+    description: null,
+    error: failure,
+  });
+  expect(notices(f)).toHaveLength(1);
+  expect(notices(f)[0]).toContain(
+    `<summary>Dynamic workflow "${accepted.run_id}" failed</summary>`,
+  );
+});
 it('ignores a runner message that arrives after the run is already durably terminal', async () => {
   const f = await workflowFixture();
-  const { run_id } = await f.workflows.run({ script: 'noop' });
+  const { run_id } = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   expect(await f.workflows.stop({ run_id })).toEqual({
     run_id,
     status: 'stopped',
@@ -351,7 +420,7 @@ it('a stale run instance settling late cannot evict a newer live replacement of 
   );
   const uuid = '00000000-0000-4000-8000-000000000001';
   controls.ids.push(uuid);
-  const first = await f.workflows.run({ script: 'noop' });
+  const first = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   controls.runners[0]!.emit({
     type: 'run_result',
     status: 'completed',
@@ -363,7 +432,7 @@ it('a stale run instance settling late cannot evict a newer live replacement of 
     force: true,
   });
   controls.ids.push(uuid);
-  const second = await f.workflows.run({ script: 'noop' });
+  const second = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   expect(second.run_id).toBe(first.run_id);
   await rm(paths(second.run_id).record);
   release.resolve();
@@ -376,7 +445,7 @@ it('stop() converges already-accepted work: it waits for a submitted turn to set
   const release = deferred<void>();
   f.releases.push(() => release.resolve());
   f.provider.planNext({ stopBarrier: release.promise });
-  const accepted = await f.workflows.run({ script: 'noop' });
+  const accepted = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   const created = nextRuntime(f);
   controls.runners[0]!.emit({
     type: 'agent_start',
@@ -395,7 +464,10 @@ it('stop() converges already-accepted work: it waits for a submitted turn to set
     status: 'running',
   });
   release.resolve();
-  expect(await stopping).toEqual({ ...accepted, status: 'stopped' });
+  expect(await stopping).toEqual({
+    run_id: accepted.run_id,
+    status: 'stopped',
+  });
   expect(runtime.submissions[0]!.isSettled()).toBe(true);
   expect((await f.workflows.status(accepted)).agents[0]).toMatchObject({
     status: 'stopped',
@@ -409,7 +481,7 @@ it('a failed run delivers its failure through the null-completion-token entry po
     CompletionDeliveryPolicy.prototype,
     'deliverRuntime',
   );
-  const accepted = await f.workflows.run({ script: 'noop' });
+  const accepted = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   controls.runners[0]!.emit({
     type: 'run_result',
     status: 'failed',
@@ -430,26 +502,117 @@ it('a failed run delivers its failure through the null-completion-token entry po
 });
 it('keeps completed delivery when its intent wins before explicit stop', async () => {
   const f = await workflowFixture();
-  const accepted = await f.workflows.run({ script: 'noop' });
+  const accepted = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   const held = holdStop(f, controls.runners[0]!);
+  const result = { answer: 'only in the durable record' };
   controls.runners[0]!.emit({
     type: 'run_result',
     status: 'completed',
-    result: { answer: 42 },
+    result,
   });
   await held.entered.promise;
   const stopping = f.workflows.stop(accepted);
   held.release.resolve();
-  expect(await stopping).toEqual({ ...accepted, status: 'completed' });
+  expect(await stopping).toEqual({
+    run_id: accepted.run_id,
+    status: 'completed',
+  });
+  const { record, journal: timeline } = paths(accepted.run_id);
   expect(notices(f)).toHaveLength(1);
-  expect(notices(f)[0]).toContain('42');
+  expect(notices(f)[0]).toContain(`<output-file>${record}</output-file>`);
+  expect(notices(f)[0]).toContain(
+    `one {"kind":"result"} line per settled agent: ${timeline}</diagnostics>`,
+  );
+  expect(notices(f)[0]).toContain(
+    `<summary>Dynamic workflow "${WORKFLOW_META.description}" completed</summary>`,
+  );
+  expect(notices(f)[0]).not.toContain(result.answer);
+  expect(JSON.parse(await readFile(record, 'utf8'))).toMatchObject({
+    ...WORKFLOW_META,
+    result,
+  });
   expect(await terminalRows(accepted.run_id)).toEqual([
     expect.objectContaining({ status: 'completed' }),
   ]);
 });
+it('records when queued agents start and reports counts for every terminal agent', async () => {
+  const f = await workflowFixture();
+  const runs = captureRuns();
+  const delivery = vi.spyOn(CompletionDeliveryPolicy.prototype, 'deliver');
+  const accepted = await f.workflows.run({
+    script: WORKFLOW_SCRIPT,
+    max_concurrency: 1,
+  });
+  const runner = controls.runners[0]!;
+  for (const index of [0, 1, 2]) {
+    runner.emit({
+      type: 'agent_start',
+      index,
+      prompt: `work ${index}`,
+      options: {},
+    });
+  }
+  await vi.waitFor(async () => {
+    expect((await f.workflows.status(accepted)).agents).toMatchObject([
+      { status: 'running', started_at: expect.any(Number) },
+      { status: 'queued', started_at: null },
+      { status: 'queued', started_at: null },
+    ]);
+  });
+
+  const outcomes = [
+    () => f.provider.runtimes[1]!.submissions[0]!.complete('agent result'),
+    () =>
+      f.provider.runtimes[2]!.submissions[0]!.fail(new Error('agent failed')),
+    () => f.provider.runtimes[3]!.submissions[0]!.stop(),
+  ];
+  const startedAt: number[] = [];
+  for (const [index, settle] of outcomes.entries()) {
+    await vi.waitFor(() =>
+      expect(f.provider.runtimes[index + 1]?.submissions).toHaveLength(1),
+    );
+    const agent = (await f.workflows.status(accepted)).agents[index]!;
+    expect(agent.status).toBe('running');
+    expect(agent.started_at).toBeGreaterThanOrEqual(agent.created_at);
+    startedAt.push(agent.started_at!);
+    settle();
+  }
+  await vi.waitFor(() =>
+    expect(
+      runner.sent.filter((message) => message.type === 'agent_result'),
+    ).toHaveLength(3),
+  );
+  runner.emit({
+    type: 'run_result',
+    status: 'completed',
+    result: 'run result',
+  });
+  await runs[0]!.settled;
+
+  const record = await f.workflows.status(accepted);
+  expect(record.agents.map((agent) => agent.started_at)).toEqual(startedAt);
+  const fact = delivery.mock.calls[0]![1];
+  expect(fact).toMatchObject({
+    kind: 'workflow',
+    durationMs: record.ended_at! - record.created_at,
+    agents: {
+      total: record.agents.length,
+      completed: 1,
+      failed: 1,
+      stopped: 1,
+    },
+  });
+  expect(fact).not.toHaveProperty('result');
+  expect(notices(f)).toHaveLength(1);
+  expect(notices(f)[0]).toMatch(
+    /<status>completed in \d+s — 3 agents: 1 completed, 1 failed, 1 stopped<\/status>/,
+  );
+  expect(notices(f)[0]).not.toContain('agent result');
+  expect(notices(f)[0]).not.toContain('run result');
+});
 it('keeps failed delivery when its intent wins before stopAll', async () => {
   const f = await workflowFixture();
-  const accepted = await f.workflows.run({ script: 'noop' });
+  const accepted = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   const held = holdStop(f, controls.runners[0]!);
   controls.runners[0]!.emit({
     type: 'run_result',
@@ -480,7 +643,7 @@ it('does not retract terminal delivery that already started before stop', async 
       await release.promise;
       return prepare.call(this, fact);
     });
-  const accepted = await f.workflows.run({ script: 'noop' });
+  const accepted = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   controls.runners[0]!.emit({
     type: 'run_result',
     status: 'completed',
@@ -490,7 +653,10 @@ it('does not retract terminal delivery that already started before stop', async 
   const stopping = f.workflows.stop(accepted);
   expect(preparing).toHaveBeenCalledTimes(1);
   release.resolve();
-  expect(await stopping).toEqual({ ...accepted, status: 'completed' });
+  expect(await stopping).toEqual({
+    run_id: accepted.run_id,
+    status: 'completed',
+  });
   expect(preparing).toHaveBeenCalledTimes(1);
   expect(notices(f)).toHaveLength(1);
 });
@@ -501,7 +667,7 @@ it('reaches only createLocked on the teammates dependency and holds the lock unt
   const locked = vi.spyOn(TeammateCollection.prototype, 'createLocked');
   const spawn = vi.spyOn(TeammateCollection.prototype, 'spawn');
   const send = vi.spyOn(TeammateCollection.prototype, 'send');
-  const accepted = await f.workflows.run({ script: 'noop' });
+  const accepted = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   const created = nextRuntime(f);
   controls.runners[0]!.emit({
     type: 'agent_start',
@@ -573,7 +739,7 @@ it('contributes the schema and the system-prompt fragment identically across dif
     if (f.provider.runtimes.length === 4) created.resolve();
     return runtime;
   });
-  await f.workflows.run({ script: 'noop', max_concurrency: 4 });
+  await f.workflows.run({ script: WORKFLOW_SCRIPT, max_concurrency: 4 });
   const schema = { type: 'object', properties: {} };
   for (const [index, agentType] of [
     'controlled',
@@ -612,8 +778,8 @@ it('contributes the schema and the system-prompt fragment identically across dif
 });
 it('resolves only once every live run has reached a terminal record', async () => {
   const f = await workflowFixture();
-  const one = await f.workflows.run({ script: 'noop' });
-  const two = await f.workflows.run({ script: 'noop' });
+  const one = await f.workflows.run({ script: WORKFLOW_SCRIPT });
+  const two = await f.workflows.run({ script: WORKFLOW_SCRIPT });
   const held = holdStop(f, controls.runners[1]!);
   const stopping = f.workflows.stopAll();
   await held.entered.promise;
@@ -648,7 +814,7 @@ it('stops a run whose creation crosses requestStopAll without owner delivery', a
       await initialize.call(this);
     },
   );
-  const creating = f.workflows.run({ script: 'noop' });
+  const creating = f.workflows.run({ script: WORKFLOW_SCRIPT });
   await entered.promise;
   f.workflows.requestStopAll();
   const converging = f.workflows.stopAll();

@@ -11,7 +11,7 @@
  * observes the resulting push count. No fake is ever handed a "how many pushes"
  * number.
  */
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import type {
   DreamuxLogger,
@@ -24,6 +24,7 @@ import {
   type CompletionInitiator,
   type PreparedCompletionDelivery,
   type PreparedCompletionFact,
+  type TeammateCompletionFact,
 } from '../src/service/completion-router/index.js';
 import {
   completedCompletion,
@@ -34,15 +35,16 @@ import {
 /** Records every user-visible send attempt the router actually makes. */
 class RecordingInitiator implements CompletionInitiator {
   readonly prepared: PreparedCompletionFact[] = [];
-  readonly submitted: PreparedCompletionFact[] = [];
+  readonly submitted: TeammateCompletionFact[] = [];
 
   constructor(
-    private readonly gate?: (fact: PreparedCompletionFact) => Promise<void>,
+    private readonly gate?: (fact: TeammateCompletionFact) => Promise<void>,
   ) {}
 
   async prepareCompletion(
     fact: PreparedCompletionFact,
   ): Promise<PreparedCompletionDelivery> {
+    assert(fact.kind === 'teammate', 'expected a TeamMate completion');
     this.prepared.push(fact);
     await this.gate?.(fact);
     return Object.freeze({

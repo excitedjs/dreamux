@@ -212,6 +212,8 @@ function parseRecord(
     team_id: teamId,
     caller_kind: callerKind as WorkflowCallerKind,
     script_hash: stringField(raw, 'script_hash', path),
+    name: optionalNullableStringField(raw, 'name', path),
+    description: optionalNullableStringField(raw, 'description', path),
     status: status as WorkflowRunStatus,
     max_concurrency: numberField(raw, 'max_concurrency', path),
     phase: nullableStringField(raw, 'phase', path),
@@ -248,6 +250,7 @@ function parseAgent(
     result: raw['result'] ?? null,
     error: optionalNullableStringField(raw, 'error', path),
     created_at: numberField(raw, 'created_at', path),
+    started_at: optionalNullableNumberField(raw, 'started_at', path),
     settled_at: nullableNumberField(raw, 'settled_at', path),
   };
 }
@@ -259,6 +262,15 @@ function optionalNullableStringField(
 ): string | null {
   if (!Object.hasOwn(record, field)) return null;
   return nullableStringField(record, field, path);
+}
+
+function optionalNullableNumberField(
+  record: Record<string, unknown>,
+  field: string,
+  path: string,
+): number | null {
+  if (!Object.hasOwn(record, field)) return null;
+  return nullableNumberField(record, field, path);
 }
 
 function assertRecordScope(

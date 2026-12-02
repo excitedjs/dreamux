@@ -3,6 +3,7 @@ import type {
   LockedTeammate,
 } from '../agent/service-types.js';
 import type { SpawnTeamMateInput } from '../agent/types.js';
+import type { WorkflowCompletionFact } from '../completion-router/index.js';
 
 export type WorkflowCallerKind = 'dispatcher' | 'team_leader';
 
@@ -30,7 +31,14 @@ export interface WorkflowAgentRecord {
   status: WorkflowAgentStatus;
   result: unknown | null;
   error: string | null;
+  /** When the call was queued, not when it began running. */
   created_at: number;
+  /**
+   * When the call acquired a concurrency slot and began running. Null while
+   * queued, for a call stopped before it ran, and on a record written before
+   * agents carried it.
+   */
+  started_at: number | null;
   settled_at: number | null;
 }
 
@@ -42,6 +50,14 @@ export interface WorkflowRunRecord {
   team_id: string | null;
   caller_kind: WorkflowCallerKind;
   script_hash: string;
+  /**
+   * The `meta.name` / `meta.description` the submitted script declared, read
+   * at submission before the record exists. Null on a record written before
+   * runs carried them, and on a run whose script did not parse (its syntax
+   * error is reported by the runner's compile, not at submission).
+   */
+  name: string | null;
+  description: string | null;
   status: WorkflowRunStatus;
   max_concurrency: number;
   phase: string | null;
@@ -63,6 +79,8 @@ export interface WorkflowRunInput {
 
 export interface WorkflowRunAccepted {
   run_id: string;
+  /** The script's declared `meta.description`; null when it did not parse. */
+  description: string | null;
 }
 
 export interface WorkflowStatusInput {
@@ -80,4 +98,18 @@ export interface WorkflowStopResult {
 
 export interface WorkflowListResult {
   runs: WorkflowRunRecord[];
+}
+
+/** How a terminal run's agents came out; every call has settled by then. */
+export function tallyWorkflowAgents(
+  agents: readonly WorkflowAgentRecord[],
+): WorkflowCompletionFact['agents'] {
+  const count = (status: WorkflowAgentStatus) =>
+    agents.filter((agent) => agent.status === status).length;
+  return {
+    total: agents.length,
+    completed: count('completed'),
+    failed: count('failed'),
+    stopped: count('stopped'),
+  };
 }

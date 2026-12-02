@@ -6,7 +6,8 @@
 Dynamic Workflow is Dreamux's deterministic multi-agent orchestration
 primitive. Submit JavaScript metadata plus calls to `agent()`, `parallel()`,
 `pipeline()`, `phase()`, and `log()` once; the host executes the fixed graph in
-the background and delivers one terminal result.
+the background, records one terminal result, and notifies the caller where to
+read it when the run completes or fails.
 
 Scripts use one entry form: literal `export const meta` is the first statement,
 followed by the executable body at top level. The body may use top-level
@@ -203,9 +204,12 @@ string. Each `phases` entry is `{ title, detail?, model? }`. `detail` and
 agent model or runtime. Unknown recursively plain literal keys on `meta` and
 phase objects are accepted and currently ignored.
 
-Metadata is validated before the orchestration body can start agents. It is not
-persisted on the run, projected by `workflow_status` or `workflow_list`, or used
-for permission confirmation.
+`workflow_run` validates metadata when the script is submitted, before a run
+exists: missing or invalid metadata is rejected with its reason and creates no
+run. The run record stores `name` and `description`. `description` labels the
+run in `workflow_status`, `workflow_list`, and the terminal notification, so
+write it to say what this run is for; `name` is stored but not projected.
+Metadata is not used for permission confirmation.
 
 Metadata must be a recursively plain literal object: no variables, calls,
 interpolation, computed properties, methods, shorthand properties, or spread.
@@ -316,8 +320,9 @@ phase('review');
 log('Completed 3 of 5 reviews');
 ```
 
-`phase()` records the current phase. `log()` records the latest progress line
-reported by `workflow_status`.
+`phase()` records the current phase; an `agent()` call without a `phase` option
+is grouped under it in `workflow_status`. `log()` records the latest progress
+line reported by `workflow_status`.
 
 ### 3.6 `args`
 
@@ -356,18 +361,67 @@ clamped.
 `args` is also optional. Supply direct JSON values; do not encode an object or
 array as JSON text.
 
-For an admitted request, `workflow_run` returns `run_id` immediately. Script
-compilation, entry, or metadata failures happen asynchronously and produce a
-durable failed run plus its terminal completion.
+For an admitted request, `workflow_run` returns `{ run_id, description }`
+immediately; the receipt text reads `Started workflow run "run-…" —
+"<meta.description>".` followed by the unchanged don't-poll reminder. Missing
+or invalid `meta` is rejected before that, like an invalid `max_concurrency`,
+and creates no run. A script that does not parse, and compilation or entry
+failures after metadata, happen asynchronously and produce a durable failed run
+plus its terminal notification (4.5).
 
 ### 4.2 Status
+
+`workflow_status` answers "how is this run going" one layer at a time; each
+layer is either readable at a glance or returns the parameter the next layer
+takes. Use it when the user asks: the terminal notification arrives without
+polling.
+
+| Layer | Call | Returns |
+|---|---|---|
+| 0 | `workflow_list()` | Each run's `run_id`, `description`, `status`, `phase`, `created_at` |
+| 1 | `workflow_status({ run_id })` | The run overview, per-phase counts, failed agents |
+| 2 | `workflow_status({ run_id, phase })` | One phase's agents |
+| 3 | `last({ name })` | One agent's execution process |
 
 ```js
 workflow_status({ run_id: 'run-abc123' })
 ```
 
-Returns the current phase, agent progress, concrete TeamMate names, and terminal
-result when available.
+The overview carries `run_id`, `status`, `description`, the current `phase`,
+the latest `log()` line as `last_log`, `error`, `created_at`, `updated_at`,
+`ended_at`, `journal_path` (the run's phase/log timeline plus one result line
+per settled agent), and, once the run is
+terminal, `output_file`: the run's `record.json`, whose `result` field holds
+the terminal result. It adds:
+
+- `phases`: `{ phase, total, queued, running, completed, failed, stopped }` per
+  phase, in first-seen order; the counts add up to the run's agent total. An
+  agent belongs to its `phase` option, or else to the phase current when it
+  was started; agents with neither form the `phase: null` row.
+- `failed_agents`: `{ index, name, phase, error }` for every failed agent, so
+  "did anything fail" needs no further call.
+
+```js
+workflow_status({ run_id: 'run-abc123', phase: 'review' })
+workflow_status({ run_id: 'run-abc123', phase: null })
+```
+
+Passing `phase` returns only `run_id`, `status`, the selected `phase`, and
+`agents`, one row per agent in that phase: `{ index, name, label, status,
+started_at, settled_at, error }`. `started_at` is when the agent began running, not when it was
+queued for a concurrency slot, so a long-running agent is distinguishable from
+one still waiting; it is `null` until then. An explicit `phase: null` selects
+the unphased agents, an omitted `phase` returns the overview, and an unknown
+phase returns an empty `agents` list.
+
+Neither layer carries result payloads. For one agent's execution process, call
+the owner `last` tool with the agent's `name` from layer 2; it reads the
+agent's recent activity while it runs and after the run closed it, without
+starting it. `last` shows the process, not the agent's final result; the run's
+result is read from `output_file` once the run is terminal. An agent row has
+no `name` until its TeamMate is created: a `queued` row is still waiting for a
+concurrency slot, while a `failed` or `stopped` row without a name was never
+created and carries only its `error`.
 
 ### 4.3 List
 
@@ -375,7 +429,9 @@ result when available.
 workflow_list()
 ```
 
-Lists runs in the current dispatcher or TeamLeader caller scope.
+Lists runs in the current dispatcher or TeamLeader caller scope. Each row
+carries `run_id`, the script's `description`, `status`, the current `phase`, and
+`created_at`.
 
 ### 4.4 Stop
 
@@ -384,9 +440,46 @@ workflow_stop({ run_id: 'run-abc123' })
 ```
 
 Requests the stopped outcome and resolves only after the run is durably
-terminal: in-flight agent turns settle, the terminal fact is persisted and
-delivered, and the returned status is already final
+terminal: in-flight agent turns settle, the terminal fact is persisted, its
+delivery has settled (a run that ends as `stopped` pushes no notification), and
+the returned status is already final
 (`/packages/dreamux/src/service/workflow-service/run.ts`).
+
+### 4.5 Terminal Notification
+
+When a run completes or fails, Dreamux pushes one notification into the agent
+that started it. A run stopped by `workflow_stop`, Team dissolve, or host stop
+pushes nothing. The notification states how the run went and where to look; it
+does not inline the result:
+
+```
+This is an automated notification from Dreamux, not a message from the user.
+
+<workflow-notification>
+<task-id>run-…</task-id>
+<status>completed in 24m — 4 agents: 3 completed, 1 failed, 0 stopped</status>
+<summary>Dynamic workflow "<meta.description>" completed</summary>
+<output-file>…/workflow/run-…/record.json</output-file>
+<diagnostics>record.json also holds each agent's status, result and error. If the result is unexpected, read the journal before diagnosing — its phase/log timeline and one {"kind":"result"} line per settled agent: …/journal.jsonl</diagnostics>
+</workflow-notification>
+```
+
+- `<status>` names the terminal status, the run's duration from creation to
+  end (seconds under a minute, else rounded minutes), and the agent counts,
+  which add up to the run's total. A run error is appended as ` — <error>`:
+  its first line, at most 300 characters, marked `… (full error in
+  record.json)` when cut.
+- `<summary>` names the script's `meta.description`, or the run id when the
+  record has none.
+- `<output-file>` is the run's `record.json`; its `result` field holds the
+  terminal result, and `workflow_status` returns the same path as
+  `output_file`. The file is server-owned: read it, never edit it.
+- `<diagnostics>` names the run's `journal.jsonl`: its phase/log timeline
+  plus one `{"kind":"result"}` line per settled agent. Read it before
+  diagnosing an unexpected or empty result.
+
+The Feishu COT card summarizes this input as `WORKFLOW FINISHED` and does not
+show the body.
 
 ---
 

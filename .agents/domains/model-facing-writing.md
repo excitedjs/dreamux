@@ -13,6 +13,7 @@ Current source owners:
 - `/packages/dreamux/src/service/team/leader.ts` (the TeamLeader launch prompt)
 - `/packages/dreamux/src/service/mcp/tool-metadata.ts` (the shared `repo` input and its property descriptions)
 - `/packages/dreamux/src/service/agent/mcp.ts`
+- `/packages/dreamux/src/service/agent/completion-renderer.ts` (the TeamMate and Workflow completion push bodies)
 - `/packages/dreamux/src/service/submission-sources.ts` (the standing notes Core's own sources carry)
 - `/packages/dreamux/src/service/agent/system-prompt.ts` (what a TeamMate is told about itself)
 - `/packages/dreamux/src/service/team/mcp.ts`
@@ -274,6 +275,30 @@ is intentionally open. Team entity DTO schemas remain open under the
 [Team projection ruling](/.agents/tasks/architecture/unify-team-command-projections/requirement.md);
 that exception does not extend to other entity schemas. Do not add generic
 forwarding acknowledgements or prompt guidance to business fields.
+
+`workflow_status` discloses a run in layers, per the operator's direction
+recorded in the
+[Workflow model-visibility requirement](/.agents/tasks/workflow/improve-workflow-model-visibility/requirement.md):
+each layer is glanceable or returns the parameter the next layer takes.
+`{run_id}` returns the run header with `journal_path` and, once terminal,
+`output_file`, plus per-phase counts and failed agents with their errors;
+`{run_id, phase}` returns only `run_id`, `status`, the selected `phase` and
+that phase's agents; the owner `last` tool on an
+agent's `name` is the third layer, for that agent's process. No layer carries a
+result payload — the run result is reached through the `output_file` path — and
+the tool description states the layering and names `last`.
+
+Completion push bodies are rendered in `agent/completion-renderer.ts`. A
+TeamMate push carries its turn result, inline or spilled to the completion
+cache over the inline budget. A Workflow push states facts instead, in one
+`<workflow-notification>` block: `<task-id>` (the run id), `<status>` (terminal
+status, run duration, agent counts that add up to the total, and any run
+error's first line capped at 300 characters, since this push bypasses the
+completion spill), `<summary>` (the script's `meta.description`, or the run id),
+`<output-file>` (the run's `record.json`, whose `result` holds the run result)
+and `<diagnostics>` (the run's `journal.jsonl`, with the hint to read it before
+diagnosing an unexpected result). The run result is never inlined; the model
+reads the named file when it needs it.
 
 The shared MCP server emits nonempty success `text` verbatim as one `content`
 text block, without `structuredContent` or a serialized JSON copy. The tool
