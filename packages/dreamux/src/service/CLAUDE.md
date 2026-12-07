@@ -159,7 +159,7 @@ the Team.
   ownerless lookup of a name with no record answers from the file and keeps
   no store), holding no
   event-publish responsibility of its own. The service tier (`leader.ts`,
-  `leader-mcp.ts`, `team-summary.ts`, `service.ts`) is `TeamService`, the single per-Team
+  `leader-mcp.ts`, `team-summary.ts`, `worktree-cleanup.ts`, `service.ts`) is `TeamService`, the single per-Team
   entity: its constructor builds its Team-scoped `TeammateCollection`,
   Workflows, and scheduler. Creation/rebuild prepare the leader identity,
   publish or seed the roster, then build the contained TeamLeader with
@@ -197,8 +197,15 @@ the Team.
   subscription. `teams-port.ts` (the `TeamsPort` interface) sits at
   this same tier, depending only on modules outside `team/`, never on the
   collection tier below. `leader-mcp.ts` is the service-tier descriptor for
-  the held Team's dissolve operation; collection `mcp.ts` serves dispatcher
-  Team operations only.
+  the held Team's `status`, `message_dispatcher` (upward peer mail to its
+  owning Dispatcher through `TeamDispatcherRecipient`, crossing `admitTeam`
+  once and the Dispatcher fence once), and `dissolve` operations; collection
+  `mcp.ts` serves dispatcher Team operations (`create`, `send`, `list`,
+  `status`, `last`, `history`, `dissolve`). `worktree-cleanup.ts` owns
+  `settleTeamWorktreeCleanup`, shared by live dissolve, abandonment, and
+  collection startup recovery (keeping `service.ts` under the 700-line cap;
+  `TeamService` sits near that cap at ~695 code lines and is a candidate for a
+  focused follow-up decomposition).
   The member collection binds `{ id, workspace }` once for a Team, or `null`
   for dispatcher members. Ordinary and Workflow creation both use that scope;
   Team members always record a reuse-cwd workspace and never reclaim the Team

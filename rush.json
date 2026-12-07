@@ -87,7 +87,7 @@
     {
       "packageName": "@excitedjs/dreamux-plugin-bootstrap",
       "projectFolder": "packages/plugins/bootstrap",
-      "shouldPublish": false
+      "shouldPublish": true
     }
   ]
 }

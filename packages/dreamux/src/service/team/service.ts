@@ -25,7 +25,6 @@ import {
   optionalLifecycleText,
   requireLifecycleText,
   type AgentEntityIdentity,
-  type AgentEntityIdentityStatus,
   type AgentEntityWorktreeIdentity,
 } from '../agent/identity.js';
 import { TeammateCollection } from '../agent/index.js';
@@ -40,15 +39,15 @@ import type {
 } from '../completion-router/index.js';
 import { SchedulerService } from '../scheduler/index.js';
 import type { SchedulerCommands } from '../scheduler/types.js';
-import { AGENT_TASK_SOURCE } from '../submission-sources.js';
+import {
+  AGENT_PEER_REMINDER,
+  AGENT_TASK_SOURCE,
+} from '../submission-sources.js';
 import {
   WorkflowService,
   type WorkflowOps,
 } from '../workflow-service/index.js';
-import type {
-  WorktreeCleanupAssessment,
-  WorktreeManager,
-} from '../worktree/manager.js';
+import type { WorktreeCleanupAssessment } from '../worktree/manager.js';
 import {
   TeamClosedError,
   TeamDissolveBlockedError,
@@ -63,6 +62,7 @@ import {
 } from './leader.js';
 import type { TeamRecordHandle, TeamRecordUpdate } from './store.js';
 import { teamSummary } from './team-summary.js';
+import { settleTeamWorktreeCleanup } from './worktree-cleanup.js';
 import {
   teamClosedFact,
   type TeamClosedFact,
@@ -847,6 +847,34 @@ export class TeamService implements Team {
     });
   }
 
+  /**
+   * Send a peer message from this Team's leader to its owning Dispatcher.
+   *
+   * Crosses each owner's admission fence exactly once: `admitTeam` verifies
+   * this Team is neither dissolving nor closed, and `dispatcherRecipient`
+   * enters the owning Dispatcher's work fence inside `submitInput`. No
+   * completion recipient is attached, so a reply arrives only if the
+   * Dispatcher explicitly sends one.
+   */
+  messageDispatcher(prompt: string): Promise<TurnAdmission> {
+    return this.admitTeam(() => {
+      const record = this.mustRecord();
+      return this.deps.dispatcherRecipient.submitInput({
+        source: AGENT_TASK_SOURCE,
+        text: prompt,
+        reminder: AGENT_PEER_REMINDER,
+        attrs: {
+          from: record.leader_name,
+          team: this.id,
+        },
+        notice: {
+          kind: 'teammate_message',
+          producer: record.leader_name,
+        },
+      });
+    });
+  }
+
   /** Interrupt the TeamLeader's owned runtime without starting a dormant one. */
   interruptLeader(): Promise<AgentRuntimeInterruptOutcome> {
     return this.admitTeam(() => this.mustLeader().interrupt());
@@ -1042,12 +1070,14 @@ export class TeamService implements Team {
   }
 
   /**
-   * This Team's leader identity status, read straight from the leader this
-   * Team always holds once constructed — there is no lazy rebuild path left
-   * that could ever leave this Team without one.
+   * The leader this Team holds, for reading only: its current identity and
+   * its running launch. Both are read in one synchronous step by a caller
+   * that needs both, because only the running generation can publish a
+   * session id, and an await between the two reads could pair a session with
+   * the next generation's provider and config.
    */
-  leaderIdentityStatus(): AgentEntityIdentityStatus {
-    return this.mustLeader().current().status;
+  leaderForRead(): Pick<AgentService, 'current' | 'runningLaunch'> {
+    return this.mustLeader();
   }
 
   /**
@@ -1110,34 +1140,4 @@ export class TeamService implements Team {
       }),
     });
   }
-}
-
-/**
- * Finish a closed Team's pending worktree cleanup using its loaded record.
- * Live dissolve, abandoned creation, and startup recovery share this operation;
- * recovery never constructs a Team. A cleanup failure leaves the pending fact
- * and its force authorization unchanged for the next start.
- */
-export async function settleTeamWorktreeCleanup(
-  handle: TeamRecordHandle,
-  worktrees: WorktreeManager,
-): Promise<void> {
-  const record = handle.current;
-  if (record === null || record.worktree.cleanup_state !== 'cleanup-pending')
-    return;
-  const cleaned = await worktrees.cleanup(
-    {
-      source_cwd: record.repo_cwd,
-      source_repo: record.source_repo,
-      worktree: record.worktree,
-    },
-    { force: record.worktree_cleanup_force },
-  );
-  if (cleaned.cleanup_state === 'retained-error') {
-    throw new Error(cleaned.cleanup_error ?? 'managed worktree cleanup failed');
-  }
-  await handle.update({
-    worktree: { ...cleaned, cleanup_error: null },
-    cleanupForce: false,
-  });
 }

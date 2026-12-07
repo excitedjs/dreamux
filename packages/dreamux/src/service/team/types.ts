@@ -7,6 +7,7 @@ import type {
 import type { WorkAdmission } from '../../platform/work-fence.js';
 import {
   assertNotReservedAgentName,
+  type AgentEntityActivityRecord,
   type AgentEntityIdentityStatus,
   type AgentEntityWorktreeIdentity,
 } from '../agent/identity.js';
@@ -18,6 +19,8 @@ import { RuleViolation } from '@excitedjs/dreamux-utils';
 import type { AgentServiceFactory } from '../agent/factory.js';
 import type { TeammateAgentMcp } from '../agent/service-types.js';
 import type { AgentNameRegistry } from '../agent/store.js';
+import type { TeammateSubmitInput } from '../agent/submission.js';
+import type { TurnAdmission } from '../agent/turn.js';
 import type { TeamMateSharedWorkspace } from '../agent/types.js';
 import type {
   CompletionDeliveryPolicy,
@@ -26,6 +29,13 @@ import type {
 import type { DispatcherCoreEventPublisher } from '../dispatcher-core-events/index.js';
 import type { WorktreeManager } from '../worktree/manager.js';
 import type { TeamMateWorktreeRequest } from '../worktree/types.js';
+
+/** This Team's owning Dispatcher as a peer message recipient (no concrete Dispatcher import). */
+export interface TeamDispatcherRecipient {
+  submitInput(
+    input: Omit<TeammateSubmitInput, 'completionRecipient'>,
+  ): Promise<TurnAdmission>;
+}
 
 export interface TeamCollectionOptions {
   /** The dispatcher this collection belongs to (issue #233 ownership sinking). */
@@ -46,6 +56,7 @@ export interface TeamCollectionOptions {
   // unchanged into each team's own collection so it stays topology-free (#233).
   completionDelivery: CompletionDeliveryPolicy;
   completionOwner: CompletionOwner;
+  dispatcherRecipient: TeamDispatcherRecipient;
   fence: WorkAdmission;
   dispatcherHooks: Pick<
     Dispatcher['hooks'],
@@ -261,6 +272,20 @@ export interface TeamHistoryRow {
 export interface TeamHistoryResult {
   items: TeamHistoryRow[];
   next_cursor: string | null;
+}
+
+/**
+ * One TeamLeader's recent activity, the answer to `team.last`: which Team and
+ * which leader were read, then the same activity fields `teammate.last`
+ * publishes for an ordinary TeamMate. The leader's status is `team.status`'s.
+ */
+export interface TeamLastResult {
+  team_status: TeamStatus;
+  leader_name: string;
+  records: AgentEntityActivityRecord[];
+  next_cursor: string | null;
+  truncated: boolean;
+  transcript_path: string | null;
 }
 
 export function validateTeamId(id: string): string {

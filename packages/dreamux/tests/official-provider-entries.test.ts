@@ -186,6 +186,7 @@ it('a default @excitedjs/dreamux install bundles the built-in provider packages'
     '@excitedjs/agent-runtime-codex',
     '@excitedjs/agent-runtime-claude-code',
     '@excitedjs/feishu-channel',
+    '@excitedjs/dreamux-plugin-bootstrap',
   ]) {
     expect(manifest.dependencies[name]).toBe('workspace:*');
   }

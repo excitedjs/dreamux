@@ -30,7 +30,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import createBootstrapPlugin from '../src/index.js';
-import { BOOTSTRAP_GUIDE, renderProfile } from '../src/guide.js';
+import { BOOTSTRAP_GUIDE, renderMemory, renderProfile } from '../src/guide.js';
 
 const silentLog = {
   error: () => {},
@@ -108,6 +108,7 @@ async function launch(
 async function writeProfile(files: {
   identity?: string;
   user?: string;
+  memory?: string;
 }): Promise<void> {
   const dir = join(cwd, '.workspace');
   await mkdir(dir, { recursive: true });
@@ -115,6 +116,8 @@ async function writeProfile(files: {
     await writeFile(join(dir, 'identity.md'), files.identity);
   if (files.user !== undefined)
     await writeFile(join(dir, 'user.md'), files.user);
+  if (files.memory !== undefined)
+    await writeFile(join(dir, 'memory.md'), files.memory);
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -219,35 +222,81 @@ describe('bootstrap plugin', () => {
     expect(await exists(join(cwd, '.workspace', 'bootstrap.md'))).toBe(false);
   });
 
-  it('rejects the TeamLeader leaderLaunch hook when a profile file read fails for a reason other than ENOENT', async () => {
-    await mkdir(join(cwd, '.workspace', 'identity.md'), { recursive: true });
+  it('rejects the Dispatcher launch hook when memory.md read fails for a reason other than ENOENT', async () => {
+    await writeProfile({
+      identity: 'I am the assistant.',
+      user: 'The user ships things.',
+    });
+    await mkdir(join(cwd, '.workspace', 'memory.md'), { recursive: true });
     const dispatcher = fakeDispatcher(cwd);
     announce(dispatcher);
-    const team = fakeTeam();
-    dispatcher.hooks.team.call(team, { origin: 'create' });
     const draft: LaunchDraft = { instructions: [], skillSources: [] };
 
-    await expect(team.hooks.leaderLaunch.promise(draft)).rejects.toThrow();
+    await expect(dispatcher.hooks.launch.promise(draft)).rejects.toThrow();
 
     expect(draft.instructions).toEqual([]);
   });
 
-  it('gives a TeamLeader the profile only when both files exist, and never the guide', async () => {
+  it('gives TeamLeaders nothing even when identity.md, user.md, and memory.md all exist', async () => {
+    await writeProfile({
+      identity: 'I am the assistant.',
+      user: 'The user ships things.',
+      memory: 'Remember quarterly planning.',
+    });
     const dispatcher = fakeDispatcher(cwd);
     announce(dispatcher);
     const team = fakeTeam();
     dispatcher.hooks.team.call(team, { origin: 'create' });
 
-    await writeProfile({ identity: 'I am the assistant.' });
-    expect((await launch(team.hooks.leaderLaunch)).instructions).toEqual([]);
-    // An incomplete profile touches no filesystem: the TeamLeader branch has
-    // no `else`, unlike the Dispatcher branch which writes the guide.
-    expect(await exists(join(cwd, '.workspace', 'bootstrap.md'))).toBe(false);
-
-    await writeProfile({ user: 'The user ships things.' });
     const draft = await launch(team.hooks.leaderLaunch);
-    expect(draft.instructions).toHaveLength(1);
-    expect(draft.instructions[0]).toContain('The user ships things.');
+
+    expect(draft.instructions).toEqual([]);
+    expect(await exists(join(cwd, '.workspace', 'bootstrap.md'))).toBe(false);
+  });
+
+  it('injects non-empty memory.md alongside the complete profile, and omits the memory section body when memory.md is absent or blank', async () => {
+    await writeProfile({
+      identity: 'I am the assistant.',
+      user: 'The user ships things.',
+      memory: '  Prefer brief morning digests.\n',
+    });
+    const dispatcher = fakeDispatcher(cwd);
+    announce(dispatcher);
+
+    const withMemory = await launch(dispatcher.hooks.launch);
+    expect(withMemory.instructions).toEqual([
+      renderProfile(join(cwd, '.workspace'), {
+        identity: 'I am the assistant.',
+        user: 'The user ships things.',
+        memory: '  Prefer brief morning digests.\n',
+      }),
+    ]);
+    expect(withMemory.instructions[0]).toContain('## memory.md');
+    expect(withMemory.instructions[0]).toContain(
+      'Prefer brief morning digests.',
+    );
+
+    await writeProfile({ memory: '   \n\t  ' });
+    const withBlankMemory = await launch(dispatcher.hooks.launch);
+    expect(withBlankMemory.instructions[0]).toContain('# Personal Memory');
+    expect(withBlankMemory.instructions[0]).not.toContain('## memory.md');
+  });
+
+  it('injects non-empty memory.md alongside the onboarding guide when a profile file is missing', async () => {
+    await writeProfile({
+      identity: 'I am the assistant.',
+      memory: 'Keep release checklists concise.',
+    });
+    const dispatcher = fakeDispatcher(cwd);
+    announce(dispatcher);
+
+    const draft = await launch(dispatcher.hooks.launch);
+
+    expect(await exists(join(cwd, '.workspace', 'bootstrap.md'))).toBe(true);
+    expect(draft.instructions).toEqual([
+      BOOTSTRAP_GUIDE,
+      renderMemory(join(cwd, '.workspace'), 'Keep release checklists concise.'),
+    ]);
   });
 
   it('re-reads the profile files fresh on every launch call, with no in-memory caching', async () => {
@@ -291,6 +340,7 @@ describe('renderProfile', () => {
     const rendered = renderProfile(dir, {
       identity: ' padded \n',
       user: '\nother\n ',
+      memory: ' note \n',
     });
 
     expect(rendered).toBe(
@@ -306,6 +356,8 @@ describe('renderProfile', () => {
         '## user.md',
         '',
         'other',
+        '',
+        renderMemory(dir, ' note \n'),
       ].join('\n'),
     );
   });

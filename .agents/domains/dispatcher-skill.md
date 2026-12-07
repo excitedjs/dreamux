@@ -88,9 +88,15 @@ Detailed `status` retains identity, session, workspace, and lifecycle facts;
 its `created_at` and `updated_at` are identity timestamps, not recent activity.
 Use `last` for recent activity.
 
-Dispatcher `team` MCP tools are `create`, `send`, `list`, `status`, `history`,
-and `dissolve`. `create.name_prefix` is only a requested label; use the returned
-concrete `team_name` for every later Team call. A valid Team record occupies
+Dispatcher `team` MCP tools are `create`, `send`, `list`, `status`, `last`,
+`history`, and `dissolve`. `last` reads a TeamLeader's recent output and
+activity by `team_name`, a turn in progress included, with the same `limit`,
+`cursor`, and `include_tools` as `teammate` `last`; it shows what a leader said
+and did without waking or interrupting it. `send` returns a receipt at once;
+when a busy runtime appends the input to an active turn (`status: "appended"`),
+no separate completion push-back follows. `create.name_prefix` is only a
+requested label; use the returned concrete `team_name` for every later Team
+call. A valid Team record occupies
 that name. Fully retired history is read from disk, so deleting or invalidating
 its record can release that occupation; active and pending owners retain their
 record authority. See [Team Records](state-config-and-files.md#team-records) for
@@ -134,14 +140,17 @@ already selected when the Team is created. Team-scoped TeamMates share that
 workspace, so concurrent editing needs an explicit non-conflict boundary;
 the `teamwork` skill owns that coordination guidance.
 
-TeamLeader `team` MCP exposes `status({})` and `dissolve({ note, force? })`.
-Both target the descriptor-bound Team and accept no Team selector. `status`
-returns the same full summary as Dispatcher Team status, including
-`leader_session_id`, intent, workspace, and lifecycle/cleanup facts. Use
-`teammate.list` for the member roster. `dissolve` returns the same compact
-submitted receipt; its own runtime is being stopped, so the leader should
-expect to lose that response. This catalog grants no cross-Team create, send,
-list, history, or selection capability.
+TeamLeader `team` MCP exposes `status({})`, `message_dispatcher({ prompt })`,
+and `dissolve({ note, force? })`. All three target the descriptor-bound Team
+and accept no Team selector. `status` returns the same full summary as
+Dispatcher Team status, including `leader_session_id`, intent, workspace, and
+lifecycle/cleanup facts. Use `teammate.list` for the member roster.
+`message_dispatcher` sends a peer message to this Team's owning Dispatcher with
+Core-bound `from`/`team` provenance and peer authority (`AGENT_PEER_REMINDER`),
+returning an admission receipt with no automatic reply loop. `dissolve` returns
+the same compact submitted receipt; its own runtime is being stopped, so the
+leader should expect to lose that response. This catalog grants no cross-Team
+create, send, list, history, or selection capability.
 
 The TeamLeader `dissolve` description tells a TeamLeader to check uncommitted,
 untracked, and unmerged work before dissolving, and to ask the user through the

@@ -75,9 +75,10 @@ The same applies to TeamLeader skills and caller-specific MCP descriptions.
 Before adding a rule, verify the real tool projection in source:
 
 - Dispatcher-visible tools are not automatically visible to TeamLeaders.
-- TeamLeader-visible `team` MCP exposes `status` and `dissolve`, both bound to
-  its own Team with no model-supplied Team name. Binding a conversation to a
-  Team is a Channel tool, and the TeamLeader's copy carries no team field.
+- TeamLeader-visible `team` MCP exposes `status`, `message_dispatcher`, and
+  `dissolve`, all bound to its own Team with no model-supplied Team name.
+  Binding a conversation to a Team is a Channel tool, and the TeamLeader's copy
+  carries no team field.
 - Ordinary TeamMates and team members receive no bundled Dreamux skill by
   default.
 - Dispatchers and TeamLeaders both receive the shared `dynamic-workflow`
@@ -85,9 +86,12 @@ Before adding a rule, verify the real tool projection in source:
   projection.
 - Channel reply tools exist only when the active Channel provider exposes them.
 
-Do not invent a communication path. If there is no tool or runtime delivery
-mechanism for "ask the Dispatcher" or "send a report to the Dispatcher", do not
-write those phrases.
+Do not invent a communication path. Only reference communication paths that
+have a real tool or runtime delivery mechanism for the calling role (for
+example, a TeamLeader may message its owning Dispatcher through
+`team.message_dispatcher`, and ordinary TeamMates message their owner or
+same-collection peers through `teammate.send`; do not invent cross-Team
+messaging or unlisted escalation tools).
 
 ## Current Contract, Not History
 
@@ -159,16 +163,22 @@ guidance unless the Dispatcher role itself needs it.
 
 Dispatcher prompt content should still be compact and role-specific:
 
-- identify the Dreamux Dispatcher role;
+- identify the Dreamux Dispatcher role as the user's personal secretary and
+  Dreamux coordinator;
 - map the role's MCP servers: `teammate`, `team`, `cron`, and one
   `channel-<provider>` server per configured channel that provides tools, for
   example `channel-feishu`;
 - load `dreamux-maintenance` before Dreamux server operation, host diagnosis,
   daemon/service/config/log work, or missing-reply investigations;
-- state that the dispatcher working directory is coordination space, not a
-  target repository: repository implementation, refactoring, debugging, and
-  review work is done by TeamMates or Teams unless the user explicitly asks
-  this Dispatcher to inspect or edit local files;
+- clarify the direct-work vs code-repository boundary: handle everyday personal
+  and operational requests that fit the turn directly rather than delegating
+  unnecessarily, while keeping code implementation, refactoring, debugging, and
+  review in target repositories delegated to TeamMates or Teams unless the user
+  explicitly asks this Dispatcher to inspect or edit local files;
+- state Team autonomy cleanly: each Team owns its own delivery and may work
+  directly with the user, so the Dispatcher does not act as a mandatory review
+  gate over every Team (intervention methodology lives in `dispatcher-workflow`,
+  not in the system prompt);
 - state the host boundary as a consequence, not a standing authorization rule:
   credentials, access policy, persistent config, service units, shell startup
   files, PATH, and runtime auth are host-owned, and an ambiguous channel

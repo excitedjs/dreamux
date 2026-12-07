@@ -48,7 +48,7 @@ create a global agent address space.
 | [`@excitedjs/agent-runtime-claude-code`](../packages/agent-runtime/claude-code) | Resident Claude Code stream-json process and native sessions |
 | [`@excitedjs/feishu-channel`](../packages/channel/feishu-channel) | Feishu access, routing, Teams-by-topic, cards, and channel tools |
 | [`@excitedjs/feishu-transport`](../packages/channel/feishu-transport) | Feishu SDK I/O and event projection |
-| [`@excitedjs/dreamux-plugin-bootstrap`](../packages/plugins/bootstrap) | Unpublished workspace-profile plugin used in repository development |
+| [`@excitedjs/dreamux-plugin-bootstrap`](../packages/plugins/bootstrap) | Built-in opt-in Dispatcher profile and personal Markdown memory plugin |
 | [`@excitedjs/eslint-config`](../packages/eslint-config) | Private shared source-quality rules |
 
 Provider packages depend on the neutral contracts and shared utilities. They do
@@ -64,7 +64,7 @@ HTTP MCP listener required for the default setup.
 | Surface | Typical operations |
 | --- | --- |
 | `teammate` | Spawn, send, inspect, close, recover members; run and observe workflows |
-| `team` | Dispatcher creation and coordination of Teams; TeamLeader self-dissolution |
+| `team` | Dispatcher creation, coordination, and activity reads of Teams; TeamLeader status, upward Dispatcher messaging, and self-dissolution |
 | `cron` | Create, list, update, and delete the calling agent's scheduled prompts |
 | Channel-owned server | Reply, react, ask questions, bind conversations, and manage channel features |
 
@@ -143,9 +143,11 @@ inside the host process. A provider reference and a plugin reference have
 different contracts: a provider implements one engine or channel, while a plugin
 can contribute providers and participate in lifecycle hooks.
 
-The repository's bootstrap plugin is a concrete example. It reads user-owned
-workspace profile files and adds them to launch instructions. It is unpublished
-and unavailable in ordinary npm Dreamux installations.
+The built-in `builtin:bootstrap` plugin is a concrete example. It reads
+Dispatcher-only workspace profile and personal memory files
+(`.workspace/identity.md`, `user.md`, and optional `memory.md`) and injects
+them into the Dispatcher launch prompt. Enable it by adding
+`"builtin:bootstrap"` to `plugins[]`.
 
 ## State and trust boundaries
 

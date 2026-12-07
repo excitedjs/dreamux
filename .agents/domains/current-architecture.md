@@ -40,7 +40,7 @@ the rush path only.
 | `@excitedjs/agent-runtime-pi` | `/packages/agent-runtime/pi/` | external Pi CLI provider: resident `pi --mode rpc` subprocess behind `npm:@excitedjs/agent-runtime-pi` |
 | `@excitedjs/feishu-transport` | `/packages/channel/feishu-transport/` | platform-I/O core; **sole** importer of `@larksuiteoapi/node-sdk` |
 | `@excitedjs/feishu-channel` | `/packages/channel/feishu-channel/` | always-loaded built-in Feishu plugin: contributes the Channel provider behind `builtin:feishu` and publishes the Feishu extension api |
-| `@excitedjs/dreamux-plugin-bootstrap` | `/packages/plugins/bootstrap/` | built-in opt-in bootstrap plugin behind `builtin:bootstrap`: profile files from the Dispatcher cwd's `.workspace/` in the Dispatcher and TeamLeader launch prompts |
+| `@excitedjs/dreamux-plugin-bootstrap` | `/packages/plugins/bootstrap/` | built-in opt-in bootstrap plugin behind `builtin:bootstrap` (bundled with `@excitedjs/dreamux`): Dispatcher-only profile and personal Markdown memory files from the Dispatcher cwd's `.workspace/` (`identity.md`, `user.md`, optional `memory.md`) |
 | `@excitedjs/eslint-config` | `/packages/eslint-config/` | private shared ESLint flat config; single source of the sync-IO ban and the 700-line cap |
 
 Windows native capabilities live in `/packages/dreamux-utils/src/windows-job.ts`

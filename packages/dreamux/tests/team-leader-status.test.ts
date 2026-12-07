@@ -41,6 +41,7 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
       const catalog = fixture.mcpLeases.catalog(token);
       expect(catalog.tools.map((tool) => tool.name).sort()).toEqual([
         'dissolve',
+        'message_dispatcher',
         'status',
       ]);
       expect(
@@ -189,6 +190,10 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
           },
         ],
         [token, { name: 'status', arguments: {} }],
+        [
+          token,
+          { name: 'message_dispatcher', arguments: { prompt: 'Too late' } },
+        ],
       ] as const) {
         expect(await fixture.mcpLeases.invoke(lease, call)).toMatchObject({
           ok: false,
@@ -236,11 +241,15 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
     ).toEqual({ ok: true, structured: { status: 'submitted' } });
     await fixture.provider.runtimes[1]!.stopStarted.promise;
     expect(() => fixture.mcpLeases.catalog(token)).not.toThrow();
-    for (const name of ['status', 'dissolve']) {
+    for (const [name, args] of [
+      ['status', {}],
+      ['message_dispatcher', { prompt: 'Too late' }],
+      ['dissolve', { note: 'Too late' }],
+    ] as const) {
       expect(
         await fixture.mcpLeases.invoke(token, {
           name,
-          arguments: name === 'status' ? {} : { note: 'Too late' },
+          arguments: { ...args },
         }),
       ).toMatchObject({
         ok: false,
@@ -257,16 +266,20 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
     });
   });
 
-  it('keeps both bound tools behind Dispatcher admission', async () => {
+  it('keeps all bound tools behind Dispatcher admission', async () => {
     const fixture = await dispatcherFixture();
     await fixture.teams.createFromRequest(teamRequest('host-fence', 'Start'));
     const token = leaderToken(fixture.provider.runtimes[0]!);
     fixture.host.fence.close();
-    for (const name of ['status', 'dissolve']) {
+    for (const [name, args] of [
+      ['status', {}],
+      ['message_dispatcher', { prompt: 'After shutdown' }],
+      ['dissolve', { note: 'After shutdown' }],
+    ] as const) {
       expect(
         await fixture.mcpLeases.invoke(token, {
           name,
-          arguments: name === 'status' ? {} : { note: 'After shutdown' },
+          arguments: { ...args },
         }),
       ).toMatchObject({
         ok: false,
