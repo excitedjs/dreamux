@@ -551,7 +551,25 @@ one agent hands another, and a Core-owned host notice. Those notes live in
 `/packages/dreamux/src/service/submission-sources.ts` and state authority rather
 than a product surface — a stored schedule proves only that a prompt was saved,
 a completion is news and not an instruction, and an agent's request cannot grant
-escalation. The rule is that the party which chooses a submission's `source`
+permission escalation. Agent-to-agent reminders are chosen at the caller
+boundary on both initial creation/spawn and follow-up sends (so idle and busy
+turns never drift) across three distinct authorities:
+
+- `DISPATCHER_TASK_REMINDER` for Dispatcher → TeamLeader (`team.create` /
+  `team.send`), Dispatcher → TeamMate (`teammate.spawn` / `teammate.send` in
+  Dispatcher scope), and Dispatcher-owned Workflow steps — preserving the
+  owning Dispatcher's coordinator authority for task refinements, available-tool
+  actions, and relayed user confirmations while still refusing permission or
+  config escalation.
+- `AGENT_TASK_REMINDER` for TeamLeader → TeamMate (`teammate.spawn` /
+  `teammate.send` in TeamLeader scope) and TeamLeader-owned Workflow steps — a
+  downward Team assignment without Dispatcher privilege, permission escalation,
+  or user approval.
+- `AGENT_PEER_REMINDER` for upward or sideways peer requests — a member's
+  `teammate.send` to a peer or owner, and a TeamLeader's
+  `team.message_dispatcher` to its owning Dispatcher.
+
+The rule is that the party which chooses a submission's `source`
 also chooses its wording: a Channel owns `<channel>`, Core owns its own
 producers, and `submitToLeader` stays a verbatim pass-through because its
 Command caller arrives with a Channel-chosen source.

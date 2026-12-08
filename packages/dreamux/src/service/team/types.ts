@@ -168,6 +168,8 @@ export interface TeamCreateAtNameInput extends TeamCreateOptions {
    * its own first turn.
    */
   deliverCompletionToDispatcher: boolean;
+  /** Standing note for the leader's initial prompt, chosen by the caller boundary. */
+  reminder?: string;
 }
 
 export interface TeamDissolveInput {

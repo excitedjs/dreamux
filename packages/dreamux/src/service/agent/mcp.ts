@@ -49,7 +49,7 @@ import {
   type McpToolSuccess,
 } from '../mcp/projection.js';
 import { quoteModelValue } from '@excitedjs/dreamux-utils';
-import { AGENT_PEER_REMINDER } from '../submission-sources.js';
+import { taskReminderForCaller } from '../submission-sources.js';
 import {
   DESTRUCTIVE_ANNOTATIONS,
   MUTATING_ANNOTATIONS,
@@ -516,6 +516,7 @@ async function spawn(
   args: CommandPayload,
 ): Promise<McpToolSuccess> {
   const request = agentSpawnRequest(args);
+  const reminder = taskReminderForCaller(scope.kind);
   let result: AgentEntitySpawnResult;
   if (scope.kind === 'team_leader') {
     // A Team TeamMate always inherits the Team's shared workspace, which is why
@@ -525,6 +526,7 @@ async function spawn(
       name: request.name,
       prompt: request.prompt,
       intent: request.intent,
+      reminder,
       ...(request.agentRuntime !== null
         ? { agentRuntime: request.agentRuntime }
         : {}),
@@ -539,6 +541,7 @@ async function spawn(
       name: request.name,
       prompt: request.prompt,
       intent: request.intent,
+      reminder,
       ...(cwd !== null ? { cwd } : {}),
       ...(request.agentRuntime !== null
         ? { agentRuntime: request.agentRuntime }
@@ -590,9 +593,10 @@ async function send(
   ).send({
     name: request.name,
     prompt: request.prompt,
-    // An agent messaging another agent is a peer request, whichever of them
-    // happens to be the owner.
-    reminder: AGENT_PEER_REMINDER,
+    // Both `spawn` and `send` pick their reminder from the caller boundary:
+    // Dispatcher follow-ups retain Dispatcher authority, while TeamLeader
+    // follow-ups stay scoped to TeamLeader assignment authority.
+    reminder: taskReminderForCaller(scope.kind),
     ...(request.intent !== null ? { intent: request.intent } : {}),
   });
   return submissionReceipt(result, TEAMMATE_DISPATCH_SUCCESS_REMINDER);

@@ -27,6 +27,12 @@ export interface SpawnTeamMateInput {
   identity?: string | undefined;
   /** Additional admin-supplied runtime skill roots; bundled role policy is separate. */
   skillSources?: readonly AgentRuntimeSkillSource[];
+  /**
+   * Standing note for the initial prompt, chosen by the caller boundary
+   * (`dispatcher` vs `team_leader`). When omitted, falls back to the
+   * collection's owning scope.
+   */
+  reminder?: string;
 }
 
 export interface SendTeamMateInput {

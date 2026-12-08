@@ -60,8 +60,8 @@ import {
 } from '../mcp/tool-metadata.js';
 import type { McpServerDelegate } from '../mcp/types.js';
 import {
-  AGENT_PEER_REMINDER,
   AGENT_TASK_SOURCE,
+  DISPATCHER_TASK_REMINDER,
 } from '../submission-sources.js';
 import { REPO_REQUEST_SCHEMA, repoRequest } from '../worktree/repo-request.js';
 import { teamCreatePayloadHash } from './create-request.js';
@@ -182,6 +182,8 @@ async function create(
     // The Dispatcher Agent is waiting for this Team's answer, so Core delivers
     // the leader's first-turn completion back to it, same as `send` below.
     deliverCompletionToDispatcher: true,
+    // Both `create` and `send` originate from the owning Dispatcher boundary.
+    reminder: DISPATCHER_TASK_REMINDER,
   });
   return {
     structured: {
@@ -223,10 +225,9 @@ async function send(
   const intent = optionalNonBlankString(args, 'intent');
   const admission = await teams.submitToLeader(teamName, {
     text: prompt,
-    // A follow-up turn to a leader that already exists is one agent messaging
-    // another, the same shape as the TeamMate `send` above. Only the creation
-    // prompt assigns, and that one goes through `TeamServiceCreateInput`.
-    reminder: AGENT_PEER_REMINDER,
+    // Both `create` and `send` originate from the owning Dispatcher boundary,
+    // preserving Dispatcher authority on idle and busy follow-ups alike.
+    reminder: DISPATCHER_TASK_REMINDER,
     ...(intent !== null ? { intent } : {}),
     // This is one Agent handing work to another, so it reaches the TeamLeader
     // as `task` provenance — not as `channel`, which is what the Command
@@ -479,6 +480,7 @@ function teamToolRecords(teams: TeamsPort): McpToolRecord[] {
           cursor: {
             type: 'string',
             minLength: 1,
+            maxLength: 4096,
             description:
               'next_cursor from the previous page, for older records.',
           },

@@ -62,5 +62,7 @@ export interface TeamsPort {
      */
     command: TeamCreateCommand;
     deliverCompletionToDispatcher: boolean;
+    /** Standing note for the leader's initial prompt, chosen by the caller boundary. */
+    reminder?: string;
   }): Promise<TeamSummary>;
 }

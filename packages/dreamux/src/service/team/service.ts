@@ -1071,10 +1071,9 @@ export class TeamService implements Team {
 
   /**
    * The leader this Team holds, for reading only: its current identity and
-   * its running launch. Both are read in one synchronous step by a caller
-   * that needs both, because only the running generation can publish a
-   * session id, and an await between the two reads could pair a session with
-   * the next generation's provider and config.
+   * its running launch. Both are read together synchronously by a caller that
+   * needs both, narrowing generation skew between the published session id and
+   * the running generation's provider and config.
    */
   leaderForRead(): Pick<AgentService, 'current' | 'runningLaunch'> {
     return this.mustLeader();

@@ -49,6 +49,12 @@
   passed via `DREAMUX_PI_OUTPUT_SCHEMA` child env, failing turns loudly if
   omitted).
 
+- 2026-12-09 release decision (`shouldPublish`): During alpha prerelease of the
+  monorepo, `@excitedjs/agent-runtime-pi` had not yet been bootstrapped on npm
+  for OIDC trusted publishing. Operator ruled "先不发他了", holding
+  `@excitedjs/agent-runtime-pi` at `shouldPublish: false` in `rush.json` until
+  one-time npm bootstrap and OIDC trusted-publisher setup are completed.
+
 ## Development approval
 
 - Status: Granted on 2026-12-01 (14:27+08:00) through the interactive

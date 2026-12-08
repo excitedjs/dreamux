@@ -22,6 +22,7 @@ import type { CompletionOwner } from '../completion-router/index.js';
 import {
   AGENT_TASK_REMINDER,
   AGENT_TASK_SOURCE,
+  DISPATCHER_TASK_REMINDER,
 } from '../submission-sources.js';
 import { reuseCwdWorktree, type WorktreeManager } from '../worktree/manager.js';
 import {
@@ -199,7 +200,11 @@ export class TeammateCollection implements TeammateOps {
       const submission = await entity.submitInput({
         source: AGENT_TASK_SOURCE,
         text: input.prompt,
-        reminder: AGENT_TASK_REMINDER,
+        reminder:
+          input.reminder ??
+          (this.teamScope === null
+            ? DISPATCHER_TASK_REMINDER
+            : AGENT_TASK_REMINDER),
         ...(recipient !== undefined ? { completionRecipient: recipient } : {}),
       });
       return {

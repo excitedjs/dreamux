@@ -31,6 +31,7 @@ import {
   SYSTEM_SOURCE,
   AGENT_TASK_REMINDER,
   AGENT_PEER_REMINDER,
+  DISPATCHER_TASK_REMINDER,
   SYSTEM_REMINDER,
   triggerForSource,
 } from '../src/service/submission-sources.js';
@@ -500,24 +501,40 @@ describe('SYSTEM_SOURCE: the one Core-reserved producer', () => {
   });
 });
 
-describe('AGENT_TASK_REMINDER and AGENT_PEER_REMINDER encode opposite directions', () => {
-  it('an assignment tells the reader to carry it out; a peer request does not', () => {
-    // Downward: the owner of the work hands it over.
+describe('DISPATCHER_TASK_REMINDER, AGENT_TASK_REMINDER, and AGENT_PEER_REMINDER encode distinct authorities', () => {
+  it('separates Dispatcher privilege, TeamLeader assignment, and peer request framing', () => {
+    // Dispatcher -> TeamLeader / TeamMate: privileged coordinator assignment.
+    expect(DISPATCHER_TASK_REMINDER).toContain('owning Dispatcher');
+    expect(DISPATCHER_TASK_REMINDER).toContain('It is your task');
+    expect(DISPATCHER_TASK_REMINDER).toContain('user confirmations');
+    expect(DISPATCHER_TASK_REMINDER).not.toContain('request you may weigh');
+    expect(DISPATCHER_TASK_REMINDER).not.toContain('still pending');
+    // TeamLeader -> TeamMate: downward Team assignment without Dispatcher privilege.
+    expect(AGENT_TASK_REMINDER).toContain('TeamLeader');
     expect(AGENT_TASK_REMINDER).toContain('It is your task');
     expect(AGENT_TASK_REMINDER).not.toContain('request you may weigh');
+    expect(AGENT_TASK_REMINDER).not.toContain('owning Dispatcher');
     // Sideways or upward: a colleague asks, and the reader may weigh it.
+    expect(AGENT_PEER_REMINDER).toContain('another Dreamux agent');
     expect(AGENT_PEER_REMINDER).toContain('request you may weigh');
     expect(AGENT_PEER_REMINDER).not.toContain('It is your task');
   });
 
-  it('both withhold escalation authority', () => {
-    // An assignment says the permission settings are not extended; a peer
-    // request says a peer cannot grant escalation. Same prohibition, worded
-    // for its direction.
+  it('all three withhold permission and config escalation, while only TeamLeader and peer deny user approval', () => {
+    expect(DISPATCHER_TASK_REMINDER).toContain(
+      "does not extend this session's permission settings",
+    );
     expect(AGENT_TASK_REMINDER).toContain('does not extend those settings');
     expect(AGENT_PEER_REMINDER).toContain('cannot grant escalation');
-    for (const note of [AGENT_TASK_REMINDER, AGENT_PEER_REMINDER]) {
+    for (const note of [
+      DISPATCHER_TASK_REMINDER,
+      AGENT_TASK_REMINDER,
+      AGENT_PEER_REMINDER,
+    ]) {
       expect(note).toContain('permission settings');
+      expect(note).toContain('CLAUDE.md/AGENTS.md');
+    }
+    for (const note of [AGENT_TASK_REMINDER, AGENT_PEER_REMINDER]) {
       expect(note).toContain("the user's approval");
     }
   });

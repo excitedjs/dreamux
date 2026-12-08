@@ -8,10 +8,10 @@
  * missing, the Dispatcher Agent gets a guide (also written to
  * `.workspace/bootstrap.md`) to create them with the user; once both exist,
  * the Dispatcher gets them rendered into its launch prompt and the guide file
- * is removed. Whenever `memory.md` exists and is non-empty, it is injected
- * into the Dispatcher launch prompt on either branch. This plugin taps only
- * `dispatcher.hooks.launch`: TeamLeaders and TeamMates receive nothing and
- * rely on their runtime provider's own memory.
+ * is removed. The `# Personal Memory` guidance (and any non-empty `memory.md`
+ * body) is injected into the Dispatcher launch prompt on either branch. This
+ * plugin taps only `dispatcher.hooks.launch`: TeamLeaders and TeamMates
+ * receive nothing and rely on their runtime provider's own memory.
  */
 
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -71,9 +71,7 @@ export default function createBootstrapPlugin(): DreamuxPlugin {
           await mkdir(dir, { recursive: true });
           await writeFile(join(dir, 'bootstrap.md'), BOOTSTRAP_GUIDE);
           draft.instructions.push(BOOTSTRAP_GUIDE);
-          if (files.memory !== null && files.memory.trim() !== '') {
-            draft.instructions.push(renderMemory(dir, files.memory));
-          }
+          draft.instructions.push(renderMemory(dir, files.memory));
         });
       });
     },

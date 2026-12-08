@@ -7,6 +7,7 @@ import { createTeamMcpDelegate } from '../src/service/team/mcp.js';
 import { TeamService } from '../src/service/team/service.js';
 import { ServerShuttingDownError } from '../src/platform/errors.js';
 import { deferred } from './helpers/controlled-runtime-provider.js';
+import { controllableRuntimeSubmission } from './helpers/runtime-submission.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 
 type Fixture = Awaited<ReturnType<typeof dispatcherFixture>>;
@@ -122,6 +123,71 @@ describe('team.last', () => {
     expect(leader.inputs).toHaveLength(1);
     expect(leader.submissions[0]!.isSettled()).toBe(false);
     leader.submissions[0]!.stop();
+  });
+
+  it('reads an in-flight starting Team through its held leader launch even after config replacement', async () => {
+    const fixture = await dispatcherFixture();
+    await fixture.host.start();
+    const releaseSubmit = deferred<{
+      status: 'submitted';
+      submission: ReturnType<
+        typeof controllableRuntimeSubmission
+      >['submission'];
+    }>();
+    const initialSubmission = controllableRuntimeSubmission();
+    fixture.releases.push(() =>
+      releaseSubmit.resolve({
+        status: 'submitted',
+        submission: initialSubmission.submission,
+      }),
+    );
+    fixture.provider.planNext({ delayedAdmission: releaseSubmit.promise });
+
+    const creating = fixture.teams.createFromRequest(
+      teamRequest('starting-last', 'First task'),
+    );
+    await vi.waitFor(() => expect(fixture.provider.runtimes).toHaveLength(1));
+    await fixture.provider.runtimes[0]!.submitStarted.promise;
+    await fixture.provider.runtimes[0]!.context.state.publish({
+      kind: 'session',
+      sessionId: 'starting-session',
+    });
+
+    // Replace the agent runtime config while creation is still in `starting`.
+    // A cold read would fail resolving `builtin:replaced` instead of reading
+    // through the held starting leader's original provider and config.
+    fixture.config.agents['controlled'] = {
+      provider: 'builtin:replaced',
+      config: { replaced: true },
+    };
+    const read = answerActivity(fixture.provider);
+    const [teamRow] = await fixture.teams.list();
+    expect(teamRow?.status).toBe('starting');
+
+    const result = await createTeamMcpDelegate({ teams: fixture.teams }).call({
+      name: 'last',
+      arguments: { team_name: teamRow!.team_name },
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      structured: {
+        team_status: 'starting',
+        leader_name: teamRow!.leader_name,
+        records: [DONE_RECORD],
+      },
+    });
+    expect(read).toHaveBeenCalledWith(
+      { sessionId: 'starting-session', limit: 20, includeTools: false },
+      expect.objectContaining({ config: {} }),
+    );
+
+    releaseSubmit.resolve({
+      status: 'submitted',
+      submission: initialSubmission.submission,
+    });
+    await creating;
+    initialSubmission.stop();
   });
 
   it('answers an open Team this process does not hold from its persisted leader, building nothing', async () => {

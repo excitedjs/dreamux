@@ -135,7 +135,12 @@ describe('bootstrap plugin', () => {
 
     const draft = await launch(dispatcher.hooks.launch);
 
-    expect(draft.instructions).toEqual([BOOTSTRAP_GUIDE]);
+    expect(draft.instructions).toEqual([
+      BOOTSTRAP_GUIDE,
+      renderMemory(join(cwd, '.workspace'), null),
+    ]);
+    expect(draft.instructions[1]).toContain('# Personal Memory');
+    expect(draft.instructions[1]).not.toContain('## memory.md');
     expect(
       await readFile(join(cwd, '.workspace', 'bootstrap.md'), 'utf8'),
     ).toBe(BOOTSTRAP_GUIDE);
@@ -148,7 +153,10 @@ describe('bootstrap plugin', () => {
 
     const draft = await launch(dispatcher.hooks.launch);
 
-    expect(draft.instructions).toEqual([BOOTSTRAP_GUIDE]);
+    expect(draft.instructions).toEqual([
+      BOOTSTRAP_GUIDE,
+      renderMemory(join(cwd, '.workspace'), null),
+    ]);
     expect(
       await readFile(join(cwd, '.workspace', 'bootstrap.md'), 'utf8'),
     ).toBe(BOOTSTRAP_GUIDE);
@@ -161,7 +169,10 @@ describe('bootstrap plugin', () => {
     const draft = await launch(dispatcher.hooks.launch);
 
     expect(await exists(join(cwd, '.workspace', 'bootstrap.md'))).toBe(true);
-    expect(draft.instructions).toEqual([BOOTSTRAP_GUIDE]);
+    expect(draft.instructions).toEqual([
+      BOOTSTRAP_GUIDE,
+      renderMemory(join(cwd, '.workspace'), null),
+    ]);
     expect(
       await readFile(join(cwd, '.workspace', 'bootstrap.md'), 'utf8'),
     ).toBe(BOOTSTRAP_GUIDE);
@@ -304,7 +315,10 @@ describe('bootstrap plugin', () => {
     announce(dispatcher);
 
     const first = await launch(dispatcher.hooks.launch);
-    expect(first.instructions).toEqual([BOOTSTRAP_GUIDE]);
+    expect(first.instructions).toEqual([
+      BOOTSTRAP_GUIDE,
+      renderMemory(join(cwd, '.workspace'), null),
+    ]);
     expect(await exists(join(cwd, '.workspace', 'bootstrap.md'))).toBe(true);
 
     await writeProfile({

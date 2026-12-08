@@ -417,8 +417,10 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   `team.last` on the Dispatcher's `team` MCP server reads assistant messages
   (and optional tool records with `include_tools: true`) for one named Team's
   leader without starting or resuming it or materializing a dormant/closed
-  Team. Both `team.last` and `teammate.last` MCP outputs return activity and
-  pagination only, leaving status fields on `status`.
+  Team. `team.last` returns `team_status`, `leader_name`, activity records,
+  pagination, and `transcript_path` (leaving leader runtime status and errors
+  on `team.status`); `teammate.last` MCP output returns activity records,
+  pagination, and `transcript_path`, leaving status fields on `teammate.status`.
   (Task: [Dispatcher secretary and bootstrap](/.agents/tasks/architecture/dispatcher-secretary-and-bootstrap/README.md).)
 - **A Codex leader's session title updates its Team intent.** When the native
   title notification arrives, Core queues it as the Team's topic; after that

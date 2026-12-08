@@ -49,7 +49,7 @@ import {
 import { TEAM_LEADER_REQUIRED_SKILL_SOURCES } from './leader.js';
 import { TeamService, type TeamServiceDeps } from './service.js';
 import { TeamStore, type TeamRecordHandle } from './store.js';
-import { AGENT_TASK_REMINDER } from '../submission-sources.js';
+import { DISPATCHER_TASK_REMINDER } from '../submission-sources.js';
 import { teamSummary } from './team-summary.js';
 import { settleTeamWorktreeCleanup } from './worktree-cleanup.js';
 import type { TeamsPort } from './teams-port.js';
@@ -101,11 +101,11 @@ export class TeamCollection implements TeamsPort {
   >();
   /**
    * Created Teams whose initial turn is still being admitted. Not in `live`,
-   * because a Team that is not yet running must not be served; held here,
-   * because that turn starts the leader's runtime and a host stop has to reach
-   * it.
+   * because a Team that is not yet running must not be served; held here by
+   * team id, because that turn starts the leader's runtime so both a host stop
+   * and an in-flight `team.last` read have to reach its running launch.
    */
-  private readonly starting = new Set<TeamService>();
+  private readonly starting = new Map<string, TeamService>();
   /** Serializes the whole lookup/create sequence per request id. */
   private readonly createRequestLifecycle = new KeyedAsyncQueue();
 
@@ -152,6 +152,7 @@ export class TeamCollection implements TeamsPort {
     payloadHash: string;
     command: TeamCreateCommand;
     deliverCompletionToDispatcher: boolean;
+    reminder?: string;
   }): Promise<TeamSummary> {
     return this.opts.fence.admit(() =>
       this.createRequestLifecycle.run(input.requestId, async () => {
@@ -229,6 +230,9 @@ export class TeamCollection implements TeamsPort {
               },
               deliverCompletionToDispatcher:
                 input.deliverCompletionToDispatcher,
+              ...(input.reminder !== undefined
+                ? { reminder: input.reminder }
+                : {}),
             });
             return outcome.created !== null;
           },
@@ -312,7 +316,9 @@ export class TeamCollection implements TeamsPort {
     const held =
       record.status === 'closed'
         ? null
-        : (this.live.get(record.team_id) ?? null);
+        : (this.live.get(record.team_id) ??
+          this.starting.get(record.team_id) ??
+          null);
     let identity: AgentEntityIdentity | null;
     let running: RunningLaunch | null;
     if (held === null) {
@@ -580,7 +586,7 @@ export class TeamCollection implements TeamsPort {
    * done to entities the run never started.
    */
   async stopForHost(): Promise<void> {
-    const services = [...this.live.values(), ...this.starting];
+    const services = [...this.live.values(), ...this.starting.values()];
     // Nothing is evicted: a stopped Team is still this collection's until it
     // closes, so the dispatcher's second sweep reaches it again if a pre-fence
     // use restarted its leader in between.
@@ -639,8 +645,8 @@ export class TeamCollection implements TeamsPort {
         name: input.name,
         createRequest: input.createRequest,
         prompt: input.prompt,
-        // Creating a Team is the owner assigning its leader the first task.
-        reminder: AGENT_TASK_REMINDER,
+        // Creating a Team is the owning Dispatcher assigning its leader the first task.
+        reminder: input.reminder ?? DISPATCHER_TASK_REMINDER,
         deliverCompletionToDispatcher: input.deliverCompletionToDispatcher,
         leaderAgentRuntime: input.leaderAgentRuntime,
         intent: input.intent,
@@ -662,12 +668,12 @@ export class TeamCollection implements TeamsPort {
         await this.discardUnclaimedCheckout(teamId, workspace);
         return null;
       }
-      this.starting.add(created);
+      this.starting.set(created.id, created);
       try {
         this.refuseIfClosing(created);
         await created.startCreated(serviceInput);
       } finally {
-        this.starting.delete(created);
+        this.starting.delete(created.id);
       }
       transferred = true;
       this.track(created, record);
