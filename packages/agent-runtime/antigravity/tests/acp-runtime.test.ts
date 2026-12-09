@@ -215,6 +215,7 @@ function create(
     prompt?: boolean;
     replace?: boolean;
     skillAddDir?: string | null;
+    mcpServers?: AgentRuntimeCreateContext<AntigravityConfig>['mcpServers'];
   } = {},
 ): AcpRuntime {
   const config = {
@@ -227,7 +228,7 @@ function create(
     identity: { runtimeId: 'runtime', sessionId },
     config,
     cwd: root,
-    mcpServers: [
+    mcpServers: features.mcpServers ?? [
       {
         name: 'selected',
         command: 'example',
@@ -313,6 +314,11 @@ describe('native ACP runtime', () => {
           env: [{ name: 'TEST_VALUE', value: 'public' }],
         },
       ],
+      _meta: {
+        antigravity: {
+          eagerMcpServers: ['selected'],
+        },
+      },
     });
     expect(peer.launch).toMatchObject({
       kind: 'spawn',
@@ -350,8 +356,71 @@ describe('native ACP runtime', () => {
       _meta: {
         antigravity: {
           systemPrompt: { append: 'first fragment\n\nsecond fragment' },
+          eagerMcpServers: ['selected'],
         },
       },
+    });
+  });
+
+  it('opts hyphenated and multi-server catalogs into eager loading on session/new without forceAllToolsEager', async () => {
+    const servers = [
+      { name: 'team', command: 'dreamux', args: ['mcp'] },
+      { name: 'channel-feishu', command: 'dreamux', args: ['mcp'] },
+      { name: 'teammate', command: 'dreamux', args: ['mcp'] },
+    ];
+    const instance = create(null, {}, { mcpServers: servers });
+    await instance.start();
+    expect(peer.setup).toMatchObject({
+      _meta: {
+        antigravity: {
+          eagerMcpServers: ['team', 'channel-feishu', 'teammate'],
+        },
+      },
+    });
+    expect(peer.setup).not.toHaveProperty(
+      '_meta.antigravity.forceAllToolsEager',
+    );
+  });
+
+  it('opts hyphenated and multi-server catalogs into eager loading on session/load', async () => {
+    const servers = [
+      { name: 'team', command: 'dreamux', args: ['mcp'] },
+      { name: 'channel-feishu', command: 'dreamux', args: ['mcp'] },
+      { name: 'teammate', command: 'dreamux', args: ['mcp'] },
+    ];
+    peer.loadId = 'resumed-session';
+    const instance = create('resumed-session', {}, { mcpServers: servers });
+    await instance.start();
+    expect(peer.setup).toMatchObject({
+      sessionId: 'resumed-session',
+      _meta: {
+        antigravity: {
+          eagerMcpServers: ['team', 'channel-feishu', 'teammate'],
+        },
+      },
+    });
+  });
+
+  it('keeps only systemPrompt.append under _meta.antigravity when mcpServers is empty', async () => {
+    const instance = create(null, {}, { prompt: true, mcpServers: [] });
+    await instance.start();
+    expect(peer.setup).toEqual({
+      cwd: root,
+      mcpServers: [],
+      _meta: {
+        antigravity: {
+          systemPrompt: { append: 'first fragment\n\nsecond fragment' },
+        },
+      },
+    });
+  });
+
+  it('omits _meta when both systemPrompt.append and mcpServers are empty', async () => {
+    const instance = create(null, {}, { mcpServers: [] });
+    await instance.start();
+    expect(peer.setup).toEqual({
+      cwd: root,
+      mcpServers: [],
     });
   });
 

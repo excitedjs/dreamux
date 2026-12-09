@@ -230,18 +230,25 @@ export class AcpRuntime implements AgentRuntime {
       const promptAppend = (this.context.systemPrompt?.append ?? []).join(
         '\n\n',
       );
+      // agy 1.5.26+ defaults ACP client-configured MCP servers to lazy loading
+      // backed by one shared `<appDataDir>/mcp/<serverName>/` schema cache.
+      // Dreamux injects role-scoped catalogs under shared names (`team`,
+      // `teammate`, `channel-*`), so opt only Core-selected servers into eager
+      // tool declarations without forcing user-configured external MCPs eager.
+      const antigravityMeta: Record<string, unknown> = {
+        ...(promptAppend === ''
+          ? {}
+          : { systemPrompt: { append: promptAppend } }),
+        ...(mcpServers.length === 0
+          ? {}
+          : { eagerMcpServers: mcpServers.map((server) => server.name) }),
+      };
       const setup: NewSessionRequest = {
         cwd: this.context.cwd,
         mcpServers,
-        ...(promptAppend === ''
+        ...(Object.keys(antigravityMeta).length === 0
           ? {}
-          : {
-              _meta: {
-                antigravity: {
-                  systemPrompt: { append: promptAppend },
-                },
-              },
-            }),
+          : { _meta: { antigravity: antigravityMeta } }),
       };
       let session: {
         sessionId?: string;
