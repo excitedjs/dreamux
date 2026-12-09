@@ -20,9 +20,8 @@ import {
 import { composeLaunchDraft } from '../../plugin/hooks.js';
 import type { CompletionOwner } from '../completion-router/index.js';
 import {
-  AGENT_TASK_REMINDER,
   AGENT_TASK_SOURCE,
-  DISPATCHER_TASK_REMINDER,
+  taskReminderForCaller,
 } from '../submission-sources.js';
 import { reuseCwdWorktree, type WorktreeManager } from '../worktree/manager.js';
 import {
@@ -197,14 +196,11 @@ export class TeammateCollection implements TeammateOps {
     const entity = await this.createFreshEntity(input, true);
     try {
       const recipient = this.opts.completionOwner.completionRecipient();
+      const callerKind = this.teamScope === null ? 'dispatcher' : 'team_leader';
       const submission = await entity.submitInput({
         source: AGENT_TASK_SOURCE,
         text: input.prompt,
-        reminder:
-          input.reminder ??
-          (this.teamScope === null
-            ? DISPATCHER_TASK_REMINDER
-            : AGENT_TASK_REMINDER),
+        reminder: input.reminder ?? taskReminderForCaller(callerKind),
         ...(recipient !== undefined ? { completionRecipient: recipient } : {}),
       });
       return {
