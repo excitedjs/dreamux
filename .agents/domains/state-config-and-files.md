@@ -41,16 +41,19 @@ skills are injected at runtime by role and are never installed into a
 dispatcher workspace.
 
 The external Antigravity provider owns rebuildable `.agents` views below the
-host-supplied runtime cache directory: skills-only launches (including ACP)
+host-supplied runtime cache directory. Skills-only launches (including ACP)
 share `<cacheDir>/antigravity/skills/<key>/.agents/skills/` per `skillSources`
-root set through the shared `materializeSkillAddDir` primitive in
-`@excitedjs/dreamux-utils` (matching Claude Code's
-`<cacheDir>/claude-code/skills/<key>/.claude/skills/`), while tmux and
+root set through `@excitedjs/dreamux-utils`'s shared `materializeSkillAddDir`
+primitive in `'copy'` mode (dereferenced copies with manifest v3 SHA-256 tree
+digests, because `agy` rejects symlinks escaping active workspace roots, while
+Claude Code keeps `'symlink'` mode with manifest v2 under
+`<cacheDir>/claude-code/skills/<key>/.claude/skills/`). Tmux and
 structured-output `stream-json` launches that also carry per-runtime
 `mcp_config.json` or append-only role rules write a per-runtime
 `<cacheDir>/antigravity/native-customizations/dreamux-<runtimeKey>/.agents/`
-view. Either view is passed through `--add-dir`; no Dreamux custom-agent profile
-is written and user skill/global configuration directories are not edited.
+view using the shared `copySkillDirectories` helper. Either view is passed
+through `--add-dir`; no Dreamux custom-agent profile is written and user
+skill/global configuration directories are not edited.
 Native conversations and full transcripts remain agy-owned under
 `~/.gemini/antigravity-cli/`, and Dreamux only reads the bound session's
 transcript. Antigravity launch logs live below the host-supplied runtime log

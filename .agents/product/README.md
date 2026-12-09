@@ -433,9 +433,11 @@ conversation id, and recent activity remains readable after the runtime stops.
 Both modes use agy's default agent and additive provider-cache customizations,
 not a Dreamux custom-agent or a user skill-directory write. Skills-only
 launches (including ACP) share one `<cacheDir>/antigravity/skills/<key>` view
-per skill-root set using the same shared cache primitive as Claude Code, while
-launches requiring per-runtime MCP config or role rules materialize a
-per-runtime `.agents` view. (Task:
+per skill-root set through the same shared cache primitive as Claude Code in
+copy mode (dereferenced copies with content-fingerprinted refresh so `agy`
+workspace-root containment accepts the skills), while launches requiring
+per-runtime MCP config or role rules materialize a per-runtime `.agents` view
+with copied skills. (Task:
 [share Antigravity skills cache](/.agents/tasks/architecture/share-antigravity-skill-cache/README.md).) A fresh tmux session
 may be ready before agy allocates its conversation; the first real submission
 publishes that native id before confirming admission. Native `disabledTools` is

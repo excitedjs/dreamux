@@ -1,16 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import {
-  mkdir,
-  readdir,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { AgentRuntimeCreateContext } from '@excitedjs/dreamux-types';
-import { materializeSkillAddDir } from '@excitedjs/dreamux-utils';
+import {
+  copySkillDirectories,
+  materializeSkillAddDir,
+} from '@excitedjs/dreamux-utils';
 
 import type { AntigravityConfig } from './config.js';
 import {
@@ -43,6 +39,7 @@ async function materializeCustomizations(
       providerDir: 'antigravity',
       skillsSubdir: ['.agents', 'skills'],
       sources: context.skillSources,
+      materialization: 'copy',
     });
   }
 
@@ -55,28 +52,7 @@ async function materializeCustomizations(
   const temporary = `${root}.${randomUUID()}.tmp`;
   const skillsRoot = join(temporary, '.agents', 'skills');
   try {
-    await mkdir(skillsRoot, { recursive: true });
-    const linked = new Map<string, string>();
-    for (const source of context.skillSources) {
-      const entries = await readdir(source.path, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const skillPath = join(source.path, entry.name);
-        const previous = linked.get(entry.name);
-        if (previous !== undefined && previous !== skillPath) {
-          throw new Error(
-            `duplicate Antigravity skill ${JSON.stringify(entry.name)} from ${previous} and ${skillPath}`,
-          );
-        }
-        if (previous !== undefined) continue;
-        linked.set(entry.name, skillPath);
-        await symlink(
-          skillPath,
-          join(skillsRoot, entry.name),
-          process.platform === 'win32' ? 'junction' : 'dir',
-        );
-      }
-    }
+    await copySkillDirectories(skillsRoot, context.skillSources);
     if (context.mcpServers.length > 0) {
       const mcpServers = Object.fromEntries(
         context.mcpServers.map((server) => [

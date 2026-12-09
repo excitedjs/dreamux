@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/dreamux-utils",
+      "comment": "Extend materializeSkillAddDir with optional materialization: 'copy' mode (dereferenced directory copies with manifest v3 SHA-256 tree digests, keeping 'symlink' v2 as the default) and export copySkillDirectories for validated per-runtime skill copying.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux-utils"
+}

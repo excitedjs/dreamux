@@ -1278,9 +1278,11 @@ on first input before reporting admission. Both modes use agy's default agent.
 Core-selected skills, MCP descriptors, and append-only role instructions are
 materialized additively in provider cache or passed through ACP session setup
 (skills-only launches including ACP share `<cacheDir>/antigravity/skills/<key>`
-through `@excitedjs/dreamux-utils`'s `materializeSkillAddDir`, matching Claude
-Code, while per-runtime MCP/rules launches use `native-customizations/`); no
-custom-agent profile or user skill-directory write exists.
+through `@excitedjs/dreamux-utils`'s `materializeSkillAddDir` in `'copy'` mode
+with manifest v3 SHA-256 tree digests because `agy` rejects symlinks escaping
+active workspace roots, while per-runtime MCP/rules launches copy skills into
+`native-customizations/` via `copySkillDirectories`); no custom-agent profile
+or user skill-directory write exists.
 Native `disabledTools` is not applied. Full native transcripts under
 `~/.gemini/antigravity-cli/brain/<conversation>/` supply live input/completion
 evidence and bounded cold activity reads. ACP tool, compaction, and

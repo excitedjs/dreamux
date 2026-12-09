@@ -16,6 +16,7 @@ import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  copySkillDirectories,
   materializeSkillAddDir,
   readSkillAdapterManifest,
   type SkillAddDirSource,
@@ -318,6 +319,178 @@ describe('materializeSkillAddDir', () => {
         sources: [{ name: 'rel', path: 'relative/path' }],
       }),
     ).rejects.toThrow('path must be absolute');
+  });
+
+  it('keeps symlink mode on manifest version 2 without digest fields', async () => {
+    const fixture = await createFixture();
+    const manifest = await readSkillAdapterManifest(fixture.sources);
+    expect(manifest.version).toBe(2);
+    expect(manifest.sources[0]?.skills[0]).toEqual({
+      name: 'review',
+      path: fixture.skill,
+    });
+  });
+
+  it('copies non-symlink skill trees in copy mode and refreshes on content edits, nested files, and legacy v2 caches', async () => {
+    const fixture = await createFixture();
+    await mkdir(join(fixture.skill, 'references'), { recursive: true });
+    await writeFile(join(fixture.skill, 'references', 'guide.md'), '# Guide\n');
+
+    const root = await adapterRoot(fixture, 'antigravity');
+    // Seed a legacy version-2 symlink cache at the exact same root key.
+    await mkdir(join(root, '.agents', 'skills'), { recursive: true });
+    await symlink(
+      fixture.skill,
+      join(root, '.agents', 'skills', 'review'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    await writeFile(
+      join(root, '.dreamux-skill-adapter.json'),
+      JSON.stringify({
+        version: 2,
+        key: basename(root),
+        sources: [
+          {
+            name: 'review',
+            path: fixture.source,
+            skills: [{ name: 'review', path: fixture.skill }],
+          },
+        ],
+      }),
+    );
+
+    const published = await Promise.allSettled(
+      Array.from({ length: 4 }, () =>
+        materializeSkillAddDir({
+          cacheDir: fixture.cacheDir,
+          providerDir: 'antigravity',
+          skillsSubdir: ['.agents', 'skills'],
+          sources: fixture.sources,
+          materialization: 'copy',
+        }),
+      ),
+    );
+    expect(published).toEqual(
+      Array.from({ length: 4 }, () => ({ status: 'fulfilled', value: root })),
+    );
+    const copiedSkill = join(root, '.agents', 'skills', 'review');
+    const skillInfo = await lstat(copiedSkill);
+    expect(skillInfo.isDirectory()).toBe(true);
+    expect(skillInfo.isSymbolicLink()).toBe(false);
+    await expect(
+      readFile(join(copiedSkill, 'references', 'guide.md'), 'utf8'),
+    ).resolves.toBe('# Guide\n');
+    const initialManifest = await readFile(
+      join(root, '.dreamux-skill-adapter.json'),
+      'utf8',
+    );
+    expect(initialManifest).toContain('"version": 3');
+    expect(initialManifest).toContain('"digest":');
+
+    // In-place edit to SKILL.md refreshes the same root path.
+    await writeFile(
+      join(fixture.skill, 'SKILL.md'),
+      '---\nname: review\ndescription: "updated"\n---\n',
+    );
+    await expect(
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'antigravity',
+        skillsSubdir: ['.agents', 'skills'],
+        sources: fixture.sources,
+        materialization: 'copy',
+      }),
+    ).resolves.toBe(root);
+    await expect(
+      readFile(join(copiedSkill, 'SKILL.md'), 'utf8'),
+    ).resolves.toContain('description: "updated"');
+    const editedManifest = await readFile(
+      join(root, '.dreamux-skill-adapter.json'),
+      'utf8',
+    );
+    expect(editedManifest).not.toBe(initialManifest);
+
+    // Adding a nested file inside the skill directory also invalidates the digest.
+    await writeFile(join(fixture.skill, 'references', 'extra.md'), '# Extra\n');
+    await expect(
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'antigravity',
+        skillsSubdir: ['.agents', 'skills'],
+        sources: fixture.sources,
+        materialization: 'copy',
+      }),
+    ).resolves.toBe(root);
+    await expect(
+      readFile(join(copiedSkill, 'references', 'extra.md'), 'utf8'),
+    ).resolves.toBe('# Extra\n');
+    await expectNoLeftovers(dirname(root));
+  });
+
+  it('dereferences nested symlinks and enforces identical cycle detection in copy mode and copySkillDirectories', async () => {
+    const fixture = await createFixture();
+    const externalDir = join(dirname(fixture.source), 'external-ref');
+    await mkdir(externalDir, { recursive: true });
+    await writeFile(join(externalDir, 'shared.md'), '# Shared\n');
+    await symlink(
+      externalDir,
+      join(fixture.skill, 'linked-dir'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    const cacheRoot = await materializeSkillAddDir({
+      cacheDir: fixture.cacheDir,
+      providerDir: 'antigravity',
+      skillsSubdir: ['.agents', 'skills'],
+      sources: fixture.sources,
+      materialization: 'copy',
+    });
+    expect(cacheRoot).not.toBeNull();
+    const copiedLinked = join(
+      cacheRoot!,
+      '.agents',
+      'skills',
+      'review',
+      'linked-dir',
+    );
+    const copiedInfo = await lstat(copiedLinked);
+    expect(copiedInfo.isDirectory()).toBe(true);
+    expect(copiedInfo.isSymbolicLink()).toBe(false);
+    await expect(
+      readFile(join(copiedLinked, 'shared.md'), 'utf8'),
+    ).resolves.toBe('# Shared\n');
+
+    const directSkillsRoot = join(dirname(fixture.cacheDir), 'direct-skills');
+    await copySkillDirectories(directSkillsRoot, fixture.sources);
+    const directLinked = join(directSkillsRoot, 'review', 'linked-dir');
+    const directInfo = await lstat(directLinked);
+    expect(directInfo.isDirectory()).toBe(true);
+    expect(directInfo.isSymbolicLink()).toBe(false);
+    await expect(
+      readFile(join(directLinked, 'shared.md'), 'utf8'),
+    ).resolves.toBe('# Shared\n');
+
+    // Both entry points reject cyclic symlinks with the same named error.
+    await symlink(
+      fixture.skill,
+      join(fixture.skill, 'cycle'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    await expect(
+      materializeSkillAddDir({
+        cacheDir: fixture.cacheDir,
+        providerDir: 'antigravity',
+        skillsSubdir: ['.agents', 'skills'],
+        sources: fixture.sources,
+        materialization: 'copy',
+      }),
+    ).rejects.toThrow('cyclic symlink detected in skill');
+    await expect(
+      copySkillDirectories(
+        join(dirname(fixture.cacheDir), 'direct-cycle'),
+        fixture.sources,
+      ),
+    ).rejects.toThrow('cyclic symlink detected in skill');
   });
 
   async function expectNoLeftovers(dir: string): Promise<void> {
