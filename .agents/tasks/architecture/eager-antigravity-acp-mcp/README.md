@@ -9,7 +9,7 @@
 - Verification: [Verification](/.agents/tasks/architecture/eager-antigravity-acp-mcp/verification.md)
 - Solution review Issue: Not used (small single-package provider fix).
 - Blockers: None.
-- Next action: Await operator confirmation before committing, pushing, or opening a pull request targeting `next`.
+- Next action: Wait for PR #507 review and CI before operator merge authorization.
 - Related tasks:
   - `builds-on`: [Integrate Antigravity runtime](/.agents/tasks/architecture/integrate-antigravity-runtime/README.md)
 
@@ -22,5 +22,5 @@
 
 ## Delivery
 
-- Pull request: Not opened (awaiting operator confirmation).
+- Pull request: [#507](https://github.com/excitedjs/dreamux/pull/507)
 - Knowledge closeout: Complete — updated [provider-runtime.md](/.agents/domains/provider-runtime.md) and [packages/agent-runtime/antigravity/README.md](/packages/agent-runtime/antigravity/README.md); other owners recorded N/A in [verification.md](/.agents/tasks/architecture/eager-antigravity-acp-mcp/verification.md).
