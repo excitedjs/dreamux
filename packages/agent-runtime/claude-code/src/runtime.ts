@@ -78,7 +78,6 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly pendingAdmissions = new Set<Promise<RuntimeAdmission>>();
   private session: ClaudeCodeSession | null = null;
   private activity!: NativeActivityState;
-  private sessionStarting: Promise<ClaudeCodeSession> | null = null;
   private startTask: Promise<AgentRuntimeStartOutcome> | null = null;
   private stopTask: Promise<void> | null = null;
   private generation = 0;
@@ -144,7 +143,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       // Spawn the resident child up front so the runtime is truly resident
       // (Codex-aligned). A missing/broken `claude` binary fails here and drives
       // the runtime to degraded + throws, rather than a silent no-op.
-      await this.ensureSession();
+      await this.createSession(generation);
       this.assertGeneration(generation);
     } catch (err) {
       if (!this.stopped && generation === this.generation) {
@@ -239,6 +238,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         : session.stop());
       if (this.session === session) this.session = null;
     }
+    await this.startTask?.catch(() => undefined);
     await this.drainAdmissions();
     await this.settleStatus('stopped');
   }
@@ -273,39 +273,23 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     text: string,
     trigger?: TurnTrigger,
   ): Promise<RuntimeAdmission> {
-    if (this.stopped) return { status: 'stopped' };
-    let session: ClaudeCodeSession;
-    try {
-      session = await this.ensureSession();
-    } catch (error) {
-      if (this.stopped) return { status: 'stopped' };
-      this.setStatus('degraded', error);
+    // Yield one microtask before writing so synchronous teardown or exit
+    // events in the same turn take effect before this submission hits stdin.
+    await Promise.resolve();
+    if (this.stopped || this.fence.isFenced) return { status: 'stopped' };
+    const session = this.session;
+    if (this.status !== 'ready' || session === null || !session.isAlive()) {
       return {
         status: 'failed',
-        error: error instanceof Error ? error : new Error(String(error)),
+        error: new Error('claude-code runtime is not ready'),
       };
     }
-    if (this.stopped) return { status: 'stopped' };
     // Delivery is unchanged: this runtime hands every submission to a resident
     // session that reads it mid-turn and never aborts a running response, so no
     // trigger needs to change when the text arrives. What the trigger does
     // change is what the message says it is, which the CLI records and reasons
     // about — see `submissionOrigin`.
-    const admission = await session.submit(
-      text,
-      undefined,
-      submissionOrigin(trigger),
-    );
-    if (
-      !this.stopped &&
-      this.session === session &&
-      session.isAlive() &&
-      admission.status === 'submitted' &&
-      this.status !== 'ready'
-    ) {
-      this.setStatus('ready');
-    }
-    return admission;
+    return session.submit(text, undefined, submissionOrigin(trigger));
   }
 
   private trackAdmission(
@@ -334,22 +318,6 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       activity: this.activity,
       events: this.deps.events,
     });
-  }
-
-  /** Ensure a live resident session exists, resuming after a child exit. */
-  private async ensureSession(): Promise<ClaudeCodeSession> {
-    if (this.stopped) throw new Error('claude-code runtime is stopped');
-    if (this.sessionStarting !== null) return this.sessionStarting;
-    if (this.session !== null && this.session.isAlive()) return this.session;
-    const generation = this.generation;
-    const starting = this.createSession(generation);
-    this.sessionStarting = starting;
-    void starting
-      .finally(() => {
-        if (this.sessionStarting === starting) this.sessionStarting = null;
-      })
-      .catch(() => undefined);
-    return starting;
   }
 
   private async createSession(generation: number): Promise<ClaudeCodeSession> {
@@ -413,6 +381,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         }),
       );
       this.assertGeneration(generation);
+      if (this.session !== session || !session.isAlive()) {
+        throw new Error('claude resident child exited');
+      }
       this.threadId = candidateSessionId;
     } catch (error) {
       if (this.stopped) throw error;
@@ -437,17 +408,22 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   ): Promise<void> {
     if (this.session !== session) return; // already replaced/stopped
     if (this.stopped) return;
+    // Invalidate any in-flight start generation synchronously so an active
+    // `start()` awaiting durable `session` or `ready` publication rejects
+    // instead of returning success on a dead child.
+    this.generation += 1;
     this.log('error', 'claude-code resident child exited unexpectedly');
     this.endNativeTurn('failed', error.message);
+    // Publish `degraded` synchronously before awaiting teardown so Core sees
+    // the degraded generation immediately (including for `wake: false`
+    // completion delivery) and joins the single-flight `session.stop()` during
+    // retirement.
+    this.setStatus('degraded', error);
     try {
       await session.stop();
       if (this.session === session) this.session = null;
-    } catch (error) {
-      this.setStatus('degraded', error);
-      return;
-    }
-    if (!this.stopped) {
-      this.setStatus('degraded', error);
+    } catch (stopError) {
+      this.log('error', 'claude-code teardown after exit failed', stopError);
     }
   }
 
@@ -463,8 +439,15 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   private assertGeneration(generation: number): void {
-    if (this.stopped || this.fence.isFenced || generation !== this.generation) {
+    if (this.stopped || this.fence.isFenced) {
       throw new Error('claude-code runtime is stopped');
+    }
+    if (generation !== this.generation) {
+      throw new Error(
+        this.status === 'degraded'
+          ? 'claude resident child exited'
+          : 'claude-code runtime is stopped',
+      );
     }
   }
 

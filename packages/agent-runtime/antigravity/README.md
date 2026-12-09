@@ -52,8 +52,10 @@ is not emulated or blocked.
 Both transports restore Core's opaque native conversation id exactly. ACP
 publishes a fresh id during start; default TUI conversations can be lazy, so a
 fresh tmux runtime publishes its real id on first input before confirming native
-admission. The native full transcript supplies live evidence and bounded cold
-activity reads.
+admission. The native full transcript supplies bounded cold activity reads for
+both transports and live input/completion evidence for `tmux`; `acp` settles
+turns strictly from ACP v1 wire events without reading or polling live
+transcripts.
 
 The neutral `outputSchema` capability is supported for root schemas declaring
 `"type": "object"` (matching `agy --json-schema` validation) without changing

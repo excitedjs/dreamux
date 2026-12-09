@@ -27,6 +27,10 @@ export function deferred<T>(): Deferred<T> {
 
 export interface ControlledRuntimePlan {
   readonly continuity?: 'fresh' | 'resumed';
+  readonly sessionId?: string;
+  readonly publishReady?: boolean;
+  readonly startBarrier?: Promise<void>;
+  readonly stopAbortsStart?: boolean;
   readonly delayedAdmission?: Promise<RuntimeAdmission>;
   readonly stopBarrier?: Promise<void>;
   readonly stopFailures?: readonly Error[];
@@ -35,23 +39,51 @@ export interface ControlledRuntimePlan {
 export class ControlledRuntime {
   readonly inputs: string[] = [];
   readonly submissions: ControllableRuntimeSubmission[] = [];
+  readonly startStarted = deferred<void>();
   readonly submitStarted = deferred<void>();
   readonly stopStarted = deferred<void>();
+  readonly secondStopStarted = deferred<void>();
+  stopCount = 0;
   private delayedAdmission: Promise<RuntimeAdmission> | null;
+  private readonly startBarrier: Promise<void> | null;
   private readonly stopBarrier: Promise<void> | null;
   private readonly stopFailures: Error[];
+  private abortStart: ((error: Error) => void) | null = null;
 
   constructor(
     readonly context: AgentRuntimeCreateContext<unknown>,
     private readonly plan: ControlledRuntimePlan,
   ) {
     this.delayedAdmission = plan.delayedAdmission ?? null;
+    this.startBarrier = plan.startBarrier ?? null;
     this.stopBarrier = plan.stopBarrier ?? null;
     this.stopFailures = [...(plan.stopFailures ?? [])];
   }
 
   readonly runtime: AgentRuntime = {
-    start: async () => ({ continuity: this.plan.continuity ?? 'fresh' }),
+    start: async () => {
+      this.startStarted.resolve();
+      if (this.startBarrier !== null) {
+        if (this.plan.stopAbortsStart) {
+          await new Promise<void>((resolve, reject) => {
+            this.abortStart = reject;
+            void this.startBarrier!.then(resolve, reject);
+          });
+        } else {
+          await this.startBarrier;
+        }
+      }
+      if (this.plan.sessionId !== undefined) {
+        await this.context.state.publish({
+          kind: 'session',
+          sessionId: this.plan.sessionId,
+        });
+      }
+      if (this.plan.publishReady) {
+        await this.context.state.publish({ kind: 'status', status: 'ready' });
+      }
+      return { continuity: this.plan.continuity ?? 'fresh' };
+    },
     submit: (input) => this.submit(input),
     interrupt: async () => ({ status: 'idle' }),
     stop: () => this.stop(),
@@ -74,7 +106,10 @@ export class ControlledRuntime {
   }
 
   private async stop(): Promise<void> {
+    this.stopCount += 1;
     this.stopStarted.resolve();
+    if (this.stopCount >= 2) this.secondStopStarted.resolve();
+    this.abortStart?.(new Error('runtime stopped during start'));
     await this.stopBarrier;
     const failure = this.stopFailures.shift();
     if (failure !== undefined) throw failure;

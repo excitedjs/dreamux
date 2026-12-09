@@ -27,7 +27,7 @@ interface MessageBlock {
 }
 
 /**
- * Live ACP activity projection.
+ * Live ACP activity projection and wire-derived final assistant text tracker.
  *
  * Uses native identifiers whenever ACP supplies them (`toolCallId`,
  * `compactionId`, `messageId`). When `agy` omits `messageId` on streamed
@@ -38,23 +38,29 @@ interface MessageBlock {
 export class AcpActivity {
   private readonly tools = new Map<string, NativeTool>();
   private readonly startedTools = new Set<string>();
-  private readonly runningTools = new Set<string>();
-  private readonly failedTools = new Set<string>();
+  private readonly seenTools = new Set<string>();
   private currentMessage: MessageBlock | null = null;
   private currentReasoning: ReasoningBlock | null = null;
+  private currentWriteSeq = 0;
+  private finalMessageChunks: Array<{ writeSeq: number; text: string }> = [];
   private nextBlockId = 0;
 
   constructor(private readonly events: AgentRuntimeEventSink) {}
 
-  finishTurn(
-    reason: PromptResponse['stopReason'],
-    resultText: string | null,
-  ): RuntimeCompletion | null {
+  /** Record the monotonic write sequence of the newest written prompt. */
+  notePromptWritten(writeSeq: number): void {
+    this.currentWriteSeq = writeSeq;
+  }
+
+  finishTurn(reason: PromptResponse['stopReason']): RuntimeCompletion | null {
     this.closeReasoning();
-    // Flush an anonymous (ID-less) message block at every native terminal so an
-    // overlapping follow-up prompt cannot append into the finished turn's text.
-    // Native-ID messages retain their existing overlapping-group flush timing.
-    if (this.currentMessage?.nativeId === null) this.flushCurrentMessage();
+    this.flushCurrentMessage();
+    const resultText =
+      reason === 'end_turn' && this.finalMessageChunks.length > 0
+        ? this.finalMessageChunks.map((chunk) => chunk.text).join('')
+        : null;
+    this.finalMessageChunks.length = 0;
+    this.seenTools.clear();
     if (reason === 'cancelled') {
       this.events({
         kind: 'turn.ended',
@@ -80,6 +86,54 @@ export class AcpActivity {
       reason: completion.status === 'failed' ? completion.error.message : null,
     });
     return completion;
+  }
+
+  /**
+   * Discard any assistant text chunks produced before the earliest remaining
+   * written prompt in the wave began writing.
+   */
+  discardTextBefore(minRemainingWriteSeq: number): void {
+    this.finalMessageChunks = this.finalMessageChunks.filter(
+      (chunk) => chunk.writeSeq >= minRemainingWriteSeq,
+    );
+  }
+
+  /**
+   * Settle a single non-`end_turn` prompt while another written prompt remains
+   * open in the same session, preserving chunks that belong to still-active
+   * wave members (including handed-off predecessors) while discarding any
+   * prefix produced before the earliest remaining member was written.
+   */
+  finishPartialTurn(
+    reason: Exclude<PromptResponse['stopReason'], 'end_turn'>,
+    minRemainingWriteSeq: number,
+  ): RuntimeCompletion | null {
+    this.discardTextBefore(minRemainingWriteSeq);
+    if (reason === 'cancelled') return null;
+    const completion: RuntimeCompletion = Object.freeze({
+      status: 'failed',
+      error: new Error(`Antigravity ACP stopped: ${reason}`),
+    });
+    this.events({ kind: 'turn.result', completion });
+    return completion;
+  }
+
+  /**
+   * Close open display blocks and emit a failed `turn.ended` without creating
+   * a `turn.result` (used when an admitted request fails with a JSON-RPC error
+   * and no other written prompt remains active).
+   */
+  finishFailed(reason: string): void {
+    this.closeReasoning();
+    this.flushCurrentMessage();
+    this.finalMessageChunks.length = 0;
+    this.seenTools.clear();
+    this.events({
+      kind: 'turn.ended',
+      occurredAt: Date.now(),
+      status: 'failed',
+      reason,
+    });
   }
 
   update(notification: SessionNotification): void {
@@ -126,22 +180,11 @@ export class AcpActivity {
   reset(): void {
     this.closeReasoning();
     this.currentMessage = null;
+    this.currentWriteSeq = 0;
+    this.finalMessageChunks.length = 0;
     this.tools.clear();
     this.startedTools.clear();
-    this.runningTools.clear();
-    this.failedTools.clear();
-  }
-
-  hasRunningTools(): boolean {
-    return this.runningTools.size > 0;
-  }
-
-  hasFailedTools(): boolean {
-    return this.failedTools.size > 0;
-  }
-
-  clearFailedTools(): void {
-    this.failedTools.clear();
+    this.seenTools.clear();
   }
 
   private reasoningChunk(nativeId: string | null, text: string): void {
@@ -190,6 +233,7 @@ export class AcpActivity {
       text: '',
     };
     this.currentMessage.text += text;
+    this.finalMessageChunks.push({ writeSeq: this.currentWriteSeq, text });
   }
 
   private flushCurrentMessage(): void {
@@ -209,6 +253,14 @@ export class AcpActivity {
   private tool(update: NativeTool): void {
     const id = update.toolCallId;
     if (!id) return;
+    // Any native tool call starts a new post-tool answer boundary regardless
+    // of whether `name` is present or the initial update is already terminal.
+    if (!this.seenTools.has(id)) {
+      this.seenTools.add(id);
+      this.closeReasoning();
+      this.flushCurrentMessage();
+      this.finalMessageChunks.length = 0;
+    }
     const previous = this.tools.get(id);
     // ACP v1 specifies that omitted or null `name` on `tool_call_update`
     // retains the previous name; keep cached display metadata (`title`,
@@ -230,14 +282,8 @@ export class AcpActivity {
         : {}),
     };
     this.tools.set(id, current);
-    // Keep settlement's permission-cancellation signal tied strictly to native
-    // ACP `status: 'failed'`, never ordinary shell exit codes.
-    if (current.status === 'failed') this.failedTools.add(id);
-    else this.failedTools.delete(id);
     const terminal =
       current.status === 'completed' || current.status === 'failed';
-    if (terminal) this.runningTools.delete(id);
-    else this.runningTools.add(id);
     const name = current.name;
     if (!name) {
       if (terminal) {

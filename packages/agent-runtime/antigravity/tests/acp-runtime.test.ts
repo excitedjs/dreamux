@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -25,8 +25,7 @@ import {
   defaultAntigravityConfig,
   type AntigravityConfig,
 } from '../src/config.js';
-import { AcpRuntime } from '../src/acp/runtime.js';
-import { LiveTranscript } from '../src/transcript/live.js';
+import { ACP_TURN_IDLE_TIMEOUT_MS, AcpRuntime } from '../src/acp/runtime.js';
 
 const mock = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -203,6 +202,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await runtime?.stop().catch(() => undefined);
   peer.close();
   await rm(root, { recursive: true, force: true });
@@ -270,30 +270,15 @@ function create(
   return runtime;
 }
 
-async function record(
-  type: string,
-  content: string,
-  toolCalls?: unknown[],
-): Promise<void> {
-  const path = join(
-    root,
-    '.gemini',
-    'antigravity-cli',
-    'brain',
-    peer.loadId ?? peer.sessionId,
-    '.system_generated',
-    'logs',
-    'transcript_full.jsonl',
-  );
-  await mkdir(join(path, '..'), { recursive: true });
-  await appendFile(
-    path,
-    `${JSON.stringify({ type, status: 'DONE', source: 'test', step_index: 0, created_at: '2026-01-01T00:00:00Z', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) })}\n`,
-  );
-}
-
-async function input(text: string): Promise<void> {
-  await record('USER_INPUT', `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n`);
+async function say(text: string, messageId?: string): Promise<void> {
+  await peer.connection.client.notify('session/update', {
+    sessionId: peer.loadId ?? peer.sessionId,
+    update: {
+      sessionUpdate: 'agent_message_chunk',
+      ...(messageId === undefined ? {} : { messageId }),
+      content: { type: 'text', text },
+    },
+  });
 }
 
 async function submitted(
@@ -386,12 +371,24 @@ describe('native ACP runtime', () => {
     });
   });
 
-  it('loads the exact prior ID without emitting replay, and rejects a different native ID', async () => {
+  it('loads the exact prior ID without emitting or leaking replay into a subsequent empty turn, and rejects a different native ID', async () => {
     peer.loadId = 'previous';
     const instance = create('previous');
     await expect(instance.start()).resolves.toEqual({ continuity: 'resumed' });
     expect(events).toEqual([]);
     expect(peer.newCount).toBe(0);
+
+    // An empty turn after session/load must not inherit the replayed chunk text.
+    const empty = await submitted(
+      instance.submit({ text: 'EMPTY-AFTER-LOAD' }),
+    );
+    await waitPrompts(1);
+    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
+    await expect(empty.submission.settled).resolves.toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: null },
+    });
+
     await instance.stop();
     peer.close();
     peer = new FakeAgy();
@@ -402,13 +399,13 @@ describe('native ACP runtime', () => {
     expect(peer.newCount).toBe(0);
   });
 
-  it('admits at the direct write callback while its native result is still pending', async () => {
+  it('admits at the direct write callback and settles from ACP wire chunks without any transcript file', async () => {
     const instance = create();
     await instance.start();
     const admission = await submitted(instance.submit({ text: 'FIRST' }));
     await waitPrompts(1);
-    await input('FIRST');
-    await record('PLANNER_RESPONSE', 'PUBLIC-RESULT');
+    await say('PUBLIC-');
+    await say('RESULT');
     peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
     await expect(admission.submission.settled).resolves.toEqual({
       kind: 'completion',
@@ -423,10 +420,9 @@ describe('native ACP runtime', () => {
     const pending = instance.submit({ text: 'EARLY' });
     await waitPrompts(1);
     expect(peer.held).toHaveLength(1);
+    await say('NATIVE-EARLY');
     peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
     const admission = await submitted(pending);
-    await input('EARLY');
-    await record('PLANNER_RESPONSE', 'NATIVE-EARLY');
     await expect(admission.submission.settled).resolves.toEqual({
       kind: 'completion',
       completion: { status: 'completed', resultText: 'NATIVE-EARLY' },
@@ -434,7 +430,7 @@ describe('native ACP runtime', () => {
     peer.release();
   });
 
-  it('accepts a matching native error response before the delayed stdio callback', async () => {
+  it('accepts a matching native error response before the delayed stdio callback and closes display with turn.ended failed', async () => {
     const instance = create();
     await instance.start();
     peer.holdPromptWrites = true;
@@ -449,21 +445,60 @@ describe('native ACP runtime', () => {
       error: expect.objectContaining({ code: -32603 }),
     });
     expect(events.some((event) => event.kind === 'turn.result')).toBe(false);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'turn.ended',
+        status: 'failed',
+        reason: expect.stringContaining('native permission rejection'),
+      }),
+    );
     peer.release();
   });
 
+  it('does not block or fold a completed written prompt onto a queued unwritten prompt', async () => {
+    const instance = create();
+    await instance.start();
+    peer.holdPromptWrites = true;
+    const pendingA = instance.submit({ text: 'WRITTEN-A' });
+    await waitPrompts(1);
+    // B is registered in prompts while A's write callback is still held, so B
+    // has not started writing to stdin yet.
+    const pendingB = instance.submit({ text: 'UNWRITTEN-B' });
+    expect(peer.prompts).toHaveLength(1);
+
+    await say('ANSWER-A');
+    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
+    const admittedA = await submitted(pendingA);
+    await expect(admittedA.submission.settled).resolves.toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'ANSWER-A' },
+    });
+
+    peer.holdPromptWrites = false;
+    peer.release();
+    await waitPrompts(2);
+    const admittedB = await submitted(pendingB);
+    await say('ANSWER-B');
+    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
+    await expect(admittedB.submission.settled).resolves.toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'ANSWER-B' },
+    });
+    expect(events.filter((event) => event.kind === 'turn.result')).toHaveLength(
+      2,
+    );
+  });
+
   it.each([0, 1])(
-    'folds duplicate inputs into one native response when request %s ends first',
+    'folds concurrent written prompts into one shared frozen completion when request %s hands off first',
     async (early) => {
       const instance = create();
       await instance.start();
       const a = await submitted(instance.submit({ text: 'DUPLICATE' }));
       const b = await submitted(instance.submit({ text: 'DUPLICATE' }));
       await waitPrompts(2);
-      await input('DUPLICATE');
-      await input('DUPLICATE');
       peer.prompts[early]!.result.resolve({ stopReason: 'end_turn' });
-      await record('PLANNER_RESPONSE', 'SHARED');
+      await say('SHARED');
       peer.prompts[1 - early]!.result.resolve({ stopReason: 'end_turn' });
       const [first, second] = await Promise.all([
         a.submission.settled,
@@ -479,235 +514,115 @@ describe('native ACP runtime', () => {
       expect(
         events.filter((event) => event.kind === 'turn.result'),
       ).toHaveLength(1);
+      expect(
+        events.filter((event) => event.kind === 'turn.ended'),
+      ).toHaveLength(1);
     },
   );
 
-  it('keeps separate groups separate when the next input follows a response', async () => {
+  it('handles mid-tool handoff without settling on the early end_turn or leaking pre-tool narration', async () => {
+    const instance = create();
+    await instance.start();
+    const first = await submitted(instance.submit({ text: 'RUN-TOOL' }));
+    await waitPrompts(1);
+    await say('Running tool now...');
+    await peer.prompts[0]!.ctx.client.notify('session/update', {
+      sessionId: 'native-session',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tool-1',
+        name: 'run_command',
+        title: 'sleep 1',
+        status: 'in_progress',
+      },
+    });
+    const second = await submitted(instance.submit({ text: 'STEER-B' }));
+    await waitPrompts(2);
+    // agy hands off prompt #1 with an immediate end_turn while tool-1 is still running.
+    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
+    let firstSettled = false;
+    void first.submission.settled.then(() => {
+      firstSettled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(firstSettled).toBe(false);
+
+    await peer.prompts[1]!.ctx.client.notify('session/update', {
+      sessionId: 'native-session',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tool-1',
+        status: 'completed',
+      },
+    });
+    await say('MERGED-ANSWER');
+    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
+
+    const [outcomeA, outcomeB] = await Promise.all([
+      first.submission.settled,
+      second.submission.settled,
+    ]);
+    expect(outcomeA).toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'MERGED-ANSWER' },
+    });
+    expect(outcomeB).toEqual(outcomeA);
+    if (outcomeA.kind === 'completion' && outcomeB.kind === 'completion') {
+      expect(outcomeA.completion).toBe(outcomeB.completion);
+    }
+    expect(events.filter((event) => event.kind === 'turn.result')).toHaveLength(
+      1,
+    );
+  });
+
+  it('handles sequential separate turns independently with distinct results and flushed anonymous messages', async () => {
     const instance = create();
     await instance.start();
     const a = await submitted(instance.submit({ text: 'ONE' }));
-    const b = await submitted(instance.submit({ text: 'TWO' }));
-    await waitPrompts(2);
-    await input('ONE');
+    await waitPrompts(1);
+    await say('ONE-RESULT');
     peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
-    await record('PLANNER_RESPONSE', 'ONE-RESULT');
-    await input('TWO');
-    await record('PLANNER_RESPONSE', 'TWO-RESULT');
-    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
     await expect(a.submission.settled).resolves.toEqual({
       kind: 'completion',
       completion: { status: 'completed', resultText: 'ONE-RESULT' },
     });
+
+    const b = await submitted(instance.submit({ text: 'TWO' }));
+    await waitPrompts(2);
+    await say('TWO-RESULT');
+    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
     await expect(b.submission.settled).resolves.toEqual({
       kind: 'completion',
       completion: { status: 'completed', resultText: 'TWO-RESULT' },
     });
+
+    const timeline = events
+      .filter(
+        (event) =>
+          event.kind === 'assistant.message' || event.kind === 'turn.ended',
+      )
+      .map((event) =>
+        event.kind === 'assistant.message'
+          ? `message:${event.text}`
+          : `ended:${event.status}`,
+      );
+    expect(timeline).toEqual([
+      'message:ONE-RESULT',
+      'ended:completed',
+      'message:TWO-RESULT',
+      'ended:completed',
+    ]);
   });
 
   it.each(['max_tokens', 'max_turn_requests', 'refusal'] as const)(
-    'maps %s to a failed native completion',
+    'maps %s to a failed native completion and keeps the session usable',
     async (reason) => {
       const instance = create();
       await instance.start();
       const admission = await submitted(instance.submit({ text: 'FAIL' }));
       await waitPrompts(1);
-      await input('FAIL');
       peer.prompts[0]!.result.resolve({ stopReason: reason });
-      const result = await admission.submission.settled;
-      expect(result.kind).toBe('completion');
-      if (result.kind === 'completion')
-        expect(result.completion).toMatchObject({
-          status: 'failed',
-          error: expect.objectContaining({
-            message: expect.stringContaining(reason),
-          }),
-        });
-    },
-  );
-
-  it('maps cancelled to stopped without inventing a native interruption ID', async () => {
-    const instance = create();
-    await instance.start();
-    const admission = await submitted(instance.submit({ text: 'CANCEL' }));
-    await waitPrompts(1);
-    await input('CANCEL');
-    peer.prompts[0]!.result.resolve({ stopReason: 'cancelled' });
-    await expect(admission.submission.settled).resolves.toEqual({
-      kind: 'stopped',
-    });
-    expect(
-      events.some(
-        (event) =>
-          event.kind === 'turn.result' || event.kind === 'turn.interrupted',
-      ),
-    ).toBe(false);
-    expect(events).toContainEqual(
-      expect.objectContaining({ kind: 'turn.ended', status: 'interrupted' }),
-    );
-  });
-
-  it('settles cancellation without a transcript input and accepts the next normal turn', async () => {
-    const instance = create();
-    await instance.start();
-    const cancelled = await submitted(
-      instance.submit({ text: 'CANCEL-BEFORE-INPUT' }),
-    );
-    await waitPrompts(1);
-    const client = peer.prompts[0]!.ctx.client;
-    await client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'abandoned-tool',
-        name: 'run_command',
-        title: 'Abandoned',
-        status: 'in_progress',
-      },
-    });
-    await vi.waitFor(() =>
-      expect(events).toContainEqual(
-        expect.objectContaining({ kind: 'tool.call', id: 'abandoned-tool' }),
-      ),
-    );
-    peer.prompts[0]!.result.resolve({ stopReason: 'cancelled' });
-    await expect(cancelled.submission.settled).resolves.toEqual({
-      kind: 'stopped',
-    });
-    expect(events.filter((event) => event.kind === 'turn.ended')).toEqual([
-      expect.objectContaining({ status: 'interrupted' }),
-    ]);
-    expect(events.some((event) => event.kind === 'turn.result')).toBe(false);
-    const next = await submitted(instance.submit({ text: 'NEXT-NORMAL' }));
-    await waitPrompts(2);
-    await input('NEXT-NORMAL');
-    await record('PLANNER_RESPONSE', 'next answer');
-    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
-    await expect(next.submission.settled).resolves.toEqual({
-      kind: 'completion',
-      completion: { status: 'completed', resultText: 'next answer' },
-    });
-  });
-
-  it.each(['cancelled', 'refusal', 'max_tokens', 'max_turn_requests'] as const)(
-    'consumes an immediately preceding input before settling %s',
-    async (reason) => {
-      const instance = create();
-      await instance.start();
-      const first = await submitted(
-        instance.submit({ text: 'FIRST-WITH-INPUT' }),
-      );
-      await waitPrompts(1);
-      await input('FIRST-WITH-INPUT');
-      peer.prompts[0]!.result.resolve({ stopReason: reason });
-      const outcome = await first.submission.settled;
-      if (reason === 'cancelled') expect(outcome).toEqual({ kind: 'stopped' });
-      else
-        expect(outcome).toMatchObject({
-          kind: 'completion',
-          completion: { status: 'failed' },
-        });
-      const second = await submitted(
-        instance.submit({ text: 'NEXT-AFTER-INPUT' }),
-      );
-      await waitPrompts(2);
-      await input('NEXT-AFTER-INPUT');
-      await record('PLANNER_RESPONSE', 'next answer');
-      peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
-      await expect(second.submission.settled).resolves.toEqual({
-        kind: 'completion',
-        completion: { status: 'completed', resultText: 'next answer' },
-      });
-      expect(
-        states.filter(
-          (state) => state.kind === 'status' && state.status === 'degraded',
-        ),
-      ).toEqual([]);
-      expect(events.filter((event) => event.kind === 'turn.ended')).toEqual([
-        expect.objectContaining({
-          status: reason === 'cancelled' ? 'interrupted' : 'failed',
-        }),
-        expect.objectContaining({ status: 'completed' }),
-      ]);
-    },
-  );
-
-  it('drains once more when a terminal arrives during a transcript read', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    const instance = create();
-    const snapshot = deferred<void>();
-    const release = deferred<void>();
-    const originalRead = LiveTranscript.prototype.read;
-    let hold = true;
-    const read = vi
-      .spyOn(LiveTranscript.prototype, 'read')
-      .mockImplementation(function (this: LiveTranscript) {
-        const result = originalRead.call(this);
-        if (!hold) return result;
-        hold = false;
-        return result.then(async (records) => {
-          snapshot.resolve();
-          await release.promise;
-          return records;
-        });
-      });
-    try {
-      await instance.start();
-      await peer.connection.client.notify('session/update', {
-        sessionId: 'native-session',
-        update: { sessionUpdate: 'usage_update', used: 0, size: 100 },
-      });
-      await snapshot.promise;
-      peer.holdPromptWrites = true;
-      const admission = instance.submit({ text: 'INPUT-DURING-READ' });
-      await waitPrompts(1);
-      await input('INPUT-DURING-READ');
-      peer.prompts[0]!.result.resolve({ stopReason: 'cancelled' });
-      const first = await submitted(admission);
-      expect(peer.held).toHaveLength(1);
-      expect(read).toHaveBeenCalledTimes(1);
-      release.resolve();
-      await expect(first.submission.settled).resolves.toEqual({
-        kind: 'stopped',
-      });
-      expect(read).toHaveBeenCalledTimes(2);
-      peer.release();
-      peer.holdPromptWrites = false;
-      const second = await submitted(
-        instance.submit({ text: 'NEXT-AFTER-DRAIN' }),
-      );
-      await waitPrompts(2);
-      await input('NEXT-AFTER-DRAIN');
-      await record('PLANNER_RESPONSE', 'still ready');
-      peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
-      await expect(second.submission.settled).resolves.toEqual({
-        kind: 'completion',
-        completion: { status: 'completed', resultText: 'still ready' },
-      });
-      expect(
-        states.filter(
-          (state) => state.kind === 'status' && state.status === 'degraded',
-        ),
-      ).toEqual([]);
-      expect(events.filter((event) => event.kind === 'turn.ended')).toEqual([
-        expect.objectContaining({ status: 'interrupted' }),
-        expect.objectContaining({ status: 'completed' }),
-      ]);
-    } finally {
-      release.resolve();
-      read.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
-  it.each(['max_tokens', 'max_turn_requests', 'refusal'] as const)(
-    'settles %s before any native input and keeps the session usable',
-    async (reason) => {
-      const instance = create();
-      await instance.start();
-      const rejected = await submitted(instance.submit({ text: 'NO-INPUT' }));
-      await waitPrompts(1);
-      peer.prompts[0]!.result.resolve({ stopReason: reason });
-      const settled = await rejected.submission.settled;
+      const settled = await admission.submission.settled;
       expect(settled.kind).toBe('completion');
       if (settled.kind !== 'completion') throw new Error('expected completion');
       expect(settled.completion).toMatchObject({
@@ -717,10 +632,6 @@ describe('native ACP runtime', () => {
         }),
       });
       expect(Object.isFrozen(settled.completion)).toBe(true);
-      expect(events).toContainEqual({
-        kind: 'turn.result',
-        completion: settled.completion,
-      });
       const observed = events.find((event) => event.kind === 'turn.result');
       expect(observed?.kind === 'turn.result' && observed.completion).toBe(
         settled.completion,
@@ -728,157 +639,181 @@ describe('native ACP runtime', () => {
       expect(events).toContainEqual(
         expect.objectContaining({ kind: 'turn.ended', status: 'failed' }),
       );
+
       const next = await submitted(instance.submit({ text: 'AFTER-FAILURE' }));
       await waitPrompts(2);
-      await input('AFTER-FAILURE');
-      await record('PLANNER_RESPONSE', 'recovered');
+      await say('recovered');
       peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
       await expect(next.submission.settled).resolves.toEqual({
         kind: 'completion',
         completion: { status: 'completed', resultText: 'recovered' },
       });
+      expect(
+        states.filter(
+          (state) => state.kind === 'status' && state.status === 'degraded',
+        ),
+      ).toEqual([]);
     },
   );
 
-  it("clears a cancelled group's unfinished tool before the next turn", async () => {
+  it('maps cancelled to stopped without inventing a native interruption ID and accepts the next normal turn', async () => {
     const instance = create();
     await instance.start();
-    const cancelled = await submitted(
-      instance.submit({ text: 'CANCEL-IN-GROUP' }),
-    );
+    const cancelled = await submitted(instance.submit({ text: 'CANCEL' }));
     await waitPrompts(1);
-    await input('CANCEL-IN-GROUP');
-    await record('PLANNER_RESPONSE', '', [{ name: 'run_command' }]);
     await peer.prompts[0]!.ctx.client.notify('session/update', {
       sessionId: 'native-session',
       update: {
         sessionUpdate: 'tool_call',
-        toolCallId: 'abandoned-group-tool',
+        toolCallId: 'abandoned-tool',
         name: 'run_command',
         title: 'Abandoned',
         status: 'in_progress',
       },
     });
-    await vi.waitFor(() =>
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          kind: 'tool.call',
-          id: 'abandoned-group-tool',
-        }),
-      ),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 200));
     peer.prompts[0]!.result.resolve({ stopReason: 'cancelled' });
     await expect(cancelled.submission.settled).resolves.toEqual({
       kind: 'stopped',
     });
-    const next = await submitted(instance.submit({ text: 'NEXT-AFTER-GROUP' }));
+    expect(
+      events.some(
+        (event) =>
+          event.kind === 'turn.result' || event.kind === 'turn.interrupted',
+      ),
+    ).toBe(false);
+    expect(events.filter((event) => event.kind === 'turn.ended')).toEqual([
+      expect.objectContaining({ status: 'interrupted' }),
+    ]);
+
+    const next = await submitted(instance.submit({ text: 'NEXT-NORMAL' }));
     await waitPrompts(2);
-    await input('NEXT-AFTER-GROUP');
-    await record('PLANNER_RESPONSE', 'next group answer');
+    await say('next answer');
     peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
     await expect(next.submission.settled).resolves.toEqual({
       kind: 'completion',
-      completion: { status: 'completed', resultText: 'next group answer' },
+      completion: { status: 'completed', resultText: 'next answer' },
     });
   });
 
-  it("retains another in-flight group's running tool when one group is cancelled", async () => {
+  it('settles a confirmed cancelled prompt immediately without leaking its pre-write text into a later open prompt', async () => {
     const instance = create();
     await instance.start();
     const first = await submitted(instance.submit({ text: 'CANCEL-A' }));
+    await waitPrompts(1);
+    await say('A PARTIAL. ');
+
     const second = await submitted(instance.submit({ text: 'RUNNING-B' }));
     await waitPrompts(2);
-    await input('CANCEL-A');
-    await record('PLANNER_RESPONSE', 'first partial');
-    await input('RUNNING-B');
-    await record('PLANNER_RESPONSE', 'second answer');
-    await peer.prompts[1]!.ctx.client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'running-b',
-        name: 'run_command',
-        title: 'Still running',
-        status: 'in_progress',
-      },
-    });
-    await vi.waitFor(() =>
-      expect(events).toContainEqual(
-        expect.objectContaining({ kind: 'tool.call', id: 'running-b' }),
-      ),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const interrupted = instance.interrupt();
     peer.prompts[0]!.result.resolve({ stopReason: 'cancelled' });
+    await expect(interrupted).resolves.toEqual({ status: 'interrupted' });
     await expect(first.submission.settled).resolves.toEqual({
       kind: 'stopped',
     });
-    let settled = false;
-    void second.submission.settled.then(() => {
-      settled = true;
-    });
+
+    await say('B FINAL.');
     peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(settled).toBe(false);
-    await peer.prompts[1]!.ctx.client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'tool_call_update',
-        toolCallId: 'running-b',
-        status: 'completed',
-      },
-    });
     await expect(second.submission.settled).resolves.toEqual({
       kind: 'completion',
-      completion: { status: 'completed', resultText: 'second answer' },
+      completion: { status: 'completed', resultText: 'B FINAL.' },
     });
   });
 
-  it('preserves another in-flight tool when an ungrouped prompt is cancelled', async () => {
+  it('preserves accumulated assistant text of an open prompt when a concurrent prompt receives refusal', async () => {
     const instance = create();
     await instance.start();
-    const first = await submitted(instance.submit({ text: 'UNGROUPED-A' }));
-    const second = await submitted(instance.submit({ text: 'ACTIVE-B' }));
+    const first = await submitted(instance.submit({ text: 'OPEN-A' }));
+    await waitPrompts(1);
+    await say('FIRST HALF');
+
+    const second = await submitted(instance.submit({ text: 'REFUSED-B' }));
     await waitPrompts(2);
-    await peer.prompts[1]!.ctx.client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'active-b',
-        name: 'run_command',
-        title: 'Active',
-        status: 'in_progress',
-      },
-    });
-    await vi.waitFor(() =>
-      expect(events).toContainEqual(
-        expect.objectContaining({ kind: 'tool.call', id: 'active-b' }),
-      ),
-    );
-    peer.prompts[0]!.result.resolve({ stopReason: 'cancelled' });
-    await expect(first.submission.settled).resolves.toEqual({
-      kind: 'stopped',
-    });
-    await input('ACTIVE-B');
-    await record('PLANNER_RESPONSE', 'B answer');
-    let done = false;
-    void second.submission.settled.then(() => {
-      done = true;
-    });
-    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(done).toBe(false);
-    await peer.prompts[1]!.ctx.client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'tool_call_update',
-        toolCallId: 'active-b',
-        status: 'completed',
-      },
-    });
+    peer.prompts[1]!.result.resolve({ stopReason: 'refusal' });
     await expect(second.submission.settled).resolves.toEqual({
       kind: 'completion',
-      completion: { status: 'completed', resultText: 'B answer' },
+      completion: {
+        status: 'failed',
+        error: expect.objectContaining({
+          message: expect.stringContaining('refusal'),
+        }),
+      },
+    });
+
+    await say('SECOND HALF');
+    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
+    await expect(first.submission.settled).resolves.toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'FIRST HALFSECOND HALF' },
+    });
+    expect(events.filter((event) => event.kind === 'turn.ended')).toEqual([
+      expect.objectContaining({ status: 'completed' }),
+    ]);
+  });
+
+  it('keeps a handed-off predecessor prefix when a later third prompt receives refusal', async () => {
+    const instance = create();
+    await instance.start();
+    const first = await submitted(instance.submit({ text: 'HANDOFF-A' }));
+    await waitPrompts(1);
+    await say('A prefix. ');
+
+    const second = await submitted(instance.submit({ text: 'HANDOFF-B' }));
+    await waitPrompts(2);
+    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
+
+    const third = await submitted(instance.submit({ text: 'REFUSED-C' }));
+    await waitPrompts(3);
+    peer.prompts[2]!.result.resolve({ stopReason: 'refusal' });
+    await expect(third.submission.settled).resolves.toEqual({
+      kind: 'completion',
+      completion: {
+        status: 'failed',
+        error: expect.objectContaining({
+          message: expect.stringContaining('refusal'),
+        }),
+      },
+    });
+
+    await say('B suffix.');
+    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
+    const [firstResult, secondResult] = await Promise.all([
+      first.submission.settled,
+      second.submission.settled,
+    ]);
+    expect(firstResult).toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'A prefix. B suffix.' },
+    });
+    expect(secondResult).toEqual(firstResult);
+    if (firstResult.kind === 'completion' && secondResult.kind === 'completion')
+      expect(secondResult.completion).toBe(firstResult.completion);
+  });
+
+  it('discards an earlier prompt pre-write text when it fails with RequestError while a later prompt continues', async () => {
+    const instance = create();
+    await instance.start();
+    const first = await submitted(instance.submit({ text: 'ERROR-A' }));
+    await waitPrompts(1);
+    await say('A only. ');
+
+    const second = await submitted(instance.submit({ text: 'OPEN-B' }));
+    await waitPrompts(2);
+    peer.prompts[0]!.result.reject(
+      new RequestError(-32603, 'A failed with RequestError'),
+    );
+    await expect(first.submission.settled).resolves.toEqual({
+      kind: 'failed',
+      error: expect.objectContaining({
+        message: expect.stringContaining('A failed with RequestError'),
+      }),
+    });
+
+    await say('B only.');
+    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
+    await expect(second.submission.settled).resolves.toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'B only.' },
     });
   });
 
@@ -910,14 +845,6 @@ describe('native ACP runtime', () => {
     await client.notify('session/update', {
       sessionId: 'native-session',
       update: {
-        sessionUpdate: 'agent_message_chunk',
-        messageId: 'native-message',
-        content: { type: 'text', text: 'visible' },
-      },
-    });
-    await client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
         sessionUpdate: 'tool_call',
         toolCallId: 'native-tool',
         title: 'Run public command',
@@ -938,6 +865,14 @@ describe('native ACP runtime', () => {
     await client.notify('session/update', {
       sessionId: 'native-session',
       update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'native-message',
+        content: { type: 'text', text: 'visible' },
+      },
+    });
+    await client.notify('session/update', {
+      sessionId: 'native-session',
+      update: {
         sessionUpdate: 'compaction_update',
         compactionId: 'native-compaction',
         status: 'completed',
@@ -947,10 +882,11 @@ describe('native ACP runtime', () => {
       sessionId: 'native-session',
       update: { sessionUpdate: 'usage_update', used: 123, size: 4096 },
     });
-    await input('ACTIVITY');
-    await record('PLANNER_RESPONSE', 'native result');
     peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
-    await admission.submission.settled;
+    await expect(admission.submission.settled).resolves.toEqual({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'visible' },
+    });
     expect(events).toContainEqual(
       expect.objectContaining({
         kind: 'assistant.message',
@@ -974,11 +910,12 @@ describe('native ACP runtime', () => {
     expect(events.some((event) => event.kind === 'token.usage')).toBe(false);
   });
 
-  it('does not settle a tool-call planner record as final assistant text', async () => {
+  it('does not leak pre-tool narration as final assistant text when a tool fails with no post-tool reply', async () => {
     const instance = create();
     await instance.start();
     const admission = await submitted(instance.submit({ text: 'TOOL' }));
     await waitPrompts(1);
+    await say('Let me run a command');
     await peer.prompts[0]!.ctx.client.notify('session/update', {
       sessionId: 'native-session',
       update: {
@@ -989,11 +926,6 @@ describe('native ACP runtime', () => {
         status: 'in_progress',
       },
     });
-    await input('TOOL');
-    await record('PLANNER_RESPONSE', '', [{ id: 'native-tool' }]);
-    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    expect(events.some((event) => event.kind === 'turn.result')).toBe(false);
     await peer.prompts[0]!.ctx.client.notify('session/update', {
       sessionId: 'native-session',
       update: {
@@ -1002,6 +934,7 @@ describe('native ACP runtime', () => {
         status: 'failed',
       },
     });
+    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
     await expect(admission.submission.settled).resolves.toEqual({
       kind: 'completion',
       completion: { status: 'completed', resultText: null },
@@ -1023,132 +956,34 @@ describe('native ACP runtime', () => {
     );
   });
 
-  it('fails all affected admissions if an already-recorded group receives a request error', async () => {
+  it('fails handed-off predecessors when the successor prompt rejects with RequestError instead of faking completion', async () => {
     const instance = create();
     await instance.start();
-    const first = await submitted(instance.submit({ text: 'BOUND-A' }));
-    const second = await submitted(instance.submit({ text: 'BOUND-B' }));
+    const first = await submitted(instance.submit({ text: 'HANDOFF-A' }));
+    const second = await submitted(instance.submit({ text: 'HANDOFF-B' }));
     await waitPrompts(2);
-    await input('BOUND-A');
-    await input('BOUND-B');
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
     peer.prompts[1]!.result.reject(
-      new RequestError(-32603, 'native request failed after input'),
+      new RequestError(-32603, 'native request failed after handoff'),
     );
     await expect(first.submission.settled).resolves.toEqual({
       kind: 'failed',
-      error: expect.any(Error),
+      error: expect.objectContaining({ code: -32603 }),
     });
     await expect(second.submission.settled).resolves.toEqual({
       kind: 'failed',
-      error: expect.any(Error),
+      error: expect.objectContaining({ code: -32603 }),
     });
     expect(events.some((event) => event.kind === 'turn.result')).toBe(false);
-  });
-
-  it('keeps native message activities while distinct prompt groups overlap', async () => {
-    const instance = create();
-    await instance.start();
-    const first = await submitted(instance.submit({ text: 'MESSAGE-A' }));
-    const second = await submitted(instance.submit({ text: 'MESSAGE-B' }));
-    await waitPrompts(2);
-    await input('MESSAGE-A');
-    await record('PLANNER_RESPONSE', 'answer A');
-    await input('MESSAGE-B');
-    const client = peer.prompts[0]!.ctx.client;
-    await client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        messageId: 'message-A',
-        content: { type: 'text', text: 'answer A' },
-      },
-    });
-    await client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        messageId: 'message-B',
-        content: { type: 'text', text: 'answer B' },
-      },
-    });
-    await record('PLANNER_RESPONSE', 'answer B');
-    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
-    await first.submission.settled;
-    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
-    await second.submission.settled;
-    expect(events).toContainEqual(
+    expect(events.filter((event) => event.kind === 'turn.ended')).toEqual([
       expect.objectContaining({
-        kind: 'assistant.message',
-        id: 'message-A',
-        text: 'answer A',
-      }),
-    );
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        kind: 'assistant.message',
-        id: 'message-B',
-        text: 'answer B',
-      }),
-    );
-  });
-
-  it('does not discard a later group tool failure when the earlier group completes', async () => {
-    const instance = create();
-    await instance.start();
-    const first = await submitted(instance.submit({ text: 'TOOL-GROUP-A' }));
-    const second = await submitted(instance.submit({ text: 'TOOL-GROUP-B' }));
-    await waitPrompts(2);
-    await input('TOOL-GROUP-A');
-    await record('PLANNER_RESPONSE', 'answer A');
-    await input('TOOL-GROUP-B');
-    await record('PLANNER_RESPONSE', 'pre-tool B', [{ name: 'run_command' }]);
-    const client = peer.prompts[1]!.ctx.client;
-    await client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'tool_call',
-        toolCallId: 'tool-B',
-        name: 'run_command',
-        title: 'B tool',
         status: 'failed',
-      },
-    });
-    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
-    await expect(first.submission.settled).resolves.toEqual({
-      kind: 'completion',
-      completion: { status: 'completed', resultText: 'answer A' },
-    });
-    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
-    await expect(second.submission.settled).resolves.toEqual({
-      kind: 'completion',
-      completion: { status: 'completed', resultText: null },
-    });
+        reason: expect.stringContaining('native request failed after handoff'),
+      }),
+    ]);
   });
 
-  it('answers interrupt once a cancelled group ends without waiting for a separate group', async () => {
-    const instance = create();
-    await instance.start();
-    const first = await submitted(instance.submit({ text: 'INTERRUPT-A' }));
-    const second = await submitted(instance.submit({ text: 'INTERRUPT-B' }));
-    await waitPrompts(2);
-    await input('INTERRUPT-A');
-    await record('PLANNER_RESPONSE', 'partial A');
-    await input('INTERRUPT-B');
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const result = instance.interrupt();
-    peer.prompts[0]!.result.resolve({ stopReason: 'cancelled' });
-    await expect(result).resolves.toEqual({ status: 'interrupted' });
-    await expect(first.submission.settled).resolves.toEqual({
-      kind: 'stopped',
-    });
-    await instance.stop();
-    await expect(second.submission.settled).resolves.toEqual({
-      kind: 'stopped',
-    });
-  });
-
-  it('settles a prompt rejected during a native permission request without waiting for its input record', async () => {
+  it('settles a second prompt rejected during a native permission request without failing the active first prompt', async () => {
     const instance = create();
     await instance.start();
     const first = await submitted(instance.submit({ text: 'PERMISSION-A' }));
@@ -1164,7 +999,9 @@ describe('native ACP runtime', () => {
       kind: 'failed',
       error: expect.objectContaining({ code: -32603 }),
     });
-    await input('PERMISSION-A');
+    expect(events.some((event) => event.kind === 'turn.ended')).toBe(false);
+
+    await say('pre-tool text');
     await peer.prompts[0]!.ctx.client.notify('session/update', {
       sessionId: 'native-session',
       update: {
@@ -1175,9 +1012,6 @@ describe('native ACP runtime', () => {
         status: 'in_progress',
       },
     });
-    await record('PLANNER_RESPONSE', 'pre-tool text', [
-      { name: 'run_command' },
-    ]);
     await peer.prompts[0]!.ctx.client.notify('session/update', {
       sessionId: 'native-session',
       update: {
@@ -1193,6 +1027,89 @@ describe('native ACP runtime', () => {
     });
     expect(events.filter((event) => event.kind === 'turn.result')).toHaveLength(
       1,
+    );
+  });
+
+  it('degrades stalled turns that produce no wire progress after the idle timeout and resets the timer on updates', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const instance = create();
+    await instance.start();
+    const admission = await submitted(instance.submit({ text: 'STALLED' }));
+    await waitPrompts(1);
+
+    // Wire activity resets the inactivity watchdog.
+    vi.advanceTimersByTime(ACP_TURN_IDLE_TIMEOUT_MS - 1_000);
+    await peer.prompts[0]!.ctx.client.notify('session/update', {
+      sessionId: 'native-session',
+      update: {
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'still alive' },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistant.reasoning',
+          text: 'still alive',
+        }),
+      ),
+    );
+
+    vi.advanceTimersByTime(ACP_TURN_IDLE_TIMEOUT_MS - 1_000);
+    expect(
+      states.some(
+        (state) => state.kind === 'status' && state.status === 'degraded',
+      ),
+    ).toBe(false);
+
+    // After a full idle window with no wire updates, the watchdog triggers transportLost().
+    vi.advanceTimersByTime(1_000);
+    await expect(admission.submission.settled).resolves.toEqual({
+      kind: 'failed',
+      error: expect.objectContaining({
+        message: expect.stringContaining('timed out'),
+      }),
+    });
+    await vi.waitFor(() =>
+      expect(states).toContainEqual(
+        expect.objectContaining({ kind: 'status', status: 'degraded' }),
+      ),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ kind: 'turn.ended', status: 'interrupted' }),
+    );
+  });
+
+  it('does not postpone the inactivity watchdog on periodic local submits when no wire progress arrives', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const instance = create();
+    await instance.start();
+    const first = await submitted(instance.submit({ text: 'STALLED-1' }));
+    await waitPrompts(1);
+
+    // Periodic local submits (e.g. cron) with zero inbound wire frames must not
+    // reset the watchdog indefinitely.
+    vi.advanceTimersByTime(ACP_TURN_IDLE_TIMEOUT_MS / 2);
+    const second = await submitted(instance.submit({ text: 'STALLED-2' }));
+    await waitPrompts(2);
+    vi.advanceTimersByTime(ACP_TURN_IDLE_TIMEOUT_MS / 2);
+
+    await expect(first.submission.settled).resolves.toEqual({
+      kind: 'failed',
+      error: expect.objectContaining({
+        message: expect.stringContaining('timed out'),
+      }),
+    });
+    await expect(second.submission.settled).resolves.toEqual({
+      kind: 'failed',
+      error: expect.objectContaining({
+        message: expect.stringContaining('timed out'),
+      }),
+    });
+    await vi.waitFor(() =>
+      expect(states).toContainEqual(
+        expect.objectContaining({ kind: 'status', status: 'degraded' }),
+      ),
     );
   });
 
@@ -1303,67 +1220,12 @@ describe('native ACP runtime', () => {
     expect(endedAt).toBeGreaterThan(completedAt);
   });
 
-  it('flushes anonymous messages before each turn.ended when prompt groups overlap', async () => {
-    const instance = create();
-    await instance.start();
-    const first = await submitted(instance.submit({ text: 'ANON-A' }));
-    const second = await submitted(instance.submit({ text: 'ANON-B' }));
-    await waitPrompts(2);
-    await input('ANON-A');
-    const client = peer.prompts[0]!.ctx.client;
-    await client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'answer A' },
-      },
-    });
-    await record('PLANNER_RESPONSE', 'answer A');
-    await input('ANON-B');
-    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
-    await expect(first.submission.settled).resolves.toEqual({
-      kind: 'completion',
-      completion: { status: 'completed', resultText: 'answer A' },
-    });
-    await client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'answer B' },
-      },
-    });
-    await record('PLANNER_RESPONSE', 'answer B');
-    peer.prompts[1]!.result.resolve({ stopReason: 'end_turn' });
-    await expect(second.submission.settled).resolves.toEqual({
-      kind: 'completion',
-      completion: { status: 'completed', resultText: 'answer B' },
-    });
-
-    const timeline = events
-      .filter(
-        (event) =>
-          event.kind === 'assistant.message' || event.kind === 'turn.ended',
-      )
-      .map((event) =>
-        event.kind === 'assistant.message'
-          ? `message:${event.text}`
-          : `ended:${event.status}`,
-      );
-    expect(timeline).toEqual([
-      'message:answer A',
-      'ended:completed',
-      'message:answer B',
-      'ended:completed',
-    ]);
-  });
-
   it('does not emit token.usage when PromptResponse carries per-turn usage', async () => {
     const instance = create();
     await instance.start();
     const admission = await submitted(instance.submit({ text: 'USAGE-WIRE' }));
     await waitPrompts(1);
-    await input('USAGE-WIRE');
-    await record('PLANNER_RESPONSE', 'usage answer');
+    await say('usage answer');
     peer.prompts[0]!.result.resolve({
       stopReason: 'end_turn',
       usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
@@ -1381,8 +1243,6 @@ describe('native ACP runtime', () => {
     const admission = await submitted(instance.submit({ text: 'CMD-FAIL' }));
     await waitPrompts(1);
     const client = peer.prompts[0]!.ctx.client;
-    await input('CMD-FAIL');
-    await record('PLANNER_RESPONSE', '', [{ name: 'run_command' }]);
     await client.notify('session/update', {
       sessionId: 'native-session',
       update: {
@@ -1410,10 +1270,8 @@ describe('native ACP runtime', () => {
         ],
       },
     });
+    await say('Handled exit 1');
     peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(events.some((event) => event.kind === 'turn.result')).toBe(false);
-    await record('PLANNER_RESPONSE', 'Handled exit 1');
     await expect(admission.submission.settled).resolves.toEqual({
       kind: 'completion',
       completion: { status: 'completed', resultText: 'Handled exit 1' },

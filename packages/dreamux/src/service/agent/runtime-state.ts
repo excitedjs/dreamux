@@ -71,6 +71,15 @@ export class AgentRuntimeStateStore {
   private lastRuntimeStatus: AgentRuntimeStatus | null = null;
 
   /**
+   * Synchronously tracks whether the active generation has already reported a
+   * degraded/session-lost state on its current lease, even while its durable
+   * identity write is still in flight. This eliminates the persistence-lag
+   * window where a submission could otherwise hit a freshly dead runtime
+   * before `lastRuntimeStatus` commits.
+   */
+  private runtimeDegraded = false;
+
+  /**
    * Immutable once set at construction. Used only for error-message text
    * (`AgentRuntimeStateLeaseRevoked`/`AgentRuntimeSessionIdInvalid`) — the
    * live identity itself is read from `this.store`, never kept here as a
@@ -105,6 +114,14 @@ export class AgentRuntimeStateStore {
   }
 
   /**
+   * True once the current generation has reported `degraded` or `session_lost`,
+   * including while the durable identity write is still in flight.
+   */
+  isRuntimeDegraded(): boolean {
+    return this.runtimeDegraded || this.lastRuntimeStatus === 'degraded';
+  }
+
+  /**
    * Merge a patch onto the identity, or compute one from the current value —
    * a lease re-check or a recovered worktree needs the store's own serialized
    * read to decide what to write, never a snapshot held before calling.
@@ -126,6 +143,7 @@ export class AgentRuntimeStateStore {
    */
   leaseRuntimeGeneration(): AgentRuntimeGenerationLease {
     this.currentLease += 1;
+    this.runtimeDegraded = false;
     const lease = this.currentLease;
     return {
       state: {
@@ -144,6 +162,7 @@ export class AgentRuntimeStateStore {
   revokeRuntimeGeneration(): void {
     this.currentLease += 1;
     this.lastRuntimeStatus = null;
+    this.runtimeDegraded = false;
   }
 
   private publish(
@@ -158,6 +177,12 @@ export class AgentRuntimeStateStore {
     if (update.kind === 'session' && update.sessionId.length === 0) {
       throw new AgentRuntimeSessionIdInvalid(this.entityName);
     }
+    if (
+      (update.kind === 'status' && update.status === 'degraded') ||
+      update.kind === 'session_lost'
+    ) {
+      this.runtimeDegraded = true;
+    }
     return this.store
       .update(() => {
         // Re-check inside `change`: a lease can be revoked while this write
@@ -170,7 +195,10 @@ export class AgentRuntimeStateStore {
         return identityPatch(update);
       })
       .then(() => {
-        if (update.kind === 'status') this.lastRuntimeStatus = update.status;
+        if (lease !== this.currentLease) return;
+        if (update.kind === 'status') {
+          this.lastRuntimeStatus = update.status;
+        }
       });
   }
 }

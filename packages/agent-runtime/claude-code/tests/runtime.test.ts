@@ -1087,7 +1087,7 @@ describe('ClaudeCodeRuntime admission and stop convergence', () => {
     expect(h.nativeEnds.map((event) => event.status)).toEqual(['interrupted']);
   });
 
-  it('does not mark an early child exit ready, and resumes the same identity for subsequent input', async () => {
+  it('marks an early child exit degraded without respawning internally, letting a fresh generation resume the same identity', async () => {
     const h = new Harness();
     h.behavior.onSubmit = (session) =>
       session.fail(new Error('exit before write acknowledgement'));
@@ -1105,7 +1105,23 @@ describe('ClaudeCodeRuntime admission and stop convergence', () => {
     });
     expect(h.nativeEnds.map((event) => event.status)).toEqual(['failed']);
     delete h.behavior.onSubmit;
-    const next = await runtime.submit({ text: 'next input' });
+    await expect(runtime.submit({ text: 'next input' })).resolves.toMatchObject(
+      {
+        status: 'failed',
+        error: expect.objectContaining({
+          message: 'claude-code runtime is not ready',
+        }),
+      },
+    );
+    expect(h.sessions).toHaveLength(1);
+
+    // Core replaces the degraded generation with a new runtime resuming the same identity.
+    await runtime.stop();
+    const replacement = await tracked(
+      h.createRuntime({ sessionId: 'existing-native-session' }),
+    );
+    await replacement.start();
+    const next = await replacement.submit({ text: 'next input' });
     if (next.status !== 'submitted') throw new Error('expected submitted');
     await expect(next.submission.settled).resolves.toMatchObject({
       kind: 'completion',
@@ -1120,12 +1136,8 @@ describe('ClaudeCodeRuntime admission and stop convergence', () => {
     });
   });
 
-  it('waits for admission awaiting durable session publication and prevents its later write', async () => {
+  it('prevents writes when stop interrupts start while durable session publication is pending', async () => {
     const h = new Harness();
-    const runtime = await tracked(h.createRuntime());
-    await runtime.start();
-    h.sessions[0]!.fail(new Error('restart required'));
-    await drain();
     let releasePublish!: () => void;
     const publication = new Promise<void>((resolve) => {
       releasePublish = resolve;
@@ -1142,7 +1154,8 @@ describe('ClaudeCodeRuntime admission and stop convergence', () => {
       }
       await publish(update);
     };
-    const admission = runtime.submit({ text: 'waiting for persistence' });
+    const runtime = await tracked(h.createRuntime());
+    const starting = runtime.start();
     await publishing;
     let stopReturned = false;
     const stopping = runtime.stop().then(() => {
@@ -1150,15 +1163,94 @@ describe('ClaudeCodeRuntime admission and stop convergence', () => {
     });
     await drain();
     expect(stopReturned).toBe(false);
-    expect(h.sessions[1]!.isAlive()).toBe(false);
+    expect(h.sessions[0]!.isAlive()).toBe(false);
+    const lateSubmit = await runtime.submit({
+      text: 'waiting for persistence',
+    });
+    expect(lateSubmit).toEqual({ status: 'stopped' });
     releasePublish();
+    await expect(starting).rejects.toThrow();
     await stopping;
-    await expect(admission).resolves.toEqual({ status: 'stopped' });
-    expect(h.sessions[1]!.submits).toEqual([]);
+    expect(stopReturned).toBe(true);
+    expect(h.sessions[0]!.submits).toEqual([]);
     expect(h.stateCalls.at(-1)).toMatchObject({
       kind: 'status',
       status: 'stopped',
     });
+  });
+
+  it('publishes degraded synchronously on unexpected child exit before session.stop() finishes', async () => {
+    const h = new Harness();
+    const runtime = await tracked(h.createRuntime());
+    await runtime.start();
+    let releaseStop!: () => void;
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    const session = h.sessions[0]!;
+    const origStop = session.stop.bind(session);
+    session.stop = async () => {
+      await stopGate;
+      return origStop();
+    };
+
+    session.fail(new Error('unexpected SIGKILL'));
+    // Without waiting for session.stop() to finish, degraded must already have
+    // been published synchronously so Core can trigger recovery immediately.
+    expect(h.stateCalls).toContainEqual(
+      expect.objectContaining({
+        kind: 'status',
+        status: 'degraded',
+      }),
+    );
+
+    const stopping = runtime.stop();
+    releaseStop();
+    await stopping;
+  });
+
+  it('rejects start() when the resident child exits while ready publication is pending', async () => {
+    const h = new Harness();
+    let releaseReady!: () => void;
+    const readyGate = new Promise<void>((resolve) => {
+      releaseReady = resolve;
+    });
+    let notifyReady!: () => void;
+    const readyPending = new Promise<void>((resolve) => {
+      notifyReady = resolve;
+    });
+    const publish = h.state.publish;
+    h.state.publish = async (update) => {
+      if (update.kind === 'status' && update.status === 'ready') {
+        notifyReady();
+        await readyGate;
+      }
+      await publish(update);
+    };
+    const runtime = await tracked(
+      h.createRuntime({ sessionId: 'existing-session' }),
+    );
+    const starting = runtime.start();
+    await readyPending;
+
+    h.sessions[0]!.fail(new Error('exited during ready publish'));
+    expect(h.stateCalls).toContainEqual(
+      expect.objectContaining({
+        kind: 'status',
+        status: 'degraded',
+      }),
+    );
+
+    releaseReady();
+    await expect(starting).rejects.toThrow('claude resident child exited');
+    await expect(runtime.submit({ text: 'after exit' })).resolves.toMatchObject(
+      {
+        status: 'failed',
+        error: expect.objectContaining({
+          message: 'claude-code runtime is not ready',
+        }),
+      },
+    );
   });
 });
 

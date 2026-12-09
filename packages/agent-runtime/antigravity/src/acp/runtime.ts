@@ -27,19 +27,15 @@ import { RuntimeStateFence, SupervisedChild } from '@excitedjs/dreamux-utils';
 
 import type { AntigravityConfig } from '../config.js';
 import type { AntigravityRuntimeOptions } from '../runtime-options.js';
-import {
-  antigravityTranscriptPath,
-  resolveAntigravityNativeRoots,
-} from '../paths.js';
-import { LiveTranscript } from '../transcript/live.js';
-import { userInputText, type NativeRecord } from '../transcript/records.js';
 import { AcpActivity } from './activity.js';
+
+/** Per-turn wire-inactivity timeout (ms) before reaping a stalled ACP child. */
+export const ACP_TURN_IDLE_TIMEOUT_MS = 600_000;
 
 type Terminal = PromptResponse['stopReason'];
 
 interface Prompt {
   params: PromptRequest;
-  inputText: string;
   admission: Promise<RuntimeAdmission>;
   admit: (value: RuntimeAdmission) => void;
   settled: Promise<RuntimeSubmissionSettlement>;
@@ -47,19 +43,11 @@ interface Prompt {
   terminal: Promise<Terminal | null>;
   end: (value: Terminal | null) => void;
   writeStarted: boolean;
+  writeSeq: number;
   admitted: boolean;
   finished: boolean;
-  group: NativeGroup | null;
   response: Terminal | null;
   responseOrder: number;
-}
-
-interface NativeGroup {
-  members: Prompt[];
-  text: string | null;
-  hasResponse: boolean;
-  hasTool: boolean;
-  closed: boolean;
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -90,12 +78,8 @@ export class AcpRuntime implements AgentRuntime {
   private startTask: Promise<AgentRuntimeStartOutcome> | null = null;
   private stopTask: Promise<void> | null = null;
   private readonly prompts = new Map<PromptRequest, Prompt>();
-  private readonly groups = new Set<NativeGroup>();
-  private group: NativeGroup | null = null;
-  private transcript: LiveTranscript | null = null;
-  private transcriptTimer: NodeJS.Timeout | null = null;
-  private readingTranscript = false;
-  private readTranscriptAgain = false;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private writeSeq = 0;
   private responseOrder = 0;
 
   constructor(
@@ -204,7 +188,11 @@ export class AcpRuntime implements AgentRuntime {
                 : undefined;
             if (this.stopped || this.fence.isFenced)
               throw new Error('Antigravity ACP runtime is stopped');
-            if (prompt) prompt.writeStarted = true;
+            if (prompt) {
+              prompt.writeStarted = true;
+              prompt.writeSeq = ++this.writeSeq;
+              this.activity.notePromptWritten(prompt.writeSeq);
+            }
             await writer.write(message);
             if (prompt) this.admit(prompt);
           },
@@ -303,14 +291,6 @@ export class AcpRuntime implements AgentRuntime {
           this.assertRunning();
         }
       }
-      const env = { ...process.env, ...this.context.config.extra_env };
-      this.transcript = await LiveTranscript.open(
-        antigravityTranscriptPath(
-          resolveAntigravityNativeRoots(env),
-          this.sessionId,
-        ),
-      );
-      this.assertRunning();
       await this.publishStatus('ready');
       this.assertRunning();
       if (
@@ -321,10 +301,6 @@ export class AcpRuntime implements AgentRuntime {
         throw new Error('Antigravity ACP exited during startup');
       }
       this.ready = true;
-      this.transcriptTimer = setInterval(() => {
-        void this.readTranscript();
-      }, 100);
-      this.transcriptTimer.unref();
       return { continuity: prior === null ? 'fresh' : 'resumed' };
     } catch (error) {
       this.connection?.close(error);
@@ -352,7 +328,6 @@ export class AcpRuntime implements AgentRuntime {
     };
     const prompt: Prompt = {
       params,
-      inputText: input.text,
       admission: admission.promise,
       admit: admission.resolve,
       settled: settlement.promise,
@@ -360,13 +335,16 @@ export class AcpRuntime implements AgentRuntime {
       terminal: terminal.promise,
       end: terminal.resolve,
       writeStarted: false,
+      writeSeq: 0,
       admitted: false,
       finished: false,
-      group: null,
       response: null,
       responseOrder: 0,
     };
     this.prompts.set(params, prompt);
+    // Start the watchdog on the first pending prompt without letting periodic
+    // local submissions (e.g. cron) infinitely extend a stalled turn.
+    this.ensureIdleTimer();
     const request = this.connection.agent.request('session/prompt', params);
     void request.then(
       (response) => this.onTerminal(prompt, response),
@@ -397,8 +375,8 @@ export class AcpRuntime implements AgentRuntime {
       notification.sessionId !== this.sessionId
     )
       return;
+    if (this.prompts.size > 0) this.resetIdleTimer();
     this.activity.update(notification);
-    void this.readTranscript();
   }
 
   private onTerminal(prompt: Prompt, response: PromptResponse): void {
@@ -423,125 +401,58 @@ export class AcpRuntime implements AgentRuntime {
     if (!prompt.admitted) return;
     prompt.response = reason;
     prompt.responseOrder = ++this.responseOrder;
-    void this.readTranscript();
-  }
-
-  private async readTranscript(): Promise<void> {
-    if (!this.ready || !this.transcript) return;
-    if (this.readingTranscript) {
-      this.readTranscriptAgain = true;
+    // Only `end_turn` can represent an early handoff into a concurrent prompt.
+    // A confirmed non-`end_turn` stop reason settles immediately if another
+    // written prompt is still pending, so a later `end_turn` cannot overwrite
+    // cancellation or failure; when no written prompt remains open, it settles
+    // the whole handed-off wave together.
+    if (reason !== 'end_turn') {
+      const written = this.writtenPrompts();
+      const remaining = written.filter((item) => item !== prompt);
+      if (remaining.some((item) => item.response === null)) {
+        const minRemainingWriteSeq = Math.min(
+          ...remaining.map((item) => item.writeSeq),
+        );
+        const completion = this.activity.finishPartialTurn(
+          reason,
+          minRemainingWriteSeq,
+        );
+        this.finish(
+          prompt,
+          completion === null
+            ? { kind: 'stopped' }
+            : { kind: 'completion', completion },
+          reason,
+        );
+      } else {
+        this.finishNativeTerminal(written, reason);
+      }
+      this.syncIdleTimer(true);
       return;
     }
-    this.readingTranscript = true;
-    try {
-      do {
-        this.readTranscriptAgain = false;
-        const records = await this.transcript.read();
-        if (!this.ready || this.stopped) return;
-        for (const { record } of records) this.observeRecord(record);
-        this.completeGroups();
-      } while (this.readTranscriptAgain);
-      for (const prompt of this.prompts.values()) {
-        const reason = prompt.response;
-        if (prompt.group !== null || reason === null || reason === 'end_turn')
-          continue;
-        if (this.prompts.size === 1) this.activity.finishMessages();
-        this.finishNativeTerminal([prompt], reason, null);
-      }
-      this.completeGroups();
-    } catch (error) {
-      this.transportLost(asError(error));
-    } finally {
-      this.readingTranscript = false;
-    }
+    this.maybeFinishWave();
+    this.syncIdleTimer(true);
   }
 
-  private observeRecord(record: NativeRecord): void {
-    if (record.type === 'USER_INPUT') {
-      // The SDK serializes the native stdin writes; agy's transcript records
-      // the resulting inputs in native order, including duplicate text.
-      const input = userInputText(record);
-      const pending = [...this.prompts.values()].find(
-        (prompt) => prompt.writeStarted && prompt.group === null,
-      );
-      if (!pending || input !== pending.inputText) {
-        throw new Error(
-          'Antigravity ACP transcript input does not match the native write order',
-        );
-      }
-      if (this.group?.hasResponse) {
-        this.group.closed = true;
-        this.group = null;
-      }
-      if (!this.group) {
-        this.group = {
-          members: [],
-          text: null,
-          hasResponse: false,
-          hasTool: false,
-          closed: false,
-        };
-        this.groups.add(this.group);
-      }
-      pending.group = this.group;
-      this.group.members.push(pending);
-      return;
-    }
-    if (record.type === 'PLANNER_RESPONSE' && this.group) {
-      if (record.toolCalls?.length) {
-        this.group.text = null;
-        this.group.hasResponse = false;
-        this.group.hasTool = true;
-      } else if (record.status === 'DONE') {
-        this.group.text = record.content || null;
-        this.group.hasResponse = true;
-      }
-    }
+  private writtenPrompts(): Prompt[] {
+    return [...this.prompts.values()].filter((prompt) => prompt.writeStarted);
   }
 
-  private completeGroups(): void {
-    for (const group of this.groups) {
-      if (group.members.some((prompt) => prompt.response === null)) continue;
-      const selected = group.members.reduce((latest, prompt) =>
-        prompt.responseOrder > latest.responseOrder ? prompt : latest,
-      );
-      const reason = selected.response!;
-      if (
-        reason === 'end_turn' &&
-        !group.closed &&
-        this.activity.hasRunningTools()
-      )
-        continue;
-      if (reason === 'end_turn' && !group.hasResponse) {
-        const unmatched = [...this.prompts.values()].some(
-          (prompt) => prompt.group === null,
-        );
-        // A cancelled native permission can finish with a failed tool and no
-        // post-tool planner response. Its final reply is empty, not the text
-        // attached to the earlier tool call.
-        if (
-          !group.hasTool ||
-          !this.activity.hasFailedTools() ||
-          unmatched ||
-          this.groups.size !== 1
-        )
-          continue;
-      }
-      this.groups.delete(group);
-      if (this.group === group) this.group = null;
-      if (this.prompts.size === group.members.length)
-        this.activity.finishMessages();
-      if (group.hasTool) this.activity.clearFailedTools();
-      this.finishNativeTerminal(group.members, reason, group.text);
-    }
+  private maybeFinishWave(): void {
+    const written = this.writtenPrompts();
+    if (written.length === 0) return;
+    if (written.some((prompt) => prompt.response === null)) return;
+    const selected = written.reduce((latest, prompt) =>
+      prompt.responseOrder > latest.responseOrder ? prompt : latest,
+    );
+    this.finishNativeTerminal(written, selected.response!);
   }
 
   private finishNativeTerminal(
     members: readonly Prompt[],
     reason: Terminal,
-    resultText: string | null,
   ): void {
-    const completion = this.activity.finishTurn(reason, resultText);
+    const completion = this.activity.finishTurn(reason);
     for (const member of members)
       this.finish(
         member,
@@ -558,18 +469,57 @@ export class AcpRuntime implements AgentRuntime {
     // Node has not yet invoked its stdio callback.
     if (error instanceof RequestError && prompt.writeStarted)
       this.admit(prompt);
-    if (prompt.group && this.ready && !this.stopped) {
-      this.transportLost(error);
-      return;
-    }
-    if (!prompt.admitted) {
+    const wasAdmitted = prompt.admitted;
+    if (!wasAdmitted) {
       prompt.admit(
         prompt.writeStarted
           ? { status: 'ambiguous', error }
           : { status: 'failed', error },
       );
     }
+    if (!this.ready || this.stopped || !prompt.writeStarted) {
+      this.finish(prompt, { kind: 'failed', error }, null);
+      this.syncIdleTimer(error instanceof RequestError);
+      return;
+    }
+    const otherWritten = this.writtenPrompts().filter(
+      (item) => item !== prompt,
+    );
+    const otherOpen = otherWritten.some((item) => item.response === null);
+    if (otherOpen) {
+      // Another written prompt is still active (e.g. a second prompt rejected
+      // while the first is waiting on permission, or an earlier prompt failed
+      // while a later prompt continues): fail only this prompt, keep the
+      // active turn open, and discard any prefix emitted before the earliest
+      // remaining wave member began writing.
+      const minRemainingWriteSeq = Math.min(
+        ...otherWritten.map((item) => item.writeSeq),
+      );
+      this.activity.discardTextBefore(minRemainingWriteSeq);
+      this.finish(prompt, { kind: 'failed', error }, null);
+      this.syncIdleTimer(error instanceof RequestError);
+      return;
+    }
+    if (otherWritten.length > 0) {
+      // Earlier written prompt(s) handed off with early `end_turn` into this
+      // prompt, which then failed with a JSON-RPC error: fail the whole wave
+      // rather than fabricating completion for the handed-off predecessors.
+      this.activity.finishFailed(error.message);
+      for (const item of otherWritten) {
+        this.finish(item, { kind: 'failed', error }, null);
+      }
+      this.finish(prompt, { kind: 'failed', error }, null);
+      this.syncIdleTimer(error instanceof RequestError);
+      return;
+    }
+    if (wasAdmitted) {
+      // Core only synthesizes `turn.ended` for non-`submitted` admissions, so
+      // an admitted sole prompt that fails with RequestError must close its
+      // live display card without emitting `turn.result`.
+      this.activity.finishFailed(error.message);
+    }
     this.finish(prompt, { kind: 'failed', error }, null);
+    this.syncIdleTimer(error instanceof RequestError);
   }
 
   private finish(
@@ -583,6 +533,36 @@ export class AcpRuntime implements AgentRuntime {
     prompt.end(terminal);
     prompt.settle(settlement);
     if (this.prompts.size === 0) this.activity.reset();
+  }
+
+  private ensureIdleTimer(): void {
+    if (this.idleTimer !== null) return;
+    this.resetIdleTimer();
+  }
+
+  private resetIdleTimer(): void {
+    this.clearIdleTimer();
+    if (!this.ready || this.stopped || this.prompts.size === 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.ready || this.stopped || this.prompts.size === 0) return;
+      this.transportLost(
+        new Error('Antigravity ACP turn timed out without wire progress'),
+      );
+    }, ACP_TURN_IDLE_TIMEOUT_MS);
+    this.idleTimer.unref();
+  }
+
+  private syncIdleTimer(wireProgress: boolean): void {
+    if (this.prompts.size === 0) this.clearIdleTimer();
+    else if (wireProgress) this.resetIdleTimer();
+    else this.ensureIdleTimer();
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer === null) return;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
   }
 
   async interrupt(): Promise<AgentRuntimeInterruptOutcome> {
@@ -616,7 +596,7 @@ export class AcpRuntime implements AgentRuntime {
     const wasReady = this.ready;
     this.stopped = true;
     this.ready = false;
-    if (this.transcriptTimer) clearInterval(this.transcriptTimer);
+    this.clearIdleTimer();
     this.convergePrompts();
     if (wasReady)
       this.context.events({
@@ -648,14 +628,14 @@ export class AcpRuntime implements AgentRuntime {
   private async terminateForFence(): Promise<void> {
     this.stopped = true;
     this.ready = false;
-    if (this.transcriptTimer) clearInterval(this.transcriptTimer);
+    this.clearIdleTimer();
     this.convergePrompts();
     this.connection?.close();
     await this.child?.stop();
   }
 
   private convergePrompts(): void {
-    for (const prompt of this.prompts.values()) {
+    for (const prompt of [...this.prompts.values()]) {
       if (!prompt.admitted) {
         prompt.admit(
           prompt.writeStarted
@@ -668,19 +648,23 @@ export class AcpRuntime implements AgentRuntime {
       }
       this.finish(prompt, { kind: 'stopped' }, null);
     }
-    this.groups.clear();
-    this.group = null;
     this.activity.reset();
   }
 
   private transportLost(error: Error): void {
     if (this.stopped || !this.ready) return;
     this.ready = false;
-    if (this.transcriptTimer) clearInterval(this.transcriptTimer);
-    for (const prompt of this.prompts.values())
-      this.onRequestError(prompt, error);
-    this.groups.clear();
-    this.group = null;
+    this.clearIdleTimer();
+    for (const prompt of [...this.prompts.values()]) {
+      if (!prompt.admitted) {
+        prompt.admit(
+          prompt.writeStarted
+            ? { status: 'ambiguous', error }
+            : { status: 'failed', error },
+        );
+      }
+      this.finish(prompt, { kind: 'failed', error }, null);
+    }
     this.activity.reset();
     this.context.events({
       kind: 'turn.ended',

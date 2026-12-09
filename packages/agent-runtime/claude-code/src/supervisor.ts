@@ -211,7 +211,7 @@ class LiveClaudeCodeSession implements ClaudeCodeSession {
 /**
  * The default factory: spawns the real `claude` binary. The returned session
  * exposes a `setOnExit` registration the runtime uses to react to an unexpected
- * child death (degrade + re-spawn next turn).
+ * child death (degrade and tear down so Core can replace the generation).
  */
 export function createDefaultClaudeCodeSession(
   spec: ClaudeCodeSessionSpec,

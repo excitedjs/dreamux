@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import type {
+  RuntimeAdmission,
+  RuntimeCompletion,
+  RuntimeSubmission,
+} from '@excitedjs/dreamux-types';
 
 export function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
@@ -57,5 +62,139 @@ export class EntityTurn implements Turn {
   settle(outcome: TurnOutcome): void {
     this.selectedOutcome = outcome;
     this.resolveSettled(outcome);
+  }
+}
+
+type ObservedRuntimeAdmission =
+  | { status: 'fulfilled'; admission: RuntimeAdmission }
+  | { status: 'rejected'; error: Error };
+
+function observeRuntimeAdmission(
+  admission: Promise<RuntimeAdmission>,
+): Promise<ObservedRuntimeAdmission> {
+  return admission.then(
+    (value) => ({ status: 'fulfilled', admission: value }),
+    (error: unknown) => ({ status: 'rejected', error: asError(error) }),
+  );
+}
+
+/**
+ * Entity-owned serialization for provider admission and retained `EntityTurn`
+ * convergence. Reporting policy stays in `AgentService`; this class tracks
+ * only the ordered admission queue and unsettled turns.
+ */
+export class TurnTracker {
+  private admissionContinuationTail: Promise<void> = Promise.resolve();
+  private readonly retainedTurns = new Set<EntityTurn>();
+
+  hasUnsettled(): boolean {
+    return [...this.retainedTurns].some((turn) => !turn.isSettled());
+  }
+
+  submit(
+    operation: () => Promise<RuntimeAdmission>,
+    onSettled: (
+      completion: RuntimeCompletion | null,
+      outcome: TurnOutcome,
+    ) => void,
+  ): Promise<TurnAdmission> {
+    let admission: Promise<RuntimeAdmission>;
+    try {
+      admission = operation();
+    } catch (error) {
+      return Promise.resolve({ status: 'ambiguous', error: asError(error) });
+    }
+    const observed = observeRuntimeAdmission(admission);
+    return this.enqueueContinuation(async () => {
+      const result = await observed;
+      if (result.status === 'rejected') {
+        return { status: 'ambiguous', error: result.error };
+      }
+      if (result.admission.status !== 'submitted') {
+        return result.admission;
+      }
+      const turn = this.attachSubmission(
+        result.admission.submission,
+        onSettled,
+      );
+      return { status: 'submitted', turn };
+    });
+  }
+
+  /**
+   * Wait for every admission continuation this entity has accepted. Admissions
+   * run strictly in order, so the tail covers everything enqueued before it,
+   * and the loop covers work enqueued while draining.
+   */
+  async drainAdmissions(): Promise<void> {
+    let tail: Promise<void>;
+    do {
+      tail = this.admissionContinuationTail;
+      await tail;
+    } while (this.admissionContinuationTail !== tail);
+  }
+
+  /** Prove runtime stop selected every accepted input before releasing ownership. */
+  async convergeRetained(entityName: string): Promise<void> {
+    await Promise.resolve();
+    const unsettled = [...this.retainedTurns].filter(
+      (turn) => !turn.isSettled(),
+    );
+    if (unsettled.length > 0) {
+      throw new Error(
+        `runtime stop returned with ${unsettled.length} unsettled submission(s) for ` +
+          `${entityName}: ${unsettled.map((turn) => turn.id).join(', ')}`,
+      );
+    }
+  }
+
+  private enqueueContinuation<T>(task: () => Promise<T>): Promise<T> {
+    const continuation = this.admissionContinuationTail.then(task, task);
+    this.admissionContinuationTail = continuation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return continuation;
+  }
+
+  private attachSubmission(
+    submission: RuntimeSubmission,
+    onSettled: (
+      completion: RuntimeCompletion | null,
+      outcome: TurnOutcome,
+    ) => void,
+  ): EntityTurn {
+    const turn = new EntityTurn();
+    this.retainedTurns.add(turn);
+    void submission.settled.then(
+      (settlement) => {
+        const completion =
+          settlement.kind === 'completion' ? settlement.completion : null;
+        const outcome: TurnOutcome =
+          settlement.kind === 'completion'
+            ? settlement.completion.status === 'completed'
+              ? {
+                  status: 'completed',
+                  resultText: settlement.completion.resultText,
+                }
+              : { status: 'failed', error: settlement.completion.error }
+            : settlement.kind === 'failed'
+              ? { status: 'failed', error: settlement.error }
+              : { status: 'stopped' };
+        turn.settle(outcome);
+        this.retainedTurns.delete(turn);
+        onSettled(completion, outcome);
+      },
+      (error: unknown) => {
+        const outcome: TurnOutcome = {
+          status: 'failed',
+          error: asError(error),
+        };
+        turn.settle(outcome);
+        this.retainedTurns.delete(turn);
+        onSettled(null, outcome);
+      },
+    );
+    return turn;
   }
 }

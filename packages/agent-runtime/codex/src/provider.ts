@@ -26,16 +26,13 @@ import { CodexRuntime } from './runtime.js';
  * Construction options for the built-in Codex provider. The runtime's host
  * contracts arrive on the NEUTRAL create context, not as factory hooks:
  * role-gated bundled skills arrive as neutral `skillSources`. Registration
- * identity is Core's: the provider carries no descriptor. The optional settings
- * here control restart backoff; this package constructs its native stdio
- * process and RPC client directly. The Codex home/auth pre-start check runs
- * unconditionally as part of `diagnostic.ts`'s doctor capability, not as a
- * runtime-start hook.
+ * identity is Core's: the provider carries no descriptor. The factory takes no
+ * options — degraded recovery is owned by Core `RuntimeGeneration`, and this
+ * package constructs its native stdio process and RPC client directly. The
+ * Codex home/auth pre-start check runs unconditionally as part of
+ * `diagnostic.ts`'s doctor capability, not as a runtime-start hook.
  */
-export interface CodexAgentRuntimeProviderOptions {
-  restartBackoffBaseMs?: number;
-  restartBackoffMaxMs?: number;
-}
+export type CodexAgentRuntimeProviderOptions = Record<string, never>;
 
 export function codexSystemPromptReplace(
   systemPrompt: AgentRuntimeSystemPrompt | undefined,
@@ -67,7 +64,7 @@ export function codexSystemPromptAppend(
  * opaque session id.
  */
 export function createCodexAgentRuntimeProvider(
-  options: CodexAgentRuntimeProviderOptions = {},
+  _options: CodexAgentRuntimeProviderOptions = {},
 ): AgentRuntimeProvider<DispatcherCodexConfig> {
   return {
     diagnostic: codexAgentRuntimeDiagnostic,
@@ -127,8 +124,6 @@ export function createCodexAgentRuntimeProvider(
         systemPromptReplace,
         systemPromptAppend,
         logger: context.logger,
-        restartBackoffBaseMs: options.restartBackoffBaseMs,
-        restartBackoffMaxMs: options.restartBackoffMaxMs,
       };
       return new CodexRuntime(context.identity, deps);
     },
