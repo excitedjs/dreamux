@@ -1,11 +1,14 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, type Hash } from 'node:crypto';
 import {
+  cp,
   lstat,
   mkdir,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
@@ -17,14 +20,23 @@ export interface SkillAddDirSource {
   readonly path: string;
 }
 
+/** How skill directories are populated inside the materialized `--add-dir` view. */
+export type SkillAddDirMaterialization = 'symlink' | 'copy';
+
+export interface SkillAdapterSkill {
+  name: string;
+  path: string;
+  digest?: string;
+}
+
 interface SkillAdapterSource {
   name: string;
   path: string;
-  skills: Array<{ name: string; path: string }>;
+  skills: SkillAdapterSkill[];
 }
 
 export interface SkillAdapterManifest {
-  version: 2;
+  version: 2 | 3;
   key: string;
   sources: SkillAdapterSource[];
 }
@@ -34,6 +46,7 @@ export interface MaterializeSkillAddDirOptions {
   readonly providerDir: string;
   readonly skillsSubdir: readonly string[];
   readonly sources: readonly SkillAddDirSource[];
+  readonly materialization?: SkillAddDirMaterialization | undefined;
   readonly beforePublish?: (() => void | Promise<void>) | undefined;
 }
 
@@ -47,17 +60,23 @@ const publications = new Map<string, Promise<void>>();
  * adapter root to pass to `--add-dir`, or `null` when `sources` is empty.
  *
  * The directory key hashes only the sorted unique `(name, path)` source roots,
- * so every runtime sharing the same skill roots reuses one directory. The
- * manifest records the skill directories under each root as they existed when
- * built; when an in-place package upgrade or custom root edits those children,
- * the next start atomically refreshes the same path rather than orphaning old
- * directories.
+ * so every runtime sharing the same skill roots reuses one directory.
+ *
+ * `materialization` defaults to `'symlink'` (manifest v2, Windows directory
+ * junctions, zero file-content hashing). `'copy'` dereferences and recursively
+ * copies each skill tree (manifest v3 with per-skill SHA-256 tree digests) so
+ * engines that reject symlinks escaping active workspace roots still discover
+ * every skill and refresh atomically in place on content edits or upgrades.
  */
 export async function materializeSkillAddDir(
   options: MaterializeSkillAddDirOptions,
 ): Promise<string | null> {
   if (options.sources.length === 0) return null;
-  const manifest = await readSkillAdapterManifest(options.sources);
+  const materialization = options.materialization ?? 'symlink';
+  const manifest = await readSkillAdapterManifest(
+    options.sources,
+    materialization,
+  );
   const root = join(
     options.cacheDir,
     options.providerDir,
@@ -70,27 +89,13 @@ export async function materializeSkillAddDir(
   const tmpRoot = `${root}.${randomUUID()}.tmp`;
   const tmpSkillsRoot = join(tmpRoot, ...options.skillsSubdir);
   try {
-    await mkdir(tmpSkillsRoot, { recursive: true });
-    const linkedNames = new Map<string, string>();
-    for (const source of manifest.sources) {
-      for (const skill of source.skills) {
-        const previous = linkedNames.get(skill.name);
-        if (previous !== undefined && previous !== skill.path) {
-          throw new Error(
-            `duplicate skill name ${JSON.stringify(skill.name)} from ` +
-              `${previous} and ${skill.path}`,
-          );
-        }
-        if (previous !== undefined) continue;
-        linkedNames.set(skill.name, skill.path);
-        // Directory junctions do not require Windows symlink privileges.
-        await symlink(
-          skill.path,
-          join(tmpSkillsRoot, skill.name),
-          process.platform === 'win32' ? 'junction' : 'dir',
-        );
-      }
-    }
+    // Copy mode already validated each tree while hashing in readSkillAdapterManifest.
+    await populateSkillEntries(
+      tmpSkillsRoot,
+      manifest.sources,
+      materialization,
+      false,
+    );
     await writeFile(
       join(tmpRoot, '.dreamux-skill-adapter.json'),
       `${JSON.stringify(manifest, null, 2)}\n`,
@@ -104,6 +109,20 @@ export async function materializeSkillAddDir(
     throw err;
   }
   return root;
+}
+
+/**
+ * Copy every skill directory from `sources` into `skillsRoot` as a real,
+ * dereferenced directory, enforcing the same source-resolution, duplicate-name,
+ * cycle-detection, and entry-type validation policy as `materializeSkillAddDir`
+ * in `'copy'` mode.
+ */
+export async function copySkillDirectories(
+  skillsRoot: string,
+  sources: readonly SkillAddDirSource[],
+): Promise<void> {
+  const resolved = await resolveSkillSources(sources);
+  await populateSkillEntries(skillsRoot, resolved, 'copy', true);
 }
 
 /**
@@ -149,11 +168,40 @@ export async function validateSkillAdapter(
   );
 }
 
-/** Read the current on-disk skill inventory and compute its version-2 manifest. */
+/**
+ * Read the current on-disk skill inventory and compute its manifest.
+ * `'symlink'` (default) emits version 2 without reading skill files; `'copy'`
+ * emits version 3 with a SHA-256 tree digest per skill.
+ */
 export async function readSkillAdapterManifest(
   sources: readonly SkillAddDirSource[],
+  materialization: SkillAddDirMaterialization = 'symlink',
 ): Promise<SkillAdapterManifest> {
+  const resolved = await resolveSkillSources(sources);
+  const key = skillAdapterKey(resolved);
+  if (materialization === 'symlink') {
+    return { version: 2, key, sources: resolved };
+  }
   const inventory = await Promise.all(
+    resolved.map(async (source) => ({
+      name: source.name,
+      path: source.path,
+      skills: await Promise.all(
+        source.skills.map(async (skill) => ({
+          name: skill.name,
+          path: skill.path,
+          digest: await hashSkillTree(skill.path),
+        })),
+      ),
+    })),
+  );
+  return { version: 3, key, sources: inventory };
+}
+
+async function resolveSkillSources(
+  sources: readonly SkillAddDirSource[],
+): Promise<SkillAdapterSource[]> {
+  return Promise.all(
     uniqueSkillSources(sources).map(async (source) => {
       const path = resolve(source.path);
       return {
@@ -163,7 +211,46 @@ export async function readSkillAdapterManifest(
       };
     }),
   );
-  return { version: 2, key: skillAdapterKey(inventory), sources: inventory };
+}
+
+async function populateSkillEntries(
+  skillsRoot: string,
+  sources: readonly SkillAdapterSource[],
+  materialization: SkillAddDirMaterialization,
+  validateCopyTrees: boolean,
+): Promise<void> {
+  await mkdir(skillsRoot, { recursive: true });
+  const seen = new Map<string, string>();
+  for (const source of sources) {
+    for (const skill of source.skills) {
+      const previous = seen.get(skill.name);
+      if (previous !== undefined && previous !== skill.path) {
+        throw new Error(
+          `duplicate skill name ${JSON.stringify(skill.name)} from ` +
+            `${previous} and ${skill.path}`,
+        );
+      }
+      if (previous !== undefined) continue;
+      seen.set(skill.name, skill.path);
+      const destination = join(skillsRoot, skill.name);
+      if (materialization === 'copy') {
+        if (validateCopyTrees) {
+          await walkSkillTree(skill.path);
+        }
+        await cp(skill.path, destination, {
+          recursive: true,
+          dereference: true,
+        });
+      } else {
+        // Directory junctions do not require Windows symlink privileges.
+        await symlink(
+          skill.path,
+          destination,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+      }
+    }
+  }
 }
 
 async function publishInOrder(
@@ -273,4 +360,46 @@ async function skillDirsInRoot(
     .filter((entry) => entry.isDirectory())
     .map((entry) => ({ name: entry.name, path: join(root, entry.name) }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+async function hashSkillTree(skillRoot: string): Promise<string> {
+  const hash = createHash('sha256');
+  await walkSkillTree(skillRoot, hash);
+  return hash.digest('hex');
+}
+
+async function walkSkillTree(skillRoot: string, hash?: Hash): Promise<void> {
+  const ancestors = new Set<string>([await realpath(skillRoot)]);
+  const walk = async (dir: string, relPrefix: string): Promise<void> => {
+    const names = (await readdir(dir)).sort((a, b) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    for (const name of names) {
+      const fullPath = join(dir, name);
+      const relPath = relPrefix === '' ? name : `${relPrefix}/${name}`;
+      const info = await stat(fullPath);
+      if (info.isDirectory()) {
+        const realDir = await realpath(fullPath);
+        if (ancestors.has(realDir)) {
+          throw new Error(`cyclic symlink detected in skill at ${fullPath}`);
+        }
+        hash?.update(`D\0${relPath}\0`);
+        ancestors.add(realDir);
+        try {
+          await walk(fullPath, relPath);
+        } finally {
+          ancestors.delete(realDir);
+        }
+      } else if (info.isFile()) {
+        if (hash !== undefined) {
+          const bytes = await readFile(fullPath);
+          hash.update(`F\0${relPath}\0${bytes.byteLength}\0`);
+          hash.update(bytes);
+        }
+      } else {
+        throw new Error(`unsupported filesystem entry in skill at ${fullPath}`);
+      }
+    }
+  };
+  await walk(skillRoot, '');
 }

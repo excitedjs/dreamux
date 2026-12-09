@@ -129,9 +129,14 @@ directly; operating-system libraries load only when a Windows operation runs.
   `TransactionalStoreOptions`).
 - **skill-add-dir** — shared, manifest-validated `--add-dir` skill cache
   materialization keyed by sorted unique `(name, path)` skill source roots
-  (`materializeSkillAddDir`, `readSkillAdapterManifest`,
-  `validateSkillAdapter`, `SkillAddDirSource`, `SkillAdapterManifest`,
-  `MaterializeSkillAddDirOptions`). Used by CLI providers (such as Claude Code
-  and Antigravity) to share one rebuildable `<cacheDir>/<providerDir>/skills/<key>`
-  view per skill-root set with atomic in-place refresh, per-root concurrent
-  publish serialization, and Windows directory junctions.
+  (`materializeSkillAddDir`, `copySkillDirectories`, `readSkillAdapterManifest`,
+  `validateSkillAdapter`, `SkillAddDirSource`, `SkillAddDirMaterialization`,
+  `SkillAdapterSkill`, `SkillAdapterManifest`, `MaterializeSkillAddDirOptions`).
+  Used by CLI providers (such as Claude Code and Antigravity) to share one
+  rebuildable `<cacheDir>/<providerDir>/skills/<key>` view per skill-root set
+  with atomic in-place refresh and per-root concurrent publish serialization.
+  `materialization` defaults to `'symlink'` (manifest v2 with Windows directory
+  junctions and no file-content hashing, used by Claude Code); `'copy'`
+  dereferences and recursively copies each skill tree with per-skill SHA-256
+  digests (manifest v3, used by Antigravity), and `copySkillDirectories` exposes
+  the same validated copy policy for per-runtime customization directories.

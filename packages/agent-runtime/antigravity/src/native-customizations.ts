@@ -3,6 +3,10 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { AgentRuntimeCreateContext } from '@excitedjs/dreamux-types';
+import {
+  copySkillDirectories,
+  materializeSkillAddDir,
+} from '@excitedjs/dreamux-utils';
 
 import type { AntigravityConfig } from './config.js';
 import {
@@ -10,10 +14,6 @@ import {
   antigravityRuntimeKey,
   type AntigravityRuntimeOptions,
 } from './runtime-options.js';
-import {
-  copyAntigravitySkills,
-  materializeAntigravitySkillCache,
-} from './skill-cache.js';
 
 /** Build default-agent customizations in provider cache, never user skill dirs. */
 export async function prepareNativeCustomizations(
@@ -34,9 +34,12 @@ async function materializeCustomizations(
   const needsPerRuntimeFiles =
     injectViaAddDir && (context.mcpServers.length > 0 || promptAppend !== '');
   if (!needsPerRuntimeFiles) {
-    return materializeAntigravitySkillCache({
+    return materializeSkillAddDir({
       cacheDir: context.paths.cacheDir(),
+      providerDir: 'antigravity',
+      skillsSubdir: ['.agents', 'skills'],
       sources: context.skillSources,
+      materialization: 'copy',
     });
   }
 
@@ -49,7 +52,7 @@ async function materializeCustomizations(
   const temporary = `${root}.${randomUUID()}.tmp`;
   const skillsRoot = join(temporary, '.agents', 'skills');
   try {
-    await copyAntigravitySkills(skillsRoot, context.skillSources);
+    await copySkillDirectories(skillsRoot, context.skillSources);
     if (context.mcpServers.length > 0) {
       const mcpServers = Object.fromEntries(
         context.mcpServers.map((server) => [
