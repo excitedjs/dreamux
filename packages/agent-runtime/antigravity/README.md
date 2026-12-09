@@ -38,16 +38,19 @@ provider never falls back to the other transport. Both transports launch with
 `--dangerously-skip-permissions` without setting `--sandbox`, and ACP cancels
 unexpected `session/request_permission` callbacks fail-fast.
 
-Both transports use agy's default agent, not a generated custom-agent. ACP
-receives prompt append and MCP descriptors natively and reuses one shared
-`<cacheDir>/antigravity/skills/<key>/.agents/skills/` view per `skillSources`
-root set through `--add-dir` (using the shared `materializeSkillAddDir` cache
-from `@excitedjs/dreamux-utils`, matching Claude Code); tmux and
+Both transports use agy's default agent, not a generated custom-agent. Because
+`agy` rejects skill symlinks whose resolved targets escape active workspace
+roots, this provider dereferences and copies each skill tree into its provider
+cache rather than symlinking it. ACP receives prompt append and MCP descriptors
+natively and reuses one shared, content-fingerprinted
+`<cacheDir>/antigravity/skills/<key>/.agents/skills/` copy per `skillSources`
+root set through `--add-dir` (refreshing atomically in place when skill contents
+change or when upgrading from a legacy symlink cache); tmux and
 structured-output `stream-json` launches that inject per-runtime MCP config or
-role rules materialize `.agents` under a per-runtime provider-cache directory
-through `--add-dir`. These additions preserve the user's existing native
-customizations and never write user skill directories. Native `disabledTools`
-is not emulated or blocked.
+role rules materialize copied skills alongside `.agents` files under a
+per-runtime provider-cache directory through `--add-dir`. These additions
+preserve the user's existing native customizations and never write user skill
+directories. Native `disabledTools` is not emulated or blocked.
 
 Both transports restore Core's opaque native conversation id exactly. ACP
 publishes a fresh id during start; default TUI conversations can be lazy, so a

@@ -1277,10 +1277,11 @@ the default TUI can create a conversation lazily, so tmux publishes a fresh id
 on first input before reporting admission. Both modes use agy's default agent.
 Core-selected skills, MCP descriptors, and append-only role instructions are
 materialized additively in provider cache or passed through ACP session setup
-(skills-only launches including ACP share `<cacheDir>/antigravity/skills/<key>`
-through `@excitedjs/dreamux-utils`'s `materializeSkillAddDir`, matching Claude
-Code, while per-runtime MCP/rules launches use `native-customizations/`); no
-custom-agent profile or user skill-directory write exists.
+(because `agy` rejects symlinks escaping active workspace roots, skills-only
+launches including ACP share a copy-based, content-fingerprinted
+`<cacheDir>/antigravity/skills/<key>` cache owned by the Antigravity provider,
+while per-runtime MCP/rules launches copy skills into `native-customizations/`);
+no custom-agent profile or user skill-directory write exists.
 Native `disabledTools` is not applied. Full native transcripts under
 `~/.gemini/antigravity-cli/brain/<conversation>/` supply live input/completion
 evidence and bounded cold activity reads. ACP tool, compaction, and
@@ -1302,6 +1303,7 @@ Source:
 
 - `/packages/agent-runtime/antigravity/src/provider.ts`
 - `/packages/agent-runtime/antigravity/src/native-customizations.ts`
+- `/packages/agent-runtime/antigravity/src/skill-cache.ts`
 - `/packages/agent-runtime/antigravity/src/tmux/runtime.ts`
 - `/packages/agent-runtime/antigravity/src/acp/runtime.ts`
 - `/packages/agent-runtime/antigravity/src/acp/activity.ts`

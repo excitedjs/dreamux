@@ -41,16 +41,18 @@ skills are injected at runtime by role and are never installed into a
 dispatcher workspace.
 
 The external Antigravity provider owns rebuildable `.agents` views below the
-host-supplied runtime cache directory: skills-only launches (including ACP)
+host-supplied runtime cache directory. Because `agy` rejects skill symlinks
+whose targets escape active workspace roots, Antigravity owns its own
+copy-based, content-fingerprinted skill cache rather than reusing Claude Code's
+symlink-based `materializeSkillAddDir`: skills-only launches (including ACP)
 share `<cacheDir>/antigravity/skills/<key>/.agents/skills/` per `skillSources`
-root set through the shared `materializeSkillAddDir` primitive in
-`@excitedjs/dreamux-utils` (matching Claude Code's
-`<cacheDir>/claude-code/skills/<key>/.claude/skills/`), while tmux and
+root set with SHA-256 tree digests for atomic in-place refresh, while tmux and
 structured-output `stream-json` launches that also carry per-runtime
 `mcp_config.json` or append-only role rules write a per-runtime
 `<cacheDir>/antigravity/native-customizations/dreamux-<runtimeKey>/.agents/`
-view. Either view is passed through `--add-dir`; no Dreamux custom-agent profile
-is written and user skill/global configuration directories are not edited.
+view with copied skill trees. Either view is passed through `--add-dir`; no
+Dreamux custom-agent profile is written and user skill/global configuration
+directories are not edited.
 Native conversations and full transcripts remain agy-owned under
 `~/.gemini/antigravity-cli/`, and Dreamux only reads the bound session's
 transcript. Antigravity launch logs live below the host-supplied runtime log
@@ -83,6 +85,7 @@ Source:
 - `/packages/dreamux-utils/src/skill-add-dir.ts`
 - `/packages/agent-runtime/claude-code/src/args.ts`
 - `/packages/agent-runtime/antigravity/src/native-customizations.ts`
+- `/packages/agent-runtime/antigravity/src/skill-cache.ts`
 - `/packages/agent-runtime/antigravity/src/paths.ts`
 - `/packages/agent-runtime/pi/src/paths.ts`
 

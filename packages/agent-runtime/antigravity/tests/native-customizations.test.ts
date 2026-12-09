@@ -1,11 +1,12 @@
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
-  readlink,
   rename,
   rm,
+  writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,8 +38,12 @@ describe('prepareNativeCustomizations', () => {
       true,
     );
     expect(await readdir(join(root, '.agents', 'skills'))).toEqual(['one']);
-    expect(await readlink(join(root, '.agents', 'skills', 'one'))).toBe(
-      firstSkill,
+    const copiedFirst = join(root, '.agents', 'skills', 'one');
+    const firstStat = await lstat(copiedFirst);
+    expect(firstStat.isDirectory()).toBe(true);
+    expect(firstStat.isSymbolicLink()).toBe(false);
+    await expect(readFile(join(copiedFirst, 'SKILL.md'), 'utf8')).resolves.toBe(
+      '---\nname: one\n---\n',
     );
     await expect(
       readdir(join(dir, 'cache', 'antigravity', 'native-customizations')),
@@ -47,14 +52,28 @@ describe('prepareNativeCustomizations', () => {
       readdir(join(dir, '.gemini', 'config', 'agents')),
     ).rejects.toMatchObject({ code: 'ENOENT' });
 
+    await writeFile(
+      join(firstSkill, 'SKILL.md'),
+      '---\nname: one\ndescription: "edited"\n---\n',
+    );
+    const updated = await prepareNativeCustomizations(context);
+    expect(updated.skillAddDir).toBe(root);
+    await expect(readFile(join(copiedFirst, 'SKILL.md'), 'utf8')).resolves.toBe(
+      '---\nname: one\ndescription: "edited"\n---\n',
+    );
+
     const renamed = join(dir, 'sources', 'two');
     await rename(firstSkill, renamed);
     const refreshed = await prepareNativeCustomizations(context);
     expect(refreshed.skillAddDir).toBe(root);
     expect(await readdir(join(root, '.agents', 'skills'))).toEqual(['two']);
-    expect(await readlink(join(root, '.agents', 'skills', 'two'))).toBe(
-      renamed,
-    );
+    const copiedSecond = join(root, '.agents', 'skills', 'two');
+    const secondStat = await lstat(copiedSecond);
+    expect(secondStat.isDirectory()).toBe(true);
+    expect(secondStat.isSymbolicLink()).toBe(false);
+    await expect(
+      readFile(join(copiedSecond, 'SKILL.md'), 'utf8'),
+    ).resolves.toBe('---\nname: one\ndescription: "edited"\n---\n');
   });
 
   it('adds per-runtime tmux MCP config and role rules in native-customizations cache', async () => {
@@ -96,6 +115,13 @@ describe('prepareNativeCustomizations', () => {
     );
     expect(rule).toBe('---\ntrigger: always_on\n---\nrole instruction\n');
     expect(rule).not.toContain('disabledTools');
+    const copiedSkill = join(root, '.agents', 'skills', 'one');
+    const copiedStat = await lstat(copiedSkill);
+    expect(copiedStat.isDirectory()).toBe(true);
+    expect(copiedStat.isSymbolicLink()).toBe(false);
+    await expect(readFile(join(copiedSkill, 'SKILL.md'), 'utf8')).resolves.toBe(
+      '---\nname: one\n---\n',
+    );
   });
 
   it('adds per-runtime MCP config and role rules in provider cache for outputSchema even under ACP config', async () => {
@@ -156,6 +182,7 @@ async function fixture() {
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const firstSkill = join(dir, 'sources', 'one');
   await mkdir(firstSkill, { recursive: true });
+  await writeFile(join(firstSkill, 'SKILL.md'), '---\nname: one\n---\n');
   const context: AgentRuntimeCreateContext<
     ReturnType<typeof defaultAntigravityConfig>
   > = {
