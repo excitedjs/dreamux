@@ -362,14 +362,14 @@ describe('native ACP runtime', () => {
     });
   });
 
-  it('opts hyphenated and multi-server catalogs into eager loading on session/new and session/load, and omits _meta when empty', async () => {
+  it('opts hyphenated and multi-server catalogs into eager loading on session/new without forceAllToolsEager', async () => {
     const servers = [
       { name: 'team', command: 'dreamux', args: ['mcp'] },
       { name: 'channel-feishu', command: 'dreamux', args: ['mcp'] },
       { name: 'teammate', command: 'dreamux', args: ['mcp'] },
     ];
-    const fresh = create(null, {}, { mcpServers: servers });
-    await fresh.start();
+    const instance = create(null, {}, { mcpServers: servers });
+    await instance.start();
     expect(peer.setup).toMatchObject({
       _meta: {
         antigravity: {
@@ -377,18 +377,20 @@ describe('native ACP runtime', () => {
         },
       },
     });
-    expect(
-      (peer.setup as { _meta?: { antigravity?: Record<string, unknown> } })
-        ._meta?.antigravity,
-    ).not.toHaveProperty('forceAllToolsEager');
-    await fresh.stop();
-    peer.close();
+    expect(peer.setup).not.toHaveProperty(
+      '_meta.antigravity.forceAllToolsEager',
+    );
+  });
 
-    peer = new FakeAgy();
+  it('opts hyphenated and multi-server catalogs into eager loading on session/load', async () => {
+    const servers = [
+      { name: 'team', command: 'dreamux', args: ['mcp'] },
+      { name: 'channel-feishu', command: 'dreamux', args: ['mcp'] },
+      { name: 'teammate', command: 'dreamux', args: ['mcp'] },
+    ];
     peer.loadId = 'resumed-session';
-    mock.current = peer;
-    const resumed = create('resumed-session', {}, { mcpServers: servers });
-    await resumed.start();
+    const instance = create('resumed-session', {}, { mcpServers: servers });
+    await instance.start();
     expect(peer.setup).toMatchObject({
       sessionId: 'resumed-session',
       _meta: {
@@ -397,13 +399,11 @@ describe('native ACP runtime', () => {
         },
       },
     });
-    await resumed.stop();
-    peer.close();
+  });
 
-    peer = new FakeAgy();
-    mock.current = peer;
-    const promptOnly = create(null, {}, { prompt: true, mcpServers: [] });
-    await promptOnly.start();
+  it('keeps only systemPrompt.append under _meta.antigravity when mcpServers is empty', async () => {
+    const instance = create(null, {}, { prompt: true, mcpServers: [] });
+    await instance.start();
     expect(peer.setup).toEqual({
       cwd: root,
       mcpServers: [],
@@ -413,13 +413,11 @@ describe('native ACP runtime', () => {
         },
       },
     });
-    await promptOnly.stop();
-    peer.close();
+  });
 
-    peer = new FakeAgy();
-    mock.current = peer;
-    const empty = create(null, {}, { mcpServers: [] });
-    await empty.start();
+  it('omits _meta when both systemPrompt.append and mcpServers are empty', async () => {
+    const instance = create(null, {}, { mcpServers: [] });
+    await instance.start();
     expect(peer.setup).toEqual({
       cwd: root,
       mcpServers: [],
