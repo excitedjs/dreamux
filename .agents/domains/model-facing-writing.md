@@ -75,7 +75,7 @@ The same applies to TeamLeader skills and caller-specific MCP descriptions.
 Before adding a rule, verify the real tool projection in source:
 
 - Dispatcher-visible tools are not automatically visible to TeamLeaders.
-- TeamLeader-visible `team` MCP exposes `status`, `message_dispatcher`, and
+- TeamLeader-visible `team` MCP exposes `status`, `report`, and
   `dissolve`, all bound to its own Team with no model-supplied Team name.
   Binding a conversation to a Team is a Channel tool, and the TeamLeader's copy
   carries no team field.
@@ -89,7 +89,7 @@ Before adding a rule, verify the real tool projection in source:
 Do not invent a communication path. Only reference communication paths that
 have a real tool or runtime delivery mechanism for the calling role (for
 example, a TeamLeader may message its owning Dispatcher through
-`team.message_dispatcher`, and ordinary TeamMates message their owner or
+`team.report`, and ordinary TeamMates message their owner or
 same-collection peers through `teammate.send`; do not invent cross-Team
 messaging or unlisted escalation tools).
 

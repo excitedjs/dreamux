@@ -140,12 +140,12 @@ already selected when the Team is created. Team-scoped TeamMates share that
 workspace, so concurrent editing needs an explicit non-conflict boundary;
 the `teamwork` skill owns that coordination guidance.
 
-TeamLeader `team` MCP exposes `status({})`, `message_dispatcher({ prompt })`,
+TeamLeader `team` MCP exposes `status({})`, `report({ prompt })`,
 and `dissolve({ note, force? })`. All three target the descriptor-bound Team
 and accept no Team selector. `status` returns the same full summary as
 Dispatcher Team status, including `leader_session_id`, intent, workspace, and
 lifecycle/cleanup facts. Use `teammate.list` for the member roster.
-`message_dispatcher` sends a peer message to this Team's owning Dispatcher with
+`report` sends a peer message to this Team's owning Dispatcher with
 Core-bound `from`/`team` provenance and peer authority (`AGENT_PEER_REMINDER`),
 returning an admission receipt with no automatic reply loop. `dissolve` returns
 the same compact submitted receipt; its own runtime is being stopped, so the

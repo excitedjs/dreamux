@@ -30,7 +30,7 @@ interface LeaderTeamScope {
   admitLeaderTools<T>(operation: () => Promise<T>): Promise<T>;
   assertOpen(): void;
   status(): Promise<TeamSummary>;
-  messageDispatcher(prompt: string): Promise<TurnAdmission>;
+  reportToDispatcher(prompt: string): Promise<TurnAdmission>;
   dissolve(input: TeamDissolveCommand): Promise<TeamDissolveReceipt>;
 }
 
@@ -63,8 +63,8 @@ function leaderToolRecords(team: LeaderTeamScope): McpToolRecord[] {
     },
     {
       descriptor: tool(
-        'message_dispatcher',
-        "Send a peer message to this Team's owning Dispatcher when something crosses Team boundaries — a dependency on another Team, facts or coordination outside this Team, or a user decision unreachable in your own conversation (for the Dispatcher to relay). Do not use it for routine progress updates, as a shortcut around a user already talking to you directly, or to repeat the final response of a turn that is already settling a submitted Dispatcher request. The message text may be displayed on the Dispatcher's active conversation surface, so keep secrets and unrelated private context out of it. Idle input wakes the Dispatcher and busy input follows its runtime admission. " +
+        'report',
+        "Send a peer report or message to this Team's owning Dispatcher when something crosses Team boundaries — a dependency on another Team, facts or coordination outside this Team, or a user decision unreachable in your own conversation (for the Dispatcher to relay). Do not use it for routine progress updates, as a shortcut around a user already talking to you directly, or to repeat the final response of a turn that is already settling a submitted Dispatcher request. The message text may be displayed on the Dispatcher's active conversation surface, so keep secrets and unrelated private context out of it. Idle input wakes the Dispatcher and busy input follows its runtime admission. " +
           LEADER_DISPATCHER_RECEIPT_REMINDER,
         {
           prompt: {
@@ -77,13 +77,13 @@ function leaderToolRecords(team: LeaderTeamScope): McpToolRecord[] {
         },
         ['prompt'],
         {
-          title: "Message this Team's Dispatcher",
+          title: "Report to this Team's Dispatcher",
           annotations: MUTATING_ANNOTATIONS,
         },
       ),
       execute: async (args) => {
         const prompt = mustNonEmptyString(args, 'prompt');
-        const admission = await team.messageDispatcher(prompt);
+        const admission = await team.reportToDispatcher(prompt);
         return submissionReceipt(
           toSubmissionResult(admission),
           'Message submitted.\n\n' + LEADER_DISPATCHER_RECEIPT_REMINDER,

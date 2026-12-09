@@ -403,7 +403,7 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
 - **A TeamLeader can inspect its own Team for recovery and message its owning
   Dispatcher upward.** Its zero-parameter `team.status` returns the same full
   summary as Dispatcher Team status, including `leader_session_id`, intent, and
-  runtime cwd. Its `team.message_dispatcher({ prompt })` sends a peer message
+  runtime cwd. Its `team.report({ prompt })` sends a peer message
   to this Team's owning Dispatcher with Core-bound `from`/`team` provenance and
   peer authority (`AGENT_PEER_REMINDER`), returning an admission receipt with
   no automatic reply loop — intended for cross-team dependencies, external

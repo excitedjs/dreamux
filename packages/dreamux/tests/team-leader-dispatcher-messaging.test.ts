@@ -20,7 +20,7 @@ function leaderTeamToken(runtime: ControlledRuntime): string {
   return token;
 }
 
-describe('TeamLeader -> Dispatcher upward messaging (team.message_dispatcher)', () => {
+describe('TeamLeader -> Dispatcher upward reporting (team.report)', () => {
   it('wakes a dormant Dispatcher with structural from/team provenance, emits teammate_message notice, and creates no reply loop', async () => {
     const fixture = await dispatcherFixture({ channel: true });
     await fixture.host.start();
@@ -31,11 +31,9 @@ describe('TeamLeader -> Dispatcher upward messaging (team.message_dispatcher)', 
     const token = leaderTeamToken(leaderRuntime);
 
     const catalog = fixture.mcpLeases.catalog(token).tools;
-    const messageTool = catalog.find(
-      (tool) => tool.name === 'message_dispatcher',
-    );
+    const messageTool = catalog.find((tool) => tool.name === 'report');
     expect(messageTool).toMatchObject({
-      name: 'message_dispatcher',
+      name: 'report',
       inputSchema: {
         type: 'object',
         properties: { prompt: { type: 'string', minLength: 1 } },
@@ -49,7 +47,7 @@ describe('TeamLeader -> Dispatcher upward messaging (team.message_dispatcher)', 
     const leaderInputsBefore = [...leaderRuntime.inputs];
 
     const receipt = await fixture.mcpLeases.invoke(token, {
-      name: 'message_dispatcher',
+      name: 'report',
       arguments: { prompt: 'API schema change needs coordination with Team B' },
     });
     expect(receipt).toMatchObject({
@@ -120,7 +118,7 @@ describe('TeamLeader -> Dispatcher upward messaging (team.message_dispatcher)', 
     });
 
     const receipt = await fixture.mcpLeases.invoke(token, {
-      name: 'message_dispatcher',
+      name: 'report',
       arguments: { prompt: 'Urgent dependency note while Dispatcher is busy' },
     });
     expect(receipt).toMatchObject({
@@ -145,7 +143,7 @@ describe('TeamLeader -> Dispatcher upward messaging (team.message_dispatcher)', 
 
     expect(
       await fixture.mcpLeases.invoke(token, {
-        name: 'message_dispatcher',
+        name: 'report',
         arguments: { prompt: '' },
       }),
     ).toMatchObject({
@@ -182,7 +180,7 @@ describe('TeamLeader -> Dispatcher upward messaging (team.message_dispatcher)', 
       }),
     );
     try {
-      const rejected = await callTool(connected.client, 'message_dispatcher', {
+      const rejected = await callTool(connected.client, 'report', {
         prompt: 'Forged sender attempt',
         from: 'forged-leader',
         team: 'forged-team',

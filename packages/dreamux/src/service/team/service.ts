@@ -856,7 +856,7 @@ export class TeamService implements Team {
    * completion recipient is attached, so a reply arrives only if the
    * Dispatcher explicitly sends one.
    */
-  messageDispatcher(prompt: string): Promise<TurnAdmission> {
+  reportToDispatcher(prompt: string): Promise<TurnAdmission> {
     return this.admitTeam(() => {
       const record = this.mustRecord();
       return this.deps.dispatcherRecipient.submitInput({

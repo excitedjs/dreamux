@@ -184,7 +184,7 @@ persisted leader identity and is never built for the read. It is an MCP tool
 with no Command, fenced like every other `TeamsPort` read.
 
 A TeamLeader can also message its owning Dispatcher upward via
-`team.message_dispatcher({ prompt })` on its bound `team` MCP server. The call
+`team.report({ prompt })` on its bound `team` MCP server. The call
 crosses the Team fence (`admitTeam`) once and the owning Dispatcher's
 `submitInput` work fence once behind the narrow `TeamDispatcherRecipient` port,
 using `AGENT_TASK_SOURCE`, `AGENT_PEER_REMINDER`, Core-authenticated

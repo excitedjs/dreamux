@@ -15,7 +15,7 @@
 ## Development approval
 
 - Status: Granted by operator via interactive card (`批准方案并进入开发`).
-- Approved implementation boundary: Port PR #496 Slice 2 (`team.last` + `teammate.last` MCP cleanup), add `team.message_dispatcher` with `settleTeamWorktreeCleanup` extraction, update Dispatcher/TeamLeader prompts and `dispatcher-workflow/SKILL.md`, scope/publish `builtin:bootstrap` as Dispatcher-only profile + optional `.workspace/memory.md` with synchronized lockfile, docs, maintenance skill, Rush change files, and KB closeout.
+- Approved implementation boundary: Port PR #496 Slice 2 (`team.last` + `teammate.last` MCP cleanup), add `team.report` (originally drafted as `team.message_dispatcher`; renamed by operator ruling `"改成 team.report 吧"`) with `settleTeamWorktreeCleanup` extraction, update Dispatcher/TeamLeader prompts and `dispatcher-workflow/SKILL.md`, scope/publish `builtin:bootstrap` as Dispatcher-only profile + optional `.workspace/memory.md` with synchronized lockfile, docs, maintenance skill, Rush change files, and KB closeout.
 
 ## Delivery
 

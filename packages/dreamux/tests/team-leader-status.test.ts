@@ -41,7 +41,7 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
       const catalog = fixture.mcpLeases.catalog(token);
       expect(catalog.tools.map((tool) => tool.name).sort()).toEqual([
         'dissolve',
-        'message_dispatcher',
+        'report',
         'status',
       ]);
       expect(
@@ -190,10 +190,7 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
           },
         ],
         [token, { name: 'status', arguments: {} }],
-        [
-          token,
-          { name: 'message_dispatcher', arguments: { prompt: 'Too late' } },
-        ],
+        [token, { name: 'report', arguments: { prompt: 'Too late' } }],
       ] as const) {
         expect(await fixture.mcpLeases.invoke(lease, call)).toMatchObject({
           ok: false,
@@ -243,7 +240,7 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
     expect(() => fixture.mcpLeases.catalog(token)).not.toThrow();
     for (const [name, args] of [
       ['status', {}],
-      ['message_dispatcher', { prompt: 'Too late' }],
+      ['report', { prompt: 'Too late' }],
       ['dissolve', { note: 'Too late' }],
     ] as const) {
       expect(
@@ -273,7 +270,7 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
     fixture.host.fence.close();
     for (const [name, args] of [
       ['status', {}],
-      ['message_dispatcher', { prompt: 'After shutdown' }],
+      ['report', { prompt: 'After shutdown' }],
       ['dissolve', { note: 'After shutdown' }],
     ] as const) {
       expect(

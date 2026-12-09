@@ -197,7 +197,7 @@ the Team.
   subscription. `teams-port.ts` (the `TeamsPort` interface) sits at
   this same tier, depending only on modules outside `team/`, never on the
   collection tier below. `leader-mcp.ts` is the service-tier descriptor for
-  the held Team's `status`, `message_dispatcher` (upward peer mail to its
+  the held Team's `status`, `report` (upward peer mail to its
   owning Dispatcher through `TeamDispatcherRecipient`, crossing `admitTeam`
   once and the Dispatcher fence once), and `dissolve` operations; collection
   `mcp.ts` serves dispatcher Team operations (`create`, `send`, `list`,

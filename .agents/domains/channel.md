@@ -567,7 +567,7 @@ turns never drift) across three distinct authorities:
   or user approval.
 - `AGENT_PEER_REMINDER` for upward or sideways peer requests — a member's
   `teammate.send` to a peer or owner, and a TeamLeader's
-  `team.message_dispatcher` to its owning Dispatcher.
+  `team.report` to its owning Dispatcher.
 
 The rule is that the party which chooses a submission's `source`
 also chooses its wording: a Channel owns `<channel>`, Core owns its own
