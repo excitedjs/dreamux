@@ -1,11 +1,11 @@
 import type {
+  AgentRuntime,
   AgentRuntimeEvent,
   AgentRuntimeInterruptOutcome,
   AgentRuntimeStartOutcome,
   AgentRuntimeStatus,
   RuntimeAdmission,
   RuntimeCompletion,
-  RuntimeSubmission,
   TeammateInputNotice,
   TeammateRole,
 } from '@excitedjs/dreamux-types';
@@ -68,7 +68,7 @@ import {
 import { renderSubmission, type TeammateSubmitInput } from './submission.js';
 import {
   asError,
-  EntityTurn,
+  TurnTracker,
   type TurnAdmission,
   type TurnOutcome,
 } from './turn.js';
@@ -82,17 +82,7 @@ export class AgentService {
   }>();
   private state: AgentRuntimeStateStore;
   private readonly runtimeGeneration: RuntimeGeneration;
-  /**
-   * Entity-owned serialization for provider admission.
-   *
-   * Holds the push-back line and nothing else: which submissions this entity
-   * has outstanding, in what order their admissions are attached, and who is
-   * waiting for each one's result. Display is not here — a live surface is
-   * keyed on the Agent, not on a submission, so it never needed this
-   * bookkeeping to find its subject.
-   */
-  private admissionContinuationTail: Promise<void> = Promise.resolve();
-  private readonly retainedTurns = new Set<EntityTurn>();
+  private readonly turns = new TurnTracker();
   /**
    * Core's own bounded, process-local source dedupe. It reserves a key before
    * runtime admission, so a repeat never reaches the Provider seam — which
@@ -125,6 +115,8 @@ export class AgentService {
    * second release.
    */
   private hostStop: Promise<void> | null = null;
+  /** True while `transitionToClosed` owns this entity's terminal teardown. */
+  private closeInFlight = false;
   /**
    * Resolves once, the moment this entity is durably closed — the same moment
    * a `publish()` used to fire. A caller that needs to evict a closed entity
@@ -199,7 +191,7 @@ export class AgentService {
         `${agentRoleNoun(this.role, this.name)} is being mutated`,
       );
     }
-    if (this.hasUnsettledCurrent()) {
+    if (this.turns.hasUnsettled()) {
       throw new Error(
         `${agentRoleNoun(this.role, this.name)} has an active Turn`,
       );
@@ -311,23 +303,17 @@ export class AgentService {
     text: string,
     wake: boolean,
   ): Promise<TurnAdmission> {
-    if (wake) {
-      if (!(await this.ensureRuntimeStarted())) return { status: 'stopped' };
-    } else if (
-      (await this.runtimeGeneration
-        .existingRuntimeAfterStart()
-        .catch(() => null)) === null
-    ) {
-      return { status: 'stopped' };
-    }
+    let runtime = await this.ensureRuntimeStarted(wake);
+    if (runtime === null) return { status: 'stopped' };
     // Inside the admission closure, so a deduplicated repeat neither
     // rewrites the recovery subject nor submits a second turn. Every
     // `TeammateSubmitInput` producer reads `intent` through a non-blank-string
     // reader, so a defined value here is never empty.
     if (input.intent !== undefined) {
       await this.state.update({ intent: input.intent });
+      runtime = await this.ensureRuntimeStarted(wake);
+      if (runtime === null) return { status: 'stopped' };
     }
-    const runtime = this.runtimeGeneration.mustRuntime();
     return this.submitRuntimeTurn(
       // The source says why this turn exists; the trigger says it in the
       // runtime's vocabulary.
@@ -336,65 +322,14 @@ export class AgentService {
     );
   }
 
-  private hasUnsettledCurrent(): boolean {
-    return [...this.retainedTurns].some((turn) => !turn.isSettled());
-  }
-
   private submitRuntimeTurn(
     operation: () => Promise<RuntimeAdmission>,
     completionRecipient: CompletionInitiator | null,
   ): Promise<TurnAdmission> {
     if (this.phase !== 'active') return Promise.resolve({ status: 'stopped' });
-    let admission: Promise<RuntimeAdmission>;
-    try {
-      admission = operation();
-    } catch (error) {
-      return Promise.resolve({ status: 'ambiguous', error: asError(error) });
-    }
-    const observed = observeRuntimeAdmission(admission);
-    return this.enqueueAdmissionContinuation(async () => {
-      const result = await observed;
-      if (result.status === 'rejected') {
-        return { status: 'ambiguous', error: result.error };
-      }
-      if (result.admission.status !== 'submitted') {
-        return result.admission;
-      }
-      const turn = this.attachSubmission(
-        result.admission.submission,
-        completionRecipient,
-      );
-      return { status: 'submitted', turn };
-    });
-  }
-
-  /**
-   * Wait for every admission continuation this entity has accepted.
-   *
-   * Admissions run strictly in order, so the tail is the whole queue: awaiting
-   * it awaits everything enqueued before it, and the loop covers work enqueued
-   * while draining.
-   */
-  private async drainAdmissions(): Promise<void> {
-    let tail: Promise<void>;
-    do {
-      tail = this.admissionContinuationTail;
-      await tail;
-    } while (this.admissionContinuationTail !== tail);
-  }
-
-  /** Prove runtime stop selected every accepted input before releasing ownership. */
-  private async convergeRetainedTurns(): Promise<void> {
-    await Promise.resolve();
-    const unsettled = [...this.retainedTurns].filter(
-      (turn) => !turn.isSettled(),
+    return this.turns.submit(operation, (completion, outcome) =>
+      this.reportOutcome(completionRecipient, completion, outcome),
     );
-    if (unsettled.length > 0) {
-      throw new Error(
-        `runtime stop returned with ${unsettled.length} unsettled submission(s) for ` +
-          `${this.current().name}: ${unsettled.map((turn) => turn.id).join(', ')}`,
-      );
-    }
   }
 
   private async convergeReports(): Promise<void> {
@@ -402,15 +337,6 @@ export class AgentService {
     const failure = this.reportFailure;
     this.reportFailure = null;
     if (failure !== null) throw failure;
-  }
-
-  private enqueueAdmissionContinuation<T>(task: () => Promise<T>): Promise<T> {
-    const continuation = this.admissionContinuationTail.then(task, task);
-    this.admissionContinuationTail = continuation.then(
-      () => undefined,
-      () => undefined,
-    );
-    return continuation;
   }
 
   /** Native publication and requested settlement each read their own eligibility. */
@@ -477,44 +403,6 @@ export class AgentService {
     );
   }
 
-  private attachSubmission(
-    submission: RuntimeSubmission,
-    completionRecipient: CompletionInitiator | null,
-  ): EntityTurn {
-    const turn = new EntityTurn();
-    this.retainedTurns.add(turn);
-    void submission.settled.then(
-      (settlement) => {
-        const completion =
-          settlement.kind === 'completion' ? settlement.completion : null;
-        const outcome: TurnOutcome =
-          settlement.kind === 'completion'
-            ? settlement.completion.status === 'completed'
-              ? {
-                  status: 'completed',
-                  resultText: settlement.completion.resultText,
-                }
-              : { status: 'failed', error: settlement.completion.error }
-            : settlement.kind === 'failed'
-              ? { status: 'failed', error: settlement.error }
-              : { status: 'stopped' };
-        turn.settle(outcome);
-        this.retainedTurns.delete(turn);
-        this.reportOutcome(completionRecipient, completion, outcome);
-      },
-      (error: unknown) => {
-        const outcome: TurnOutcome = {
-          status: 'failed',
-          error: asError(error),
-        };
-        turn.settle(outcome);
-        this.retainedTurns.delete(turn);
-        this.reportOutcome(completionRecipient, null, outcome);
-      },
-    );
-    return turn;
-  }
-
   /**
    * Interrupt the current turn without waking this Agent.
    *
@@ -557,7 +445,7 @@ export class AgentService {
     this.deps.log.warn(
       {
         teammate: this.name,
-        unsettled_turn: this.hasUnsettledCurrent(),
+        unsettled_turn: this.turns.hasUnsettled(),
         reason,
       },
       'ending the agent display as failed for an input no runtime accepted',
@@ -638,7 +526,13 @@ export class AgentService {
    * only race it.
    */
   stopForHost(): Promise<void> {
-    if (this.phase !== 'active') return Promise.resolve();
+    if (this.phase === 'closed' || this.closeInFlight) return Promise.resolve();
+    if (
+      this.phase === 'closing' &&
+      this.runtimeGeneration.hasNoRuntimeAuthority()
+    ) {
+      return Promise.resolve();
+    }
     if (this.hostStop !== null) return this.hostStop;
     const task = Promise.resolve()
       .then(() => this.convergeRuntimeWork())
@@ -662,9 +556,11 @@ export class AgentService {
     await collectShutdownFailure(failures, () =>
       this.runtimeGeneration.stopRuntime(),
     );
-    await this.drainAdmissions();
+    await this.turns.drainAdmissions();
     await this.ordinaryMutations.drain();
-    await collectShutdownFailure(failures, () => this.convergeRetainedTurns());
+    await collectShutdownFailure(failures, () =>
+      this.turns.convergeRetained(this.current().name),
+    );
     await collectShutdownFailure(failures, () => this.convergeReports());
     throwShutdownFailures(
       failures,
@@ -774,19 +670,34 @@ export class AgentService {
    *
    * Returns whether the runtime is up and this entity is still active.
    */
-  private async ensureRuntimeStarted(): Promise<boolean> {
-    if (this.phase !== 'active') return false;
+  private async ensureRuntimeStarted(
+    wake = true,
+  ): Promise<AgentRuntime | null> {
+    if (this.phase !== 'active' || this.hostStop !== null) return null;
+    const recovering = this.state.isRuntimeDegraded();
+    let runtime: AgentRuntime | null;
     try {
-      await this.runtimeGeneration.ensureStarted();
+      runtime = await this.runtimeGeneration.ensureStarted({ wake });
     } catch (error) {
       if (error instanceof RuntimeTerminationUnproven) this.phase = 'closing';
       throw error;
     }
     if (this.phase !== 'active') {
       await this.runtimeGeneration.stopRuntime();
-      return false;
+      return null;
     }
-    return true;
+    if (runtime === null || this.hostStop !== null) return null;
+    if (recovering) {
+      await this.turns.drainAdmissions();
+      if (
+        this.phase !== 'active' ||
+        this.hostStop !== null ||
+        this.runtimeGeneration.hasNoRuntimeAuthority()
+      ) {
+        return null;
+      }
+    }
+    return runtime;
   }
 
   private async submitLocked(
@@ -794,7 +705,9 @@ export class AgentService {
     token: object,
   ): Promise<TurnAdmission> {
     this.assertLockToken(token);
-    if (!(await this.ensureRuntimeStarted())) return { status: 'stopped' };
+    if ((await this.ensureRuntimeStarted()) === null) {
+      return { status: 'stopped' };
+    }
     this.assertLockToken(token);
     const extra =
       input.reminder === undefined ? {} : { reminder: input.reminder };
@@ -873,32 +786,37 @@ export class AgentService {
     closeNote: string,
     token: object | null,
   ): Promise<AgentEntityCloseResult> {
-    await this.convergeRuntimeWork();
+    this.closeInFlight = true;
+    try {
+      await this.convergeRuntimeWork();
 
-    const identity = this.current();
-    const shouldCleanup =
-      identity.worktree.mode === 'managed' &&
-      identity.worktree.cleanup === 'delete-on-close';
-    const worktree = shouldCleanup
-      ? await this.deps.worktrees.cleanup(identity)
-      : identity.worktree;
-    const closedAt = Date.now();
-    const closed = await this.state.update({
-      status: 'closed',
-      closedAt,
-      closeNote,
-      worktree,
-    });
-    this.phase = 'closed';
-    // A held entity publishes its terminal fact at unlock instead: an owner
-    // that evicted it now would materialize a second live instance for the
-    // same name while the holder still has this one.
-    if (token === null) {
-      this.resolveClosed(teammateClosedFact(this.current(), closedAt));
-    } else {
-      this.assertLockToken(token);
+      const identity = this.current();
+      const shouldCleanup =
+        identity.worktree.mode === 'managed' &&
+        identity.worktree.cleanup === 'delete-on-close';
+      const worktree = shouldCleanup
+        ? await this.deps.worktrees.cleanup(identity)
+        : identity.worktree;
+      const closedAt = Date.now();
+      const closed = await this.state.update({
+        status: 'closed',
+        closedAt,
+        closeNote,
+        worktree,
+      });
+      this.phase = 'closed';
+      // A held entity publishes its terminal fact at unlock instead: an owner
+      // that evicted it now would materialize a second live instance for the
+      // same name while the holder still has this one.
+      if (token === null) {
+        this.resolveClosed(teammateClosedFact(this.current(), closedAt));
+      } else {
+        this.assertLockToken(token);
+      }
+      return { teammate: toStatus(closed, null) };
+    } finally {
+      this.closeInFlight = false;
     }
-    return { teammate: toStatus(closed, null) };
   }
 
   private unlock(token: object): void {
@@ -946,17 +864,4 @@ function unsupportedPreparedCompletion(
   return Object.freeze({
     submit: async () => ({ status: 'unsupported' as const, reason }),
   });
-}
-
-type ObservedRuntimeAdmission =
-  | { status: 'fulfilled'; admission: RuntimeAdmission }
-  | { status: 'rejected'; error: Error };
-
-function observeRuntimeAdmission(
-  admission: Promise<RuntimeAdmission>,
-): Promise<ObservedRuntimeAdmission> {
-  return admission.then(
-    (value) => ({ status: 'fulfilled', admission: value }),
-    (error: unknown) => ({ status: 'rejected', error: asError(error) }),
-  );
 }

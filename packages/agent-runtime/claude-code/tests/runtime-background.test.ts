@@ -559,7 +559,7 @@ describe('resident background turns and submitted commands', () => {
     ]);
   });
 
-  it('reports a background exit before write as failed admission, then resumes for the next input', async () => {
+  it('reports a background exit before write as failed admission and stays degraded without internal respawn', async () => {
     let admission: Promise<RuntimeAdmission> | undefined;
     const h = await harness((event) => {
       if (
@@ -582,17 +582,15 @@ describe('resident background turns and submitted commands', () => {
         reason: 'native child exited',
       }),
     ]);
-    const next = await h.submit('next input');
-    expect(h.createSession).toHaveBeenCalledTimes(2);
-    h.lifecycle(h.writes[1]!.uuid, 'started');
-    h.emit({
-      type: 'system',
-      subtype: 'init',
-      capabilities: ['msg_lifecycle_v1'],
+    await expect(
+      h.runtime.submit({ text: 'next input' }),
+    ).resolves.toMatchObject({
+      status: 'failed',
+      error: expect.objectContaining({
+        message: 'claude-code runtime is not ready',
+      }),
     });
-    h.result('A answer', { user_message_uuid: h.writes[1]!.uuid });
-    h.lifecycle(h.writes[1]!.uuid, 'completed');
-    expect(await h.completion(next)).toMatchObject({ resultText: 'A answer' });
+    expect(h.createSession).toHaveBeenCalledTimes(1);
   });
 
   it.each([false, true])(

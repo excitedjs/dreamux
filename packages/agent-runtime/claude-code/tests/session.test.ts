@@ -151,7 +151,7 @@ describe('resident session over real pipes', () => {
     expect(events.filter((event) => event.kind === 'result')).toEqual([]);
   });
   it.each(['exit', 'stop'] as const)(
-    'preserves %s intent while recovery admission awaits durable identity publication',
+    'preserves %s intent while start awaits durable identity publication',
     async (action) => {
       // Controlled Node children exercise the production provider and supervisor.
       // The assistant envelope reports the test child's PID; this is not Claude evidence.
@@ -161,13 +161,13 @@ describe('resident session over real pipes', () => {
         {type:'text',text:String(process.pid)}
       ]}})+'\\n');
     `;
-      const pidResolvers: Array<(pid: number) => void> = [];
-      const pids = [0, 1].map(
-        () => new Promise<number>((resolve) => pidResolvers.push(resolve)),
-      );
+      let resolvePid!: (pid: number) => void;
+      const pid = new Promise<number>((resolve) => {
+        resolvePid = resolve;
+      });
       const nativeEnds: string[] = [];
       let notifyEnd!: () => void;
-      let nextEnd = new Promise<void>((resolve) => {
+      const nextEnd = new Promise<void>((resolve) => {
         notifyEnd = resolve;
       });
       let releasePublish!: () => void;
@@ -178,7 +178,6 @@ describe('resident session over real pipes', () => {
       const publishing = new Promise<void>((resolve) => {
         notifyPublish = resolve;
       });
-      let holdIdentity = false;
       const originalSession = supervisor.createDefaultClaudeCodeSession;
       vi.spyOn(supervisor, 'createDefaultClaudeCodeSession').mockImplementation(
         (spec) => {
@@ -217,7 +216,7 @@ describe('resident session over real pipes', () => {
         },
         state: {
           publish: async (update) => {
-            if (update.kind === 'session' && holdIdentity) {
+            if (update.kind === 'session') {
               notifyPublish();
               await publication;
             }
@@ -231,7 +230,7 @@ describe('resident session over real pipes', () => {
           )
             return;
           if (event.kind === 'assistant.message')
-            pidResolvers.shift()!(Number(event.text));
+            resolvePid(Number(event.text));
           if (event.kind === 'turn.ended') {
             nativeEnds.push(event.status);
             notifyEnd();
@@ -239,33 +238,24 @@ describe('resident session over real pipes', () => {
         },
       });
       try {
-        await runtime.start();
-        process.kill(await pids[0]!, 'SIGTERM');
-        await nextEnd;
-        nextEnd = new Promise<void>((resolve) => {
-          notifyEnd = resolve;
-        });
-        holdIdentity = true;
-        const admission = runtime.submit({ text: 'input during recovery' });
+        const starting = runtime.start();
         await publishing;
-        const secondPid = await pids[1]!;
+        const childPid = await pid;
         const stopping = action === 'stop' ? runtime.stop() : null;
-        if (action === 'exit') process.kill(secondPid, 'SIGTERM');
+        if (action === 'exit') process.kill(childPid, 'SIGTERM');
         await nextEnd;
         releasePublish();
         if (action === 'exit') {
-          await expect(admission).resolves.toMatchObject({
-            status: 'failed',
-            error: expect.objectContaining({
-              message: 'claude resident child exited',
-            }),
-          });
+          await expect(starting).rejects.toThrow(
+            'claude resident child exited',
+          );
         } else {
           await stopping;
-          await expect(admission).resolves.toEqual({ status: 'stopped' });
+          await expect(starting).rejects.toThrow(
+            'claude-code runtime is stopped',
+          );
         }
         expect(nativeEnds).toEqual([
-          'failed',
           action === 'exit' ? 'failed' : 'interrupted',
         ]);
       } finally {

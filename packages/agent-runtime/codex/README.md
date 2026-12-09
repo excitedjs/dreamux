@@ -64,8 +64,7 @@ through the plugin:
 import { createCodexAgentRuntimeProvider } from '@excitedjs/agent-runtime-codex';
 ```
 
-The provider accepts `restartBackoffBaseMs` and `restartBackoffMaxMs` options.
-It constructs the native process and RPC client directly. All platforms use
+The provider constructs the native process and RPC client directly. All platforms use
 Codex's native `stdio://` transport over the supervised child's stdin/stdout
 pipes, without a network listener or Unix socket path. Protocol stdout is not
 logged; stderr remains the child diagnostic log.

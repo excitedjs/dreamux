@@ -269,33 +269,22 @@ describe('CodexRuntime developerInstructions re-supply', () => {
     await runtime.stop();
   });
 
-  it('re-sends developerInstructions on the resume-fallback thread/start after a child crash', async () => {
-    let clientCount = 0;
-    const clients: FakeCodexRpcClient[] = [];
+  it('marks degraded on child exit without restarting internally or silently falling back to a fresh thread', async () => {
     const client1 = new FakeCodexRpcClient({ freshThreadId: 'thread-A' });
-    const client2 = new FakeCodexRpcClient({
-      failResumeWith: new Error('resume rejected on restart'),
-      freshThreadId: 'thread-B',
-    });
-    clients.push(client1, client2);
     const process1 = new FakeCodexProcess();
-    const process2 = new FakeCodexProcess();
-    const processes = [process1, process2];
-    let processIndex = 0;
+    let processCount = 0;
 
     const state = new RecordingStateSink();
-    vi.mocked(CodexProcess).mockImplementation(
-      () => processes[processIndex++]! as unknown as CodexProcess,
-    );
-    vi.mocked(CodexRpcClient).mockImplementation(() => {
-      const c = clients[clientCount++];
-      if (c === undefined) throw new Error('no more fake clients scripted');
-      return c as unknown as CodexRpcClient;
+    vi.mocked(CodexProcess).mockImplementation(() => {
+      processCount += 1;
+      return process1 as unknown as CodexProcess;
     });
+    vi.mocked(CodexRpcClient).mockImplementation(
+      () => client1 as unknown as CodexRpcClient,
+    );
     const deps: CodexRuntimeDeps = {
       cwd: '/fake/cwd',
       state,
-
       events: () => undefined,
       codec: null,
       paths: FAKE_PATHS,
@@ -304,36 +293,107 @@ describe('CodexRuntime developerInstructions re-supply', () => {
       extraArgs: [],
       logger,
       systemPromptAppend: append,
-      restartBackoffBaseMs: 0,
-      restartBackoffMaxMs: 0,
     };
     const runtime = new CodexRuntime(identity(null), deps);
     const outcome = await runtime.start();
     expect(outcome.continuity).toBe('fresh');
     expect(client1.methods).toEqual(['initialize', 'thread/start']);
 
-    // Simulate the app-server child dying; the runtime restarts and, since a
-    // thread id now exists, tries thread/resume first.
+    // Simulate the app-server child dying: runtime tears down and publishes
+    // degraded without spawning a replacement inside the same instance.
     process1.simulateExit({ code: null, signal: 'SIGKILL' });
-    await waitFor(() => client2.methods.includes('thread/resume'));
-    await waitFor(() => client2.methods.includes('thread/start'));
-
-    const fallbackStart = client2.requests.find(
-      (r) => r.method === 'thread/start',
+    await waitFor(() =>
+      state.updates.some((u) => u.kind === 'status' && u.status === 'degraded'),
     );
-    expect(fallbackStart?.params).toMatchObject({
-      developerInstructions: expect.stringContaining(
-        'TeamLeader identity fragment',
-      ),
+    expect(processCount).toBe(1);
+    expect(state.updates.some((u) => u.kind === 'session_lost')).toBe(false);
+    await expect(
+      runtime.submit({ text: 'after crash' }),
+    ).resolves.toMatchObject({
+      status: 'failed',
+      error: expect.objectContaining({
+        message: 'codex runtime is not ready',
+      }),
     });
-    // The loss must be published before the replacement session.
-    const kinds = state.updates.map((u) => u.kind);
-    expect(kinds).toContain('session_lost');
-    expect(kinds.indexOf('session_lost')).toBeLessThan(
-      kinds.lastIndexOf('session'),
-    );
 
     await runtime.stop();
+  });
+
+  it('rejects start() without publishing ready when transport drops while session publication is pending', async () => {
+    const state = new RecordingStateSink();
+    let releaseSession!: () => void;
+    const sessionGate = new Promise<void>((resolve) => {
+      releaseSession = resolve;
+    });
+    let markSessionArrived!: () => void;
+    const sessionArrived = new Promise<void>((resolve) => {
+      markSessionArrived = resolve;
+    });
+    const origPublish = state.publish.bind(state);
+    state.publish = async (update) => {
+      if (update.kind === 'session') {
+        markSessionArrived();
+        await sessionGate;
+      }
+      return origPublish(update);
+    };
+    const client = new FakeCodexRpcClient();
+    const process = new FakeCodexProcess();
+    const { deps } = makeDeps({ state, client, process });
+    const runtime = new CodexRuntime(identity('thread-existing'), deps);
+
+    const starting = runtime.start();
+    await sessionArrived;
+
+    // Transport drops before durable session publication finishes.
+    client.emitClose(new Error('stdout closed'));
+    await waitFor(() =>
+      state.updates.some((u) => u.kind === 'status' && u.status === 'degraded'),
+    );
+
+    releaseSession();
+    await expect(starting).rejects.toThrow();
+    expect(
+      state.updates.some((u) => u.kind === 'status' && u.status === 'ready'),
+    ).toBe(false);
+    await runtime.stop();
+  });
+
+  it('single-flights transport-loss teardown with stop() so turn.ended is emitted once', async () => {
+    const state = new RecordingStateSink();
+    const client = new FakeCodexRpcClient({ autoComplete: false });
+    const process = new FakeCodexProcess();
+    let releaseReap!: () => void;
+    const reapGate = new Promise<void>((resolve) => {
+      releaseReap = resolve;
+    });
+    const origReap = process.reap.bind(process);
+    process.reap = async () => {
+      await reapGate;
+      return origReap();
+    };
+    const nativeEnds: NativeTurnEnd[] = [];
+    const { deps } = makeDeps({
+      state,
+      client,
+      process,
+      events: (event) => {
+        if (event.kind === 'turn.ended') nativeEnds.push(event);
+      },
+    });
+    const runtime = new CodexRuntime(identity(null), deps);
+    await runtime.start();
+    const admission = requireSubmitted(await runtime.submit({ text: 'work' }));
+    void admission.settled.catch(() => undefined);
+
+    // Transport drops and starts teardown; stop() arrives while reap is still pending.
+    client.emitClose(new Error('EOF'));
+    const stopping = runtime.stop();
+    releaseReap();
+    await stopping;
+
+    expect(nativeEnds).toHaveLength(1);
+    expect(nativeEnds[0]!.status).toBe('interrupted');
   });
 });
 

@@ -32,8 +32,6 @@ export interface CodexRuntimeDeps {
   codexBinPath: string;
   extraArgs: string[];
   extraEnv?: Record<string, string>;
-  restartBackoffBaseMs?: number | undefined;
-  restartBackoffMaxMs?: number | undefined;
   logger: DreamuxLogger;
   events: AgentRuntimeEventSink;
 }

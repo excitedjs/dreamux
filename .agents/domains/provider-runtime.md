@@ -241,10 +241,11 @@ directly. The package-boundary guard rejects provider implementation imports and
 provider-specific factory calls from core source.
 
 The built-in packages construct their native process/client/session directly.
-Codex's named provider factory retains numeric restart backoff options, but no
-process/client factory overrides; Claude's named provider factory takes no
-options. These removed overrides had no repository supplier; outside embedding
-usage is unknown; embedding callers cannot supply these removed overrides.
+Both Codex's and Claude's named provider factories take no options (Codex's
+former restart-backoff options were removed when degraded recovery moved to
+Core `RuntimeGeneration`). These removed overrides had no repository supplier;
+outside embedding usage is unknown; embedding callers cannot supply these
+removed overrides.
 Claude session and RPC diagnostic inputs accept an optional `DreamuxLogger`
 object through `logger`, rather than a positional `log` callback.
 Core still supplies only the neutral context above. Native protocol callbacks,
@@ -350,8 +351,8 @@ Adapters apply the selected append form natively. Claude Code folds append
 fragments into `--append-system-prompt` before the resident session is created,
 wrapping each fragment in its own `<system-reminder>` block. Codex renders each
 fragment inside its own `<developer-reminder>` block and supplies the joined
-result as `developerInstructions` on `thread/start`, `thread/resume`, and the
-resume fallback start. Both escape XML text content inside each wrapper so one
+result as `developerInstructions` on both `thread/start` and `thread/resume`.
+Both escape XML text content inside each wrapper so one
 fragment cannot create or modify sibling blocks.
 
 Plugins add text and skill roots through launch drafts: the Dispatcher's
@@ -590,6 +591,23 @@ native identifiers.
   waiting on startup, restart, or submission work that teardown is expected to
   reject, and does not resolve until every already-started input admission has
   settled and can no longer return a newly accepted Turn.
+- **Core `RuntimeGeneration` is the sole owner of degraded-runtime recovery.**
+  When a resident native child or transport dies unexpectedly, every provider
+  (`codex`, `claude-code`, `antigravity`, `pi`) marks its generation `degraded`
+  synchronously, tears down its dead resources, and does **not** respawn a
+  replacement process inside the same `AgentRuntime` instance. `AgentRuntimeStateStore`
+  records the degraded flag synchronously on the active lease (sticky until the
+  lease advances, so an earlier `ready` persistence callback cannot clear it).
+  On the next submission — including a `wake: false` completion delivery to an
+  already-live-but-degraded entity, while dormant entities with no live runtime
+  remain untouched — `RuntimeGeneration.ensureStarted({ wake })` single-flights
+  retirement of the degraded runtime (throwing `RuntimeTerminationUnproven`
+  without double-spawning if teardown cannot prove termination, while keeping
+  the handle retained for `stopForHost()` retries) and launches a fresh
+  generation through `startFromRecord()` with current config, skills, MCP
+  leases, and exact `session_id` resume. A synchronous `stopGeneration` counter
+  aborts in-flight recovery if `stopRuntime()` races retirement or runtime
+  construction.
 
 Codex keeps app-server turn correlation inside its package. Claude Code keeps
 command UUIDs inside its stream-json adapter. Neither identifier is Dreamux
@@ -1284,8 +1302,21 @@ active workspace roots, while per-runtime MCP/rules launches copy skills into
 `native-customizations/` via `copySkillDirectories`); no custom-agent profile
 or user skill-directory write exists.
 Native `disabledTools` is not applied. Full native transcripts under
-`~/.gemini/antigravity-cli/brain/<conversation>/` supply live input/completion
-evidence and bounded cold activity reads. ACP tool, compaction, and
+`~/.gemini/antigravity-cli/brain/<conversation>/` supply bounded cold activity
+reads for both transports and live input/completion evidence for `tmux`. The
+`acp` transport does **not** read or poll live transcripts: it settles turns
+purely from ACP v1 wire events (`session/update` and `session/prompt`
+responses). Under `agy 1.5.27`, concurrent prompts hand off via an early
+`end_turn` on the earlier RPC and settle together on the final `PromptResponse`,
+so `AcpRuntime` settles written prompts as a wire wave while isolating
+unwritten prompts, settling confirmed non-`end_turn` stop reasons immediately
+without wiping a still-open prompt's accumulated answer or tool boundaries,
+closing sole-admitted `RequestError` turns with `turn.ended('failed')` (no
+`turn.result`), clearing pre-tool narration on first observation of any
+`toolCallId` regardless of name or initial status, and guarding stalled turns
+with a 10-minute wire-inactivity watchdog (`ACP_TURN_IDLE_TIMEOUT_MS`) started
+on the first pending prompt and reset only on inbound wire progress (never on
+periodic local submits). ACP tool, compaction, and
 interrupted-turn activities require native ids, and cumulative `token.usage`
 remains omitted because agy reports per-turn counters rather than session
 totals. For streamed `agent_thought_chunk` and `agent_message_chunk` updates
@@ -1385,11 +1416,11 @@ Source:
   degrade silently at runtime
   (`/packages/agent-runtime/codex/src/version.ts`).
 - **Codex does not persist `developerInstructions` for the life of a thread.**
-  `resolveThread` computes the instruction params once and sends them on
-  `thread/start`, on `thread/resume`, and on the mid-life fresh-thread fallback
-  alike; dropping the resume re-send would silently lose every append fragment
-  on reconnect. Treat the re-send as load-bearing when evaluating a Codex
-  protocol bump (`/packages/agent-runtime/codex/src/runtime.ts`).
+  `resolveThread` computes the instruction params once and sends them on both
+  `thread/start` and `thread/resume`; dropping the resume re-send would silently
+  lose every append fragment on reconnect. Treat the re-send as load-bearing
+  when evaluating a Codex protocol bump
+  (`/packages/agent-runtime/codex/src/runtime.ts`).
 - **Provider-native identifiers do not cross the neutral boundary.** They may
   exist inside a provider package, but Core never correlates on them.
 

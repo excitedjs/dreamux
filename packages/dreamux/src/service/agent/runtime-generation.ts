@@ -60,6 +60,12 @@ export class RuntimeGeneration {
   private live: ({ runtime: AgentRuntime } & RunningLaunch) | null = null;
   private starting: Promise<void> | null = null;
   /**
+   * Monotonically incremented synchronously whenever `stopRuntime()` begins so
+   * an in-flight start or degraded-runtime recovery never spawns a replacement
+   * after teardown has started (which would deadlock `stopRuntime()`).
+   */
+  private stopGeneration = 0;
+  /**
    * The MCP lease tokens the current generation's servers were minted with.
    *
    * Releasing them is this entity's own admission edge, separate from the state
@@ -83,14 +89,64 @@ export class RuntimeGeneration {
     private readonly owner: { observeRuntimeEvent: AgentRuntimeEventSink },
   ) {}
 
-  async ensureStarted(): Promise<void> {
-    if (this.starting !== null) return this.starting;
-    if (this.live !== null) return;
-    const promise = this.startFromRecord().finally(() => {
+  async ensureStarted(options?: {
+    wake?: boolean;
+  }): Promise<AgentRuntime | null> {
+    const wake = options?.wake ?? true;
+    if (!wake) {
+      const existing = await this.existingRuntimeAfterStart().catch(() => null);
+      if (existing === null) return null;
+      if (!this.state.isRuntimeDegraded()) return existing;
+    }
+    if (this.starting !== null) {
+      await this.starting;
+      return this.live?.runtime ?? null;
+    }
+    if (this.live !== null && !this.state.isRuntimeDegraded()) {
+      return this.live.runtime;
+    }
+    const stopGen = this.stopGeneration;
+    const promise = this.ensureLive(stopGen).finally(() => {
       if (this.starting === promise) this.starting = null;
     });
     this.starting = promise;
-    return promise;
+    await promise;
+    return this.live?.runtime ?? null;
+  }
+
+  private async ensureLive(stopGen: number): Promise<void> {
+    if (this.live !== null) {
+      await this.retireDegradedRuntime();
+      if (stopGen !== this.stopGeneration) return;
+    }
+    await this.startFromRecord(stopGen);
+  }
+
+  /**
+   * Discard the currently held degraded runtime before launching a fresh
+   * generation. Never calls `stopRuntime()` because `stopRuntime()` awaits
+   * `this.starting` (which is this recovery itself).
+   */
+  private async retireDegradedRuntime(): Promise<void> {
+    const failures: unknown[] = [];
+    const attempted = new Set<AgentRuntime>();
+    try {
+      await this.stopOwnedRuntime(attempted, failures);
+    } finally {
+      this.continuity = null;
+      this.state.revokeRuntimeGeneration();
+      this.releaseMcpLeases();
+    }
+    if (failures.length > 0) {
+      const name = this.state.current().name;
+      throw new RuntimeTerminationUnproven(
+        new Error(
+          `${agentRoleNoun(this.options.role, name)} runtime degraded and required replacement`,
+        ),
+        failures[0],
+        `${agentRoleNoun(this.options.role, name)} degraded runtime termination could not be proved`,
+      );
+    }
   }
 
   async existingRuntimeAfterStart(): Promise<AgentRuntime | null> {
@@ -100,15 +156,6 @@ export class RuntimeGeneration {
 
   hasNoRuntimeAuthority(): boolean {
     return this.live === null && this.starting === null;
-  }
-
-  mustRuntime(): AgentRuntime {
-    if (this.live === null) {
-      throw new Error(
-        `${agentRoleNoun(this.options.role, this.state.current().name)} is not running`,
-      );
-    }
-    return this.live.runtime;
   }
 
   /**
@@ -145,6 +192,7 @@ export class RuntimeGeneration {
    * together instead of being masked.
    */
   async stopRuntime(): Promise<void> {
+    this.stopGeneration += 1;
     const failures: unknown[] = [];
     const attempted = new Set<AgentRuntime>();
     try {
@@ -201,7 +249,7 @@ export class RuntimeGeneration {
   }
 
   /** Starting a closed Agent reopens it: that is what starting one means. */
-  private async startFromRecord(): Promise<void> {
+  private async startFromRecord(stopGen: number): Promise<void> {
     let identity = this.state.current();
     if (identity.status === 'closed') {
       if (
@@ -227,6 +275,7 @@ export class RuntimeGeneration {
         lastError: null,
       });
     }
+    if (stopGen !== this.stopGeneration) return;
     // One lease per attempt, covering state, activity and result sinks. Every failure path
     // below revokes it, so a start that did not complete leaves no partial
     // write authority behind.
@@ -253,6 +302,28 @@ export class RuntimeGeneration {
       this.releaseMcpLeases();
       this.state.revokeRuntimeGeneration();
       throw error;
+    }
+    if (stopGen !== this.stopGeneration) {
+      this.releaseMcpLeases();
+      try {
+        await runtime.stop();
+      } catch (stopError) {
+        this.live = {
+          runtime,
+          provider: launch.provider,
+          config: launch.context.config,
+        };
+        this.state.revokeRuntimeGeneration();
+        throw new RuntimeTerminationUnproven(
+          new Error(
+            `${agentRoleNoun(this.options.role, identity.name)} stopped while starting`,
+          ),
+          stopError,
+          `${agentRoleNoun(this.options.role, identity.name)} stopped during start and runtime termination could not be proved`,
+        );
+      }
+      this.state.revokeRuntimeGeneration();
+      return;
     }
     this.live = {
       runtime,

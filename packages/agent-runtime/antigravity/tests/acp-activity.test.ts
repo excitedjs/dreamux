@@ -130,7 +130,7 @@ describe('AcpActivity', () => {
     ]);
   });
 
-  it('prefers toolSummary on run_command, preserves raw invocation, extracts plain text output, and marks non-zero exit as failed without flagging failedTools', () => {
+  it('prefers toolSummary on run_command, preserves raw invocation, extracts plain text output, and marks non-zero exit as failed', () => {
     const events: AgentRuntimeEvent[] = [];
     const activity = new AcpActivity((event) => events.push(event));
 
@@ -184,7 +184,6 @@ describe('AcpActivity', () => {
       }),
     );
 
-    expect(activity.hasFailedTools()).toBe(false);
     expect(events).toEqual([
       expect.objectContaining({
         kind: 'tool.call',
@@ -252,7 +251,6 @@ describe('AcpActivity', () => {
       }),
     );
 
-    expect(activity.hasFailedTools()).toBe(true);
     expect(events.at(-1)).toEqual(
       expect.objectContaining({
         kind: 'tool.call',
@@ -519,7 +517,11 @@ describe('AcpActivity', () => {
         content: { type: 'text', text: 'answer' },
       }),
     );
-    activity.finishTurn('end_turn', 'Final answer');
+    const completion = activity.finishTurn('end_turn');
+    expect(completion).toEqual({
+      status: 'completed',
+      resultText: 'Final answer',
+    });
 
     // Second turn after reset must allocate a fresh non-colliding display ID.
     activity.reset();
@@ -656,5 +658,96 @@ describe('AcpActivity', () => {
         text: 'World',
       }),
     ]);
+  });
+
+  it('clears pre-tool narration on first-observation failed or nameless tools and accumulates post-tool text across reasoning', () => {
+    const events: AgentRuntimeEvent[] = [];
+    const activity = new AcpActivity((event) => events.push(event));
+
+    // Pre-tool narration followed by a tool whose first update is already failed.
+    activity.update(
+      notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Checking now...' },
+      }),
+    );
+    activity.update(
+      notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'immediate-fail',
+        name: 'run_command',
+        title: 'Immediate fail',
+        status: 'failed',
+      }),
+    );
+    expect(activity.finishTurn('end_turn')).toEqual({
+      status: 'completed',
+      resultText: null,
+    });
+
+    // Pre-tool narration followed by a nameless tool update clears narration too.
+    activity.update(
+      notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Before nameless tool' },
+      }),
+    );
+    activity.update(
+      notify({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'nameless-call',
+        title: 'Nameless tool',
+        status: 'in_progress',
+      }),
+    );
+    expect(activity.finishTurn('end_turn')).toEqual({
+      status: 'completed',
+      resultText: null,
+    });
+
+    // Post-tool message split by an interleaved reasoning chunk preserves full text.
+    activity.update(
+      notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Part 1 ' },
+      }),
+    );
+    activity.update(
+      notify({
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'double-checking' },
+      }),
+    );
+    activity.update(
+      notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Part 2' },
+      }),
+    );
+    expect(activity.finishTurn('end_turn')).toEqual({
+      status: 'completed',
+      resultText: 'Part 1 Part 2',
+    });
+
+    // finishFailed closes open reasoning/message and emits turn.ended('failed') without turn.result.
+    const before = events.length;
+    activity.update(
+      notify({
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'in-flight' },
+      }),
+    );
+    activity.finishFailed('rpc rejected');
+    const tail = events.slice(before);
+    expect(tail.some((event) => event.kind === 'turn.result')).toBe(false);
+    expect(tail.at(-2)).toMatchObject({
+      kind: 'assistant.reasoning',
+      status: 'completed',
+    });
+    expect(tail.at(-1)).toMatchObject({
+      kind: 'turn.ended',
+      status: 'failed',
+      reason: 'rpc rejected',
+    });
   });
 });

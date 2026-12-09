@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/dreamux",
+      "comment": "Unify degraded runtime recovery in Core RuntimeGeneration and AgentRuntimeStateStore across all providers, including wake:false completion delivery to already-live-but-degraded entities without waking dormant ones.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux"
+}

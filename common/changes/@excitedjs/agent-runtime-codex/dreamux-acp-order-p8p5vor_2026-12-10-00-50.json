@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/agent-runtime-codex",
+      "comment": "Remove internal backoff restart timer, mid-life fresh-thread fallback, and factory restartBackoff options from CodexRuntime; mark lost transports degraded and let Core RuntimeGeneration perform exact-resume recovery.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-codex"
+}

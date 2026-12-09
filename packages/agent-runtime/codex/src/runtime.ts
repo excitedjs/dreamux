@@ -32,9 +32,6 @@ import type {
   ThreadStartResponse,
 } from './types.js';
 
-const DEFAULT_RESTART_BACKOFF_BASE_MS = 1000;
-const DEFAULT_RESTART_BACKOFF_MAX_MS = 30_000;
-
 /**
  * A method name like `exec_command_approval`, `apply_patch_approval`, etc.
  */
@@ -121,12 +118,10 @@ export class CodexRuntime implements AgentRuntime {
     err?: unknown,
   ) => void;
   private stopping = false;
-  private restarting = false;
   private generation = 0;
   private startupTask: Promise<AgentRuntimeStartOutcome> | null = null;
   private stopTask: Promise<void> | null = null;
-  private restartAttempts = 0;
-  private restartTimer: NodeJS.Timeout | null = null;
+  private teardownTask: Promise<void> | null = null;
   private readonly state: AgentRuntimeStateSink;
   private readonly paths: AgentRuntimePathContext;
 
@@ -159,12 +154,10 @@ export class CodexRuntime implements AgentRuntime {
     if (this.status === 'ready' && this.startOutcome !== null) {
       return Promise.resolve(this.startOutcome);
     }
-    this.restarting = false;
     this.generation += 1;
     // The value describes a thread this generation no longer owns; the new
     // thread's own state is seeded once it resolves.
     this.threadBusy = false;
-    this.clearRestartTimer();
     const generation = this.generation;
     const task = this.startRuntime(generation);
     this.startupTask = task;
@@ -183,7 +176,7 @@ export class CodexRuntime implements AgentRuntime {
     await this.publish({ kind: 'status', status: 'starting' });
 
     try {
-      await this.startCodexRuntime(generation, { allowFreshFallback: false });
+      await this.startCodexRuntime(generation);
       this.assertGeneration(generation);
       await this.markReady(generation);
       const outcome: AgentRuntimeStartOutcome = Object.freeze({
@@ -227,10 +220,7 @@ export class CodexRuntime implements AgentRuntime {
     }
   }
 
-  private async startCodexRuntime(
-    generation: number,
-    options: { allowFreshFallback: boolean },
-  ): Promise<void> {
+  private async startCodexRuntime(generation: number): Promise<void> {
     this.assertGeneration(generation);
     if (this.process !== null) {
       throw new Error(
@@ -281,7 +271,7 @@ export class CodexRuntime implements AgentRuntime {
     await this.applySkillExtraRoots();
     this.assertGeneration(generation);
 
-    const thread = await this.resolveThread(generation, options);
+    const thread = await this.resolveThread(generation);
     this.assertGeneration(generation);
 
     client.onNotification((notification) => {
@@ -335,14 +325,10 @@ export class CodexRuntime implements AgentRuntime {
    * Establish the native thread for this generation.
    *
    * Recovery is continuous by contract: when a prior session exists, a failed
-   * `thread/resume` rejects rather than silently becoming a fresh thread. Only
-   * a mid-life restart — where start has already resolved and the caller can no
-   * longer be told — may fall back to a fresh thread, and it must publish the
-   * loss before publishing the replacement session.
+   * `thread/resume` rejects rather than silently becoming a fresh thread.
    */
   private async resolveThread(
     generation: number,
-    options: { allowFreshFallback: boolean },
   ): Promise<ThreadStartResponse> {
     if (this.client === null) throw new Error('client not initialized');
     this.threadResumed = false;
@@ -381,33 +367,9 @@ export class CodexRuntime implements AgentRuntime {
     } catch (err) {
       this.assertGeneration(generation);
       const msg = err instanceof Error ? err.message : String(err);
-      if (!options.allowFreshFallback) {
-        throw new Error(`codex could not restore session ${existing}: ${msg}`, {
-          cause: err,
-        });
-      }
-      this.log(
-        'warn',
-        `thread/resume failed for ${existing}: ${msg}; starting fresh thread`,
-      );
-      const res = await this.client.request<ThreadStartResponse>(
-        'thread/start',
-        { ...threadInstructions },
-      );
-      this.assertGeneration(generation);
-      const replacementThreadId = res.thread.id;
-      await this.publish({
-        kind: 'session_lost',
-        reason: `thread/resume failed: ${msg}`,
+      throw new Error(`codex could not restore session ${existing}: ${msg}`, {
+        cause: err,
       });
-      await this.publish({
-        kind: 'session',
-        sessionId: replacementThreadId,
-      });
-      this.assertGeneration(generation);
-      this.threadId = replacementThreadId;
-      this.threadBusy = isBusyStatus(res.thread.status);
-      return res;
     }
     this.assertGeneration(generation);
     const resumedThreadId = resumed.thread.id;
@@ -428,10 +390,10 @@ export class CodexRuntime implements AgentRuntime {
       return { status: 'stopped' };
     }
     const turnManager = this.turnManager;
-    if (turnManager === null) {
+    if (this.status !== 'ready' || turnManager === null) {
       return {
         status: 'failed',
-        error: new Error('turn manager not initialized'),
+        error: new Error('codex runtime is not ready'),
       };
     }
     // The text is already the complete model-facing message: this runtime
@@ -501,7 +463,6 @@ export class CodexRuntime implements AgentRuntime {
       this.stopping = true;
       this.generation += 1;
     }
-    this.clearRestartTimer();
     return this.track(this.stopRuntime());
   }
 
@@ -567,7 +528,6 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   private async cleanupOnFailure(): Promise<void> {
-    this.clearRestartTimer();
     const wasStopping = this.stopping;
     this.stopping = true;
     try {
@@ -581,7 +541,16 @@ export class CodexRuntime implements AgentRuntime {
     }
   }
 
-  private async teardownCodexRuntime(): Promise<void> {
+  private teardownCodexRuntime(): Promise<void> {
+    if (this.teardownTask !== null) return this.teardownTask;
+    const task = this.runTeardown().finally(() => {
+      if (this.teardownTask === task) this.teardownTask = null;
+    });
+    this.teardownTask = task;
+    return task;
+  }
+
+  private async runTeardown(): Promise<void> {
     const turnManager = this.turnManager;
     const managerStop = turnManager?.stop() ?? Promise.resolve();
     void managerStop.catch(() => undefined);
@@ -625,23 +594,30 @@ export class CodexRuntime implements AgentRuntime {
       exit.signal !== null
         ? `signal=${exit.signal}`
         : `code=${exit.code ?? 'null'}`;
-    this.scheduleRestart(`codex app-server child exited (${details})`);
+    this.handleTransportLoss(`codex app-server child exited (${details})`);
   }
 
   private handleClientClose(reason: Error): void {
-    this.scheduleRestart(
+    this.handleTransportLoss(
       `codex app-server connection closed: ${reason.message}`,
     );
   }
 
-  private scheduleRestart(reason: string): void {
-    // A fenced runtime is terminal: `terminateForFence` sets the stop fence
-    // synchronously, so this guard also stops the restart loop.
-    if (this.stopping || this.restartTimer !== null || this.restarting) return;
-    const attempt = this.restartAttempts + 1;
-    this.restartAttempts = attempt;
-    const delay = this.restartDelayMs(attempt);
-    this.log('warn', `${reason}; restarting in ${delay}ms`);
+  /**
+   * Mark this generation degraded and tear down its native resources without
+   * spawning a replacement inside this instance. Core's `RuntimeGeneration`
+   * discards the degraded generation and launches a fresh exact-resume
+   * generation on the next submission.
+   */
+  private handleTransportLoss(reason: string): void {
+    if (this.stopping || this.fence.isFenced || this.status === 'degraded') {
+      return;
+    }
+    // Invalidate any in-flight start generation synchronously so an active
+    // startup awaiting durable session publication cannot install TurnManager
+    // or overwrite `degraded` with `ready` on a dead transport.
+    this.generation += 1;
+    this.log('warn', `${reason}; marking codex runtime degraded`);
     this.setStatus('degraded');
     this.fence.publishDetached(() =>
       this.state.publish({
@@ -650,76 +626,13 @@ export class CodexRuntime implements AgentRuntime {
         lastError: reason,
       }),
     );
-    this.restartTimer = setTimeout(() => {
-      this.restartTimer = null;
-      void this.restartCodexRuntime(reason, this.generation).catch(
-        () => undefined,
+    void this.teardownCodexRuntime().catch((error: unknown) => {
+      this.log(
+        'error',
+        'codex runtime teardown after transport loss failed',
+        error,
       );
-    }, delay);
-  }
-
-  private async restartCodexRuntime(
-    reason: string,
-    generation: number,
-  ): Promise<void> {
-    if (this.stopping || generation !== this.generation) return;
-    this.restarting = true;
-    let retryReason: string | null = null;
-    try {
-      this.setStatus('starting');
-      await this.publish({ kind: 'status', status: 'starting' });
-      await this.teardownCodexRuntime();
-      this.assertGeneration(generation);
-      await this.startCodexRuntime(generation, { allowFreshFallback: true });
-      this.assertGeneration(generation);
-      this.restartAttempts = 0;
-      await this.markReady(generation);
-      this.log('info', `restarted codex app-server after: ${reason}`);
-    } catch (err) {
-      const failures: unknown[] = [err];
-      try {
-        await this.teardownCodexRuntime();
-      } catch (cleanupError) {
-        failures.push(cleanupError);
-      }
-      if (this.stopping || generation !== this.generation) return;
-      const msg = failures
-        .map((failure) =>
-          failure instanceof Error ? failure.message : String(failure),
-        )
-        .join('; ');
-      this.log('error', `restart failed: ${msg}`, err);
-      this.setStatus('degraded');
-      await this.settleState({
-        kind: 'status',
-        status: 'degraded',
-        lastError: msg,
-      });
-      // A fenced runtime never reaches the retry: `scheduleRestart` refuses
-      // once the fence set the stop flag.
-      retryReason = `codex app-server restart failed: ${msg}`;
-    } finally {
-      this.restarting = false;
-    }
-    if (retryReason !== null) this.scheduleRestart(retryReason);
-  }
-
-  private restartDelayMs(attempt: number): number {
-    const base = Math.max(
-      0,
-      this.deps.restartBackoffBaseMs ?? DEFAULT_RESTART_BACKOFF_BASE_MS,
-    );
-    const max = Math.max(
-      base,
-      this.deps.restartBackoffMaxMs ?? DEFAULT_RESTART_BACKOFF_MAX_MS,
-    );
-    return Math.min(max, base * 2 ** Math.max(0, attempt - 1));
-  }
-
-  private clearRestartTimer(): void {
-    if (this.restartTimer === null) return;
-    clearTimeout(this.restartTimer);
-    this.restartTimer = null;
+    });
   }
 
   private async markReady(generation: number): Promise<void> {
@@ -772,7 +685,6 @@ export class CodexRuntime implements AgentRuntime {
   private async terminateForFence(): Promise<void> {
     this.stopping = true;
     this.generation += 1;
-    this.clearRestartTimer();
     await this.teardownCodexRuntime();
     // Reached only when teardown converged. A failed teardown propagates to
     // `RuntimeStateFence.terminated()` and leaves the status alone, so a later

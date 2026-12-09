@@ -224,8 +224,8 @@ export interface ClaudeCodeSession {
   isAlive(): boolean;
   /**
    * Register a one-shot handler fired when the child exits unexpectedly (not via
-   * {@link stop}). The runtime uses it to mark itself degraded and re-spawn on
-   * the next turn. Register before {@link start}.
+   * {@link stop}). The runtime uses it to mark itself degraded so Core replaces
+   * the runtime generation on the next submission. Register before {@link start}.
    */
   setOnExit(handler: (error: Error) => void): void;
   /** Reap the child (SIGTERM -> SIGKILL group). Idempotent. */

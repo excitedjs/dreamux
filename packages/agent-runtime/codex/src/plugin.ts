@@ -5,8 +5,8 @@
  * config addresses as `builtin:codex`. It constructs the provider on package
  * defaults: `AgentRuntimeProvider` has no `ref`/`descriptor` member (Core owns
  * registration identity in its registry, never echoed back to the provider),
- * and the provider constructs its process/client directly. This plugin uses
- * the provider's default restart backoff values.
+ * and the provider constructs its process/client directly. Degraded recovery is
+ * owned by Core `RuntimeGeneration`.
  */
 import type { DreamuxPlugin } from '@excitedjs/dreamux-types';
 
