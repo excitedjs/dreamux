@@ -1295,12 +1295,17 @@ the default TUI can create a conversation lazily, so tmux publishes a fresh id
 on first input before reporting admission. Both modes use agy's default agent.
 Core-selected skills, MCP descriptors, and append-only role instructions are
 materialized additively in provider cache or passed through ACP session setup
-(skills-only launches including ACP share `<cacheDir>/antigravity/skills/<key>`
-through `@excitedjs/dreamux-utils`'s `materializeSkillAddDir` in `'copy'` mode
-with manifest v3 SHA-256 tree digests because `agy` rejects symlinks escaping
-active workspace roots, while per-runtime MCP/rules launches copy skills into
-`native-customizations/` via `copySkillDirectories`); no custom-agent profile
-or user skill-directory write exists.
+(ACP opts Core-supplied MCP server names into eager tool loading via
+`_meta.antigravity.eagerMcpServers` on `session/new` and `session/load` without
+setting `forceAllToolsEager`, keeping Dreamux roles independent of `agy`
+1.5.26+'s shared lazy MCP schema cache while leaving user-configured external
+MCP servers untouched; skills-only launches including ACP share
+`<cacheDir>/antigravity/skills/<key>` through `@excitedjs/dreamux-utils`'s
+`materializeSkillAddDir` in `'copy'` mode with manifest v3 SHA-256 tree digests
+because `agy` rejects symlinks escaping active workspace roots, while
+per-runtime MCP/rules launches copy skills into `native-customizations/` via
+`copySkillDirectories`); no custom-agent profile or user skill-directory write
+exists.
 Native `disabledTools` is not applied. Full native transcripts under
 `~/.gemini/antigravity-cli/brain/<conversation>/` supply bounded cold activity
 reads for both transports and live input/completion evidence for `tmux`. The

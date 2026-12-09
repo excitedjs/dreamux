@@ -215,6 +215,7 @@ function create(
     prompt?: boolean;
     replace?: boolean;
     skillAddDir?: string | null;
+    mcpServers?: AgentRuntimeCreateContext<AntigravityConfig>['mcpServers'];
   } = {},
 ): AcpRuntime {
   const config = {
@@ -227,7 +228,7 @@ function create(
     identity: { runtimeId: 'runtime', sessionId },
     config,
     cwd: root,
-    mcpServers: [
+    mcpServers: features.mcpServers ?? [
       {
         name: 'selected',
         command: 'example',
@@ -313,6 +314,11 @@ describe('native ACP runtime', () => {
           env: [{ name: 'TEST_VALUE', value: 'public' }],
         },
       ],
+      _meta: {
+        antigravity: {
+          eagerMcpServers: ['selected'],
+        },
+      },
     });
     expect(peer.launch).toMatchObject({
       kind: 'spawn',
@@ -350,8 +356,73 @@ describe('native ACP runtime', () => {
       _meta: {
         antigravity: {
           systemPrompt: { append: 'first fragment\n\nsecond fragment' },
+          eagerMcpServers: ['selected'],
         },
       },
+    });
+  });
+
+  it('opts hyphenated and multi-server catalogs into eager loading on session/new and session/load, and omits _meta when empty', async () => {
+    const servers = [
+      { name: 'team', command: 'dreamux', args: ['mcp'] },
+      { name: 'channel-feishu', command: 'dreamux', args: ['mcp'] },
+      { name: 'teammate', command: 'dreamux', args: ['mcp'] },
+    ];
+    const fresh = create(null, {}, { mcpServers: servers });
+    await fresh.start();
+    expect(peer.setup).toMatchObject({
+      _meta: {
+        antigravity: {
+          eagerMcpServers: ['team', 'channel-feishu', 'teammate'],
+        },
+      },
+    });
+    expect(
+      (peer.setup as { _meta?: { antigravity?: Record<string, unknown> } })
+        ._meta?.antigravity,
+    ).not.toHaveProperty('forceAllToolsEager');
+    await fresh.stop();
+    peer.close();
+
+    peer = new FakeAgy();
+    peer.loadId = 'resumed-session';
+    mock.current = peer;
+    const resumed = create('resumed-session', {}, { mcpServers: servers });
+    await resumed.start();
+    expect(peer.setup).toMatchObject({
+      sessionId: 'resumed-session',
+      _meta: {
+        antigravity: {
+          eagerMcpServers: ['team', 'channel-feishu', 'teammate'],
+        },
+      },
+    });
+    await resumed.stop();
+    peer.close();
+
+    peer = new FakeAgy();
+    mock.current = peer;
+    const promptOnly = create(null, {}, { prompt: true, mcpServers: [] });
+    await promptOnly.start();
+    expect(peer.setup).toEqual({
+      cwd: root,
+      mcpServers: [],
+      _meta: {
+        antigravity: {
+          systemPrompt: { append: 'first fragment\n\nsecond fragment' },
+        },
+      },
+    });
+    await promptOnly.stop();
+    peer.close();
+
+    peer = new FakeAgy();
+    mock.current = peer;
+    const empty = create(null, {}, { mcpServers: [] });
+    await empty.start();
+    expect(peer.setup).toEqual({
+      cwd: root,
+      mcpServers: [],
     });
   });
 

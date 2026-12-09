@@ -43,16 +43,18 @@ Both transports use agy's default agent, not a generated custom-agent. Because
 roots, this provider materializes skills via `@excitedjs/dreamux-utils`'s copy
 mode (`materializeSkillAddDir(..., materialization: 'copy')` and
 `copySkillDirectories`). ACP receives prompt append and MCP descriptors
-natively and reuses one shared, content-fingerprinted
-`<cacheDir>/antigravity/skills/<key>/.agents/skills/` copy per `skillSources`
-root set through `--add-dir` (manifest v3 with per-skill SHA-256 digests,
-refreshing atomically in place on content edits or legacy symlink cache
-upgrades); tmux and structured-output `stream-json` launches that inject
-per-runtime MCP config or role rules materialize copied skills alongside
-`.agents` files under a per-runtime provider-cache directory through
-`--add-dir`. These additions preserve the user's existing native customizations
-and never write user skill directories. Native `disabledTools` is not emulated
-or blocked.
+natively (opting Core-supplied MCP servers into eager tool loading via
+`_meta.antigravity.eagerMcpServers` on `session/new` and `session/load` without
+forcing external user MCP servers eager) and reuses one shared,
+content-fingerprinted `<cacheDir>/antigravity/skills/<key>/.agents/skills/`
+copy per `skillSources` root set through `--add-dir` (manifest v3 with
+per-skill SHA-256 digests, refreshing atomically in place on content edits or
+legacy symlink cache upgrades); tmux and structured-output `stream-json`
+launches that inject per-runtime MCP config or role rules materialize copied
+skills alongside `.agents` files under a per-runtime provider-cache directory
+through `--add-dir`. These additions preserve the user's existing native
+customizations and never write user skill directories. Native `disabledTools`
+is not emulated or blocked.
 
 Both transports restore Core's opaque native conversation id exactly. ACP
 publishes a fresh id during start; default TUI conversations can be lazy, so a
