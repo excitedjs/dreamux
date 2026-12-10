@@ -38,10 +38,7 @@ release workflows, anti-leak guardrails, lint gates, or changelog behavior.
   adds it with `shouldPublish: true` merges. When `@excitedjs/dreamux` gains a
   `dependencies` entry on the new package in that same change (as it did for
   `@excitedjs/dreamux-plugin-bootstrap`), merging first breaks the next beta
-  publish and every install of it. `@excitedjs/agent-runtime-pi` currently
-  stays at `shouldPublish: false` in `rush.json` by operator decision
-  ("先不发他了") until its one-time npm bootstrap and OIDC trusted-publisher
-  configuration are completed.
+  publish and every install of it.
 - **The TeamLeader-only [development workflow](../skills/dev-workflow/SKILL.md)
   owns how a non-trivial feature, refactor, or bug fix is driven** from task
   discovery through review, merge, and knowledge closeout.
