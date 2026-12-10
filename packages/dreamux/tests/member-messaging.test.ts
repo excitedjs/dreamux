@@ -1,6 +1,7 @@
 import type { RuntimeCompletion } from '@excitedjs/dreamux-types';
 import { describe, expect, it, vi } from 'vitest';
 import { TeammateCollection } from '../src/service/agent/index.js';
+import { createTeamMateMcpDelegate } from '../src/service/agent/mcp.js';
 import { DREAMUX_MCP_LEASE_ENV } from '../src/mcp/launch.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 import {
@@ -10,6 +11,7 @@ import {
 import {
   AGENT_PEER_REMINDER,
   AGENT_TASK_REMINDER,
+  DISPATCHER_TASK_REMINDER,
 } from '../src/service/submission-sources.js';
 
 async function setup(
@@ -130,11 +132,13 @@ for (const scope of ['team', 'dispatcher'] as const)
       ]);
       ownerRuntime.submissions[0]!.complete('owner response requires send');
       await new Promise<void>((resolve) => setImmediate(resolve));
-      // `initial work` arrives through spawn, which assigns it.
+      // `initial work` arrives through spawn, framed for the owning scope.
+      const expectedOwnerReminder =
+        scope === 'dispatcher' ? DISPATCHER_TASK_REMINDER : AGENT_TASK_REMINDER;
       expect(a.runtime.inputs).toEqual([
         `<task>initial work</task>
 
-<reminder>${AGENT_TASK_REMINDER}</reminder>`,
+<reminder>${expectedOwnerReminder}</reminder>`,
       ]);
       expect(
         await a.call('send', { name: a.name, prompt: 'self' }),
@@ -341,6 +345,73 @@ for (const scope of ['team', 'dispatcher'] as const)
         completion: result('ordinary result'),
       });
       await vi.waitFor(() => expect(notices(f.ownerRuntime!)).toHaveLength(1));
+    });
+
+    it('frames owner teammate.spawn and idle/busy teammate.send by caller scope, distinct from peer sends', async () => {
+      const f = await setup(scope);
+      const expectedReminder =
+        scope === 'dispatcher' ? DISPATCHER_TASK_REMINDER : AGENT_TASK_REMINDER;
+      const otherReminder =
+        scope === 'dispatcher' ? AGENT_TASK_REMINDER : DISPATCHER_TASK_REMINDER;
+      const ownerDelegate =
+        scope === 'dispatcher'
+          ? createTeamMateMcpDelegate({
+              kind: 'dispatcher',
+              dispatcher: f.host,
+            })
+          : createTeamMateMcpDelegate({
+              kind: 'team_leader',
+              team: f.owner as Exclude<typeof f.owner, typeof f.host>,
+            });
+      const spawned = await ownerDelegate.call({
+        name: 'spawn',
+        arguments: {
+          name_prefix: 'worker',
+          prompt: 'first assignment',
+          intent: 'verify owner reminder',
+        },
+      });
+      expect(spawned.ok).toBe(true);
+      if (!spawned.ok) throw new Error(spawned.message);
+      const workerName = String(
+        (spawned.structured as Record<string, unknown>)['name'],
+      );
+      const workerRuntime = f.provider.runtimes.at(-1)!;
+      expect(workerRuntime.inputs).toEqual([
+        `<task>first assignment</task>\n\n<reminder>${expectedReminder}</reminder>`,
+      ]);
+
+      // Busy/appended follow-up from the owner keeps the same caller-scope reminder.
+      const appendSpy = vi
+        .spyOn(workerRuntime.runtime, 'submit')
+        .mockImplementationOnce(async (input) => {
+          workerRuntime.inputs.push(input.text);
+          return { status: 'appended' };
+        });
+      expect(
+        await ownerDelegate.call({
+          name: 'send',
+          arguments: { name: workerName, prompt: 'busy owner follow-up' },
+        }),
+      ).toMatchObject({ ok: true, structured: { status: 'submitted' } });
+      expect(appendSpy).toHaveBeenCalledTimes(1);
+      expect(workerRuntime.inputs.at(-1)).toBe(
+        `<task>busy owner follow-up</task>\n\n<reminder>${expectedReminder}</reminder>`,
+      );
+
+      // Idle follow-up after the initial turn settles keeps the same caller-scope reminder.
+      workerRuntime.submissions[0]!.complete('done');
+      expect(
+        await ownerDelegate.call({
+          name: 'send',
+          arguments: { name: workerName, prompt: 'idle owner follow-up' },
+        }),
+      ).toMatchObject({ ok: true, structured: { status: 'submitted' } });
+      expect(workerRuntime.inputs.at(-1)).toBe(
+        `<task>idle owner follow-up</task>\n\n<reminder>${expectedReminder}</reminder>`,
+      );
+      expect(workerRuntime.inputs.at(-1)).not.toContain(otherReminder);
+      expect(workerRuntime.inputs.at(-1)).not.toContain(AGENT_PEER_REMINDER);
     });
 
     it('refuses other collections and members retained behind the owner fence', async () => {

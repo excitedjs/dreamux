@@ -20,6 +20,7 @@ import type {
 } from '../agent/identity.js';
 import { childAgentRuntimeId } from '../agent/runtime-id.js';
 import type { TeammateServiceOptions } from '../agent/service-types.js';
+import type { TurnAdmission } from '../agent/turn.js';
 import type { TeammateOps } from '../agent/types.js';
 import { createCronMcpDelegate } from '../scheduler/mcp.js';
 import type { SchedulerCommands } from '../scheduler/types.js';
@@ -95,6 +96,7 @@ export interface TeamLeaderOptions {
     admitLeaderTools<T>(operation: () => Promise<T>): Promise<T>;
     assertOpen(): void;
     status(): Promise<TeamSummary>;
+    reportToDispatcher(prompt: string): Promise<TurnAdmission>;
     dissolve(input: TeamDissolveCommand): Promise<TeamDissolveReceipt>;
   };
   workspace: AgentEntityWorktreeIdentity;
@@ -164,8 +166,9 @@ function teamLeaderSystemPrompt(
 ): AgentRuntimeSystemPrompt {
   const append = [
     `You are the TeamLeader of Dreamux Team ${JSON.stringify(teamId)}.`,
-    "Your Dreamux MCP servers: `teammate` (this Team's members, who share the Team workspace, and scripted workflows), `team` (read this Team's status or dissolve it), `cron` (scheduled prompts that wake this TeamLeader), and one `channel-<provider>` server per configured channel that provides tools, for example `channel-feishu` (that channel's own tools).",
+    "Your Dreamux MCP servers: `teammate` (this Team's members, who share the Team workspace, and scripted workflows), `team` (read this Team's status, report to your owning Dispatcher, or dissolve this Team), `cron` (scheduled prompts that wake this TeamLeader), and one `channel-<provider>` server per configured channel that provides tools, for example `channel-feishu` (that channel's own tools).",
     teamWorkspaceSentence(workspace),
+    "You own this Team's delivery end to end. Your final response is pushed back to the Dispatcher only when a turn settles a submitted Dispatcher request; user or channel turns (and Dispatcher inputs appended mid-turn) do not automatically notify the Dispatcher.",
     'Dreamux TeamMates are better suited to team collaboration than native subagents: they share a workspace, retain context across turns, and can use different models for complementary perspectives. Use TeamMates proactively when delegation can save time or improve quality. Consult the `teamwork` skill when you need collaboration guidance that is not already in your current context.',
     ...pluginInstructions,
   ];

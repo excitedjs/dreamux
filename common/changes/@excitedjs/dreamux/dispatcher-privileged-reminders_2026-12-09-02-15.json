@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Distinguish caller-boundary task reminders across Dispatcher-owned assignments (`DISPATCHER_TASK_REMINDER` for `team.create`/`team.send`, Dispatcher `teammate.spawn`/`teammate.send`, and Dispatcher Workflows), TeamLeader assignments (`AGENT_TASK_REMINDER` for TeamLeader `teammate.spawn`/`teammate.send` and TeamLeader Workflows), and peer/upward messages (`AGENT_PEER_REMINDER`), and read in-flight `starting` Teams through their held leader launch in `team.last`.",
+      "type": "patch",
+      "packageName": "@excitedjs/dreamux"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux",
+  "email": "053700@gmail.com"
+}

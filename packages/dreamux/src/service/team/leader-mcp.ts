@@ -1,13 +1,20 @@
 import type { TeamSummary } from '@excitedjs/dreamux-types';
 
-import { mustNonBlankString } from '../../command/payload.js';
+import {
+  mustNonBlankString,
+  mustNonEmptyString,
+} from '../../command/payload.js';
 import { OBJECT } from '../../command/schema.js';
+import { toSubmissionResult } from '../agent/admission.js';
+import type { TurnAdmission } from '../agent/turn.js';
 import {
   createToolRecordDelegate,
+  submissionReceipt,
   type McpToolRecord,
 } from '../mcp/projection.js';
 import {
   DESTRUCTIVE_ANNOTATIONS,
+  MUTATING_ANNOTATIONS,
   READ_ONLY_ANNOTATIONS,
   tool,
 } from '../mcp/tool-metadata.js';
@@ -15,11 +22,15 @@ import type { McpServerDelegate } from '../mcp/types.js';
 import { dissolveReceiptSchema } from './requests.js';
 import type { TeamDissolveCommand, TeamDissolveReceipt } from './types.js';
 
-/** This Team owns access to its leader's status and dissolve tools. */
+const LEADER_DISPATCHER_RECEIPT_REMINDER =
+  'This is an admission receipt, not a response or completion. A reply arrives only if the Dispatcher explicitly sends one.';
+
+/** This Team owns access to its leader's status, upward messaging, and dissolve tools. */
 interface LeaderTeamScope {
   admitLeaderTools<T>(operation: () => Promise<T>): Promise<T>;
   assertOpen(): void;
   status(): Promise<TeamSummary>;
+  reportToDispatcher(prompt: string): Promise<TurnAdmission>;
   dissolve(input: TeamDissolveCommand): Promise<TeamDissolveReceipt>;
 }
 
@@ -49,6 +60,35 @@ function leaderToolRecords(team: LeaderTeamScope): McpToolRecord[] {
           return team.status();
         }),
       }),
+    },
+    {
+      descriptor: tool(
+        'report',
+        "Send a peer report or message to this Team's owning Dispatcher when something crosses Team boundaries — a dependency on another Team, facts or coordination outside this Team, or a user decision unreachable in your own conversation (for the Dispatcher to relay). Do not use it for routine progress updates, as a shortcut around a user already talking to you directly, or to repeat the final response of a turn that is already settling a submitted Dispatcher request. The message text may be displayed on the Dispatcher's active conversation surface, so keep secrets and unrelated private context out of it. Idle input wakes the Dispatcher and busy input follows its runtime admission. " +
+          LEADER_DISPATCHER_RECEIPT_REMINDER,
+        {
+          prompt: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 20000,
+            description:
+              "Message for this Team's owning Dispatcher. Always write the prompt in English.",
+          },
+        },
+        ['prompt'],
+        {
+          title: "Report to this Team's Dispatcher",
+          annotations: MUTATING_ANNOTATIONS,
+        },
+      ),
+      execute: async (args) => {
+        const prompt = mustNonEmptyString(args, 'prompt');
+        const admission = await team.reportToDispatcher(prompt);
+        return submissionReceipt(
+          toSubmissionResult(admission),
+          'Message submitted.\n\n' + LEADER_DISPATCHER_RECEIPT_REMINDER,
+        );
+      },
     },
     {
       descriptor: tool(

@@ -6,6 +6,7 @@ import { foldSubmissions } from './helpers/runtime-submission.js';
 import {
   AGENT_PEER_REMINDER,
   AGENT_TASK_REMINDER,
+  DISPATCHER_TASK_REMINDER,
 } from '../src/service/submission-sources.js';
 
 const result = (text: string): RuntimeCompletion =>
@@ -162,10 +163,7 @@ it('a Channel-originated Team request retains its value without acquiring a Disp
   ).toEqual([]);
 });
 
-it('words a creation prompt as an assignment and a follow-up send as a peer request', async () => {
-  // Creating a Team hands its leader the first task; a later `send` is one
-  // agent messaging another. The two carry opposite authority, so the note
-  // differs — and nothing else in the suite pins the `send` half.
+it('frames team.create and both idle and busy team.send follow-ups with Dispatcher authority', async () => {
   const f = await dispatcherFixture();
   await f.host.start();
   const ready = await f.host.submitInput({
@@ -184,18 +182,40 @@ it('words a creation prompt as an assignment and a follow-up send as a peer requ
     },
   });
   const leader = f.provider.runtimes.at(-1)!;
-  expect(leader.inputs.at(-1)).toContain(
-    `<reminder>${AGENT_TASK_REMINDER}</reminder>`,
+  expect(leader.inputs.at(-1)).toBe(
+    `<task>first task</task>\n\n<reminder>${DISPATCHER_TASK_REMINDER}</reminder>`,
   );
 
   if (!created.ok) throw new Error('create failed: ' + created.message);
   const structured = created.structured as Record<string, unknown>;
   const name = String(structured['team_name']);
-  await delegate.call({
-    name: 'send',
-    arguments: { team_name: name, prompt: 'later ask' },
+
+  // Busy/appended follow-up while the initial turn is still in flight.
+  vi.spyOn(leader.runtime, 'submit').mockImplementationOnce(async (input) => {
+    leader.inputs.push(input.text);
+    return { status: 'appended' };
   });
-  expect(leader.inputs.at(-1)).toContain(
-    `<reminder>${AGENT_PEER_REMINDER}</reminder>`,
+  expect(
+    await delegate.call({
+      name: 'send',
+      arguments: { team_name: name, prompt: 'busy follow-up' },
+    }),
+  ).toMatchObject({ ok: true, structured: { status: 'appended' } });
+  expect(leader.inputs.at(-1)).toBe(
+    `<task>busy follow-up</task>\n\n<reminder>${DISPATCHER_TASK_REMINDER}</reminder>`,
   );
+
+  // Idle follow-up after the initial turn settles.
+  leader.submissions[0]!.complete('done');
+  expect(
+    await delegate.call({
+      name: 'send',
+      arguments: { team_name: name, prompt: 'idle follow-up' },
+    }),
+  ).toMatchObject({ ok: true, structured: { status: 'submitted' } });
+  expect(leader.inputs.at(-1)).toBe(
+    `<task>idle follow-up</task>\n\n<reminder>${DISPATCHER_TASK_REMINDER}</reminder>`,
+  );
+  expect(leader.inputs.at(-1)).not.toContain(AGENT_PEER_REMINDER);
+  expect(leader.inputs.at(-1)).not.toContain(AGENT_TASK_REMINDER);
 });

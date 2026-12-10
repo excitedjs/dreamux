@@ -400,12 +400,28 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   (Original Command projection decision:
   [unify Team command projections](/.agents/tasks/architecture/unify-team-command-projections/README.md);
   MCP change: [simplify MCP results](/.agents/tasks/mcp/simplify-mcp-results/README.md).)
-- **A TeamLeader can inspect its own Team for recovery.** Its zero-parameter
-  `team.status` returns the same full summary as Dispatcher Team status,
-  including `leader_session_id`, intent, and runtime cwd. The tool is bound to
-  this Team and grants no global Team list/history or selection. Member rows
-  remain on `teammate.list`; status adds no message-history storage.
-  (Requirement: [simplify MCP results](/.agents/tasks/mcp/simplify-mcp-results/README.md).)
+- **A TeamLeader can inspect its own Team for recovery and message its owning
+  Dispatcher upward.** Its zero-parameter `team.status` returns the same full
+  summary as Dispatcher Team status, including `leader_session_id`, intent, and
+  runtime cwd. Its `team.report({ prompt })` sends a peer message
+  to this Team's owning Dispatcher with Core-bound `from`/`team` provenance and
+  peer authority (`AGENT_PEER_REMINDER`), returning an admission receipt with
+  no automatic reply loop — intended for cross-team dependencies, external
+  coordination, or user decisions unreachable in the Team's own conversation.
+  Both tools are bound to this Team and grant no global Team list/history or
+  selection. Member rows remain on `teammate.list`; status adds no
+  message-history storage.
+  (Requirements: [simplify MCP results](/.agents/tasks/mcp/simplify-mcp-results/README.md),
+  [Dispatcher secretary and bootstrap](/.agents/tasks/architecture/dispatcher-secretary-and-bootstrap/README.md).)
+- **The Dispatcher can cold-read one TeamLeader's recent activity on demand.**
+  `team.last` on the Dispatcher's `team` MCP server reads assistant messages
+  (and optional tool records with `include_tools: true`) for one named Team's
+  leader without starting or resuming it or materializing a dormant/closed
+  Team. `team.last` returns `team_status`, `leader_name`, activity records,
+  pagination, and `transcript_path` (leaving leader runtime status and errors
+  on `team.status`); `teammate.last` MCP output returns activity records,
+  pagination, and `transcript_path`, leaving status fields on `teammate.status`.
+  (Task: [Dispatcher secretary and bootstrap](/.agents/tasks/architecture/dispatcher-secretary-and-bootstrap/README.md).)
 - **A Codex leader's session title updates its Team intent.** When the native
   title notification arrives, Core queues it as the Team's topic; after that
   write commits, `/teams` displays it. A failed title write retains the previous
@@ -980,16 +996,21 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   accepted one, a plugin may change the requested name prefix, intent, leader
   identity/prompt/skill sources, or repository; an already-accepted request
   never re-runs this. (Domain: [plugins](/.agents/domains/plugins.md).)
-- **The bootstrap plugin keeps a shared profile in development builds.** The
-  plugin is not published (R56), so `builtin:bootstrap` is unavailable in a
-  published installation. With it enabled in a development build, a
-  Dispatcher whose cwd lacks `.workspace/identity.md` or
-  `.workspace/user.md` is told at start to offer the user to create them
-  together (the guide is also written to `.workspace/bootstrap.md`). Once both
-  files exist, the Dispatcher (from its next start) and every TeamLeader (from
-  its next launch) receive both files in their prompt, and `bootstrap.md` is
-  removed. TeamMates never receive them, and TeamLeaders never see the guide.
-  (Domain: [plugins](/.agents/domains/plugins.md#built-in-bootstrap-plugin).)
+- **The bootstrap plugin keeps a Dispatcher-only profile and personal Markdown
+  memory.** `@excitedjs/dreamux-plugin-bootstrap` ships bundled with
+  `@excitedjs/dreamux` (opt-in via `plugins: ["builtin:bootstrap"]`). A
+  Dispatcher whose cwd lacks `.workspace/identity.md` or `.workspace/user.md`
+  is told at start to offer the user to create them together (the guide is also
+  written to `.workspace/bootstrap.md`). Once both files exist, the Dispatcher
+  (from its next start) receives both files plus personal memory guidance, and
+  `bootstrap.md` is removed. An optional `.workspace/memory.md` file maintained
+  by the Dispatcher (and editable by the user) is injected at Dispatcher launch
+  whenever non-empty — including while onboarding — and its absence never
+  triggers `bootstrap.md`. TeamLeaders and TeamMates receive nothing from
+  `builtin:bootstrap` (TeamLeaders rely on their runtime provider's own memory
+  system instead of inheriting `.workspace/user.md` or `identity.md`).
+  (Domain: [plugins](/.agents/domains/plugins.md#built-in-bootstrap-plugin);
+  task: [Dispatcher secretary and bootstrap](/.agents/tasks/architecture/dispatcher-secretary-and-bootstrap/README.md).)
 - **Doctor lists plugins.** `dreamux doctor` prints one line per loaded plugin
   (its source, the providers it contributed, the top-level hooks it tapped); a
   plugin load failure shows as one failed line in place of those lines. Feishu extensions (tools and

@@ -27,8 +27,8 @@ plugins.
 
 `plugins[]` entries are either a plugin ref string or an object with:
 
-- non-empty plugin ref `ref`: `builtin:<id>` (`bootstrap` is available only
-  in the repository workspace, not published installations) or `npm:<package>`
+- non-empty plugin ref `ref`: `builtin:<id>` (such as opt-in
+  `builtin:bootstrap`, bundled with `@excitedjs/dreamux`) or `npm:<package>`
   with an optional `#<export>`;
 - optional plugin-owned `config`, validated by that plugin. A `config` block
   for a plugin that takes no config (no `config.read`) is ignored. Every key at

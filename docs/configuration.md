@@ -234,8 +234,11 @@ installed where Dreamux's loader can resolve it; a config entry does not
 install dependencies. Only load packages you intend to execute in the host
 process.
 
-The repository's `builtin:bootstrap` plugin is an unpublished development
-package, not part of a published Dreamux installation. See
+The built-in `builtin:bootstrap` plugin ships with `@excitedjs/dreamux` and can
+be enabled by listing `"builtin:bootstrap"` in `plugins[]`. It injects
+Dispatcher-only profile and personal Markdown memory files from
+`<dispatcher cwd>/.workspace/` (`identity.md`, `user.md`, and optional
+`memory.md`) into the Dispatcher's launch prompt. See
 [architecture and extensions](architecture.md) for the extension contracts.
 
 ## Environment and service startup

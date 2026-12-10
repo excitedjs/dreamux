@@ -171,9 +171,33 @@ historical config for this. It materializes no entity, starts no runtime, and
 stores no transcript copy, index, or cursor; it returns provider-neutral bounded message/tool
 records, an opaque backward cursor, and truncation state.
 
-No surface exposes a native history path. The full `AgentEntityRuntimeStatus`
-read retains the opaque `session_id`, workspace, intent, lifecycle state and
-errors, and the identity's `created_at` and `updated_at`. These timestamps are
+The Dispatcher's `team` `last` is the same read for a Team's leader, addressed
+by `team_name` and returning `team_status`, `leader_name`, activity records,
+pagination, and `transcript_path`: the leader's runtime status and errors stay
+on `team` `status` (and `teammate` `last` MCP output similarly omits the
+duplicate `status`/`runtime_status`/`last_error` fields, which remain on the
+`teammate` `last` Command). A Team the process holds (whether in `live` or
+still `starting` its initial turn) is read through its held leader, whose
+identity and running launch are taken together synchronously to narrow
+generation skew. Any other Team, a closed one included, answers from its
+persisted leader identity and is never built for the read. It is an MCP tool
+with no Command, fenced like every other `TeamsPort` read.
+
+A TeamLeader can also message its owning Dispatcher upward via
+`team.report({ prompt })` on its bound `team` MCP server. The call
+crosses the Team fence (`admitTeam`) once and the owning Dispatcher's
+`submitInput` work fence once behind the narrow `TeamDispatcherRecipient` port,
+using `AGENT_TASK_SOURCE`, `AGENT_PEER_REMINDER`, Core-authenticated
+`attrs: { from: leader_name, team: team_id }`, and
+`notice: { kind: 'teammate_message', producer: leader_name }`. No
+`completionRecipient` is attached, so a reply arrives only if the Dispatcher
+explicitly sends one back.
+
+`status` surfaces expose no native history path (only `last` exposes the
+provider-confirmed `transcript_path`, or `null` when unavailable). The full
+`AgentEntityRuntimeStatus` read retains the opaque `session_id`, workspace,
+intent, lifecycle state and errors, and the identity's `created_at` and
+`updated_at`. These timestamps are
 persisted identity facts, not Activity timestamps or a heartbeat; `last` is the
 activity observation tool. MCP `spawn`, `send`, `close`, `list`, `history`, and
 `last` project only the facts needed by that operation, while Commands keep

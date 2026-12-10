@@ -339,10 +339,9 @@ test wiring. A new double belongs in `tests/`, not a published package export.
 `builtin:codex`, `builtin:claude-code`, and `builtin:feishu` load whether or
 not `plugins[]` lists them. `builtin:bootstrap` is imported only when
 `plugins[]` lists it, from `@excitedjs/dreamux-plugin-bootstrap` under
-`/packages/plugins/`. That package has never been published: `rush.json` sets
-`shouldPublish: false` and `@excitedjs/dreamux` lists it only as a
-devDependency (R56), so an installed build that lists `builtin:bootstrap` fails
-to load it until the one-time npm bootstrap above is done.
+`/packages/plugins/`. It is published (`shouldPublish: true` in `rush.json`)
+and listed in `@excitedjs/dreamux`'s `dependencies`, so installed builds can
+enable `builtin:bootstrap` directly.
 
 Source: `/packages/dreamux/package.json`, `/packages/dreamux/bin/dreamux`,
 `/rush.json`, `/packages/dreamux/src/registry/builtins.ts`,

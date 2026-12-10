@@ -74,7 +74,7 @@ packages/
   channel/
     feishu-channel/        Feishu user-facing behavior
     feishu-transport/      Feishu platform I/O
-  plugins/bootstrap/       Unpublished development plugin
+  plugins/bootstrap/       Built-in opt-in Dispatcher profile and memory plugin
   eslint-config/           Shared source-quality rules
 docs/                      User and contributor guides
 common/                    Rush configuration, hooks, and release change files
