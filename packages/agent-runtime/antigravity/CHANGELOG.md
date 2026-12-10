@@ -1,6 +1,20 @@
 # Change Log - @excitedjs/agent-runtime-antigravity
 
-This log was last generated on Sat, 28 Nov 2026 02:21:15 GMT and should not be manually modified.
+This log was last generated on Thu, 10 Dec 2026 03:19:17 GMT and should not be manually modified.
+
+## 0.3.0
+Thu, 10 Dec 2026 03:19:17 GMT
+
+### Minor changes
+
+- Remove live transcript_full.jsonl polling and write-order matching from Antigravity ACP; settle turns purely from ACP wire events with an inactivity watchdog for stalled prompts.
+- Support session-bound outputSchema via native agy resident stream-json (--json-schema) without changing transport configuration; require root type object, inject additive .agents customizations via --add-dir, publish native conversation ids before settling, and fail loud when structured_output is missing.
+
+### Patches
+
+- Materialize Antigravity --add-dir skill caches as dereferenced directory copies with SHA-256 content-fingerprinted manifest validation instead of external symlinks so agy workspace-root containment loads bundled and custom skills across ACP, tmux, and stream-json sessions.
+- Opt Dreamux-injected MCP servers into eager tool loading in Antigravity ACP sessions via `_meta.antigravity.eagerMcpServers` on `session/new` and `session/load`, keeping Dreamux ACP tool discovery and calls working when another role overwrites `agy` 1.5.26+'s shared lazy MCP schema cache without forcing user-configured external MCP servers eager.
+- Reuse one shared <cacheDir>/antigravity/skills/<key>/.agents/skills/ directory per skillSources root set for skills-only launches (including ACP) via @excitedjs/dreamux-utils materializeSkillAddDir, keeping per-runtime native-customizations/ only when per-runtime MCP config or role rules are written.
 
 ## 0.2.0
 Sat, 28 Nov 2026 02:21:15 GMT

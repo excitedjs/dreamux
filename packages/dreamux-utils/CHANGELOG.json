@@ -2,6 +2,21 @@
   "name": "@excitedjs/dreamux-utils",
   "entries": [
     {
+      "version": "0.10.0",
+      "tag": "@excitedjs/dreamux-utils_v0.10.0",
+      "date": "Thu, 10 Dec 2026 03:19:17 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Extend materializeSkillAddDir with optional materialization: 'copy' mode (dereferenced directory copies with manifest v3 SHA-256 tree digests, keeping 'symlink' v2 as the default) and export copySkillDirectories for validated per-runtime skill copying."
+          },
+          {
+            "comment": "Add shared manifest-validated --add-dir skill cache materialization (materializeSkillAddDir, readSkillAdapterManifest, validateSkillAdapter) parameterized by providerDir and skillsSubdir."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.9.0",
       "tag": "@excitedjs/dreamux-utils_v0.9.0",
       "date": "Sat, 28 Nov 2026 02:21:15 GMT",

@@ -1,6 +1,6 @@
 {
   "name": "@excitedjs/agent-runtime-pi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "External Pi coding agent CLI Agent Runtime provider for Dreamux, driving a resident `pi --mode rpc` subprocess.",
   "license": "MIT",
   "repository": {

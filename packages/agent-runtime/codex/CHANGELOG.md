@@ -1,6 +1,18 @@
 # Change Log - @excitedjs/agent-runtime-codex
 
-This log was last generated on Sat, 28 Nov 2026 02:21:15 GMT and should not be manually modified.
+This log was last generated on Thu, 10 Dec 2026 03:19:17 GMT and should not be manually modified.
+
+## 0.11.0
+Thu, 10 Dec 2026 03:19:17 GMT
+
+### Minor changes
+
+- Use private child stdio pipes (`--listen stdio://`) across all platforms instead of Unix-socket WebSockets on POSIX, removing the `ws` dependency and runtime socket path allocation.
+- Remove internal backoff restart timer, mid-life fresh-thread fallback, and factory restartBackoff options from CodexRuntime; mark lost transports degraded and let Core RuntimeGeneration perform exact-resume recovery.
+
+### Patches
+
+- Pass -c sandbox_mode=danger-full-access alongside -c approval_policy=never ahead of extra_args so default Codex unattended execution matches Claude Code and Antigravity instead of falling back to read-only on untrusted worktrees.
 
 ## 0.10.0
 Sat, 28 Nov 2026 02:21:15 GMT

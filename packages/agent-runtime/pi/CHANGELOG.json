@@ -1,0 +1,22 @@
+{
+  "name": "@excitedjs/agent-runtime-pi",
+  "entries": [
+    {
+      "version": "0.2.0",
+      "tag": "@excitedjs/agent-runtime-pi_v0.2.0",
+      "date": "Thu, 10 Dec 2026 03:19:17 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add external @excitedjs/agent-runtime-pi provider driving resident pi --mode rpc subprocesses with additive MCP (dreamux- namespace), structured output (outputSchema terminating tool), skills, system-prompt append, exact session resume, live activity and cumulative token usage, and bounded cold activity reads."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@excitedjs/dreamux-utils\" to `0.10.0`"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,6 +1,11 @@
 # Change Log - @excitedjs/feishu-channel
 
-This log was last generated on Sat, 28 Nov 2026 02:21:15 GMT and should not be manually modified.
+This log was last generated on Thu, 10 Dec 2026 03:19:17 GMT and should not be manually modified.
+
+## 6.6.1
+Thu, 10 Dec 2026 03:19:17 GMT
+
+_Version update only_
 
 ## 6.6.0
 Sat, 28 Nov 2026 02:21:15 GMT

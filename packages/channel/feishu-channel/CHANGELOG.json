@@ -2,6 +2,18 @@
   "name": "@excitedjs/feishu-channel",
   "entries": [
     {
+      "version": "6.6.1",
+      "tag": "@excitedjs/feishu-channel_v6.6.1",
+      "date": "Thu, 10 Dec 2026 03:19:17 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@excitedjs/dreamux-utils\" to `0.10.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "6.6.0",
       "tag": "@excitedjs/feishu-channel_v6.6.0",
       "date": "Sat, 28 Nov 2026 02:21:15 GMT",

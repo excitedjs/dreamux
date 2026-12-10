@@ -1,6 +1,14 @@
 # Change Log - @excitedjs/dreamux-utils
 
-This log was last generated on Sat, 28 Nov 2026 02:21:15 GMT and should not be manually modified.
+This log was last generated on Thu, 10 Dec 2026 03:19:17 GMT and should not be manually modified.
+
+## 0.10.0
+Thu, 10 Dec 2026 03:19:17 GMT
+
+### Minor changes
+
+- Extend materializeSkillAddDir with optional materialization: 'copy' mode (dereferenced directory copies with manifest v3 SHA-256 tree digests, keeping 'symlink' v2 as the default) and export copySkillDirectories for validated per-runtime skill copying.
+- Add shared manifest-validated --add-dir skill cache materialization (materializeSkillAddDir, readSkillAdapterManifest, validateSkillAdapter) parameterized by providerDir and skillsSubdir.
 
 ## 0.9.0
 Sat, 28 Nov 2026 02:21:15 GMT
