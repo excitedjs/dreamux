@@ -24,5 +24,5 @@
 
 ## Delivery
 
-- Pull request: Pending creation.
+- Pull request: https://github.com/excitedjs/dreamux/pull/509
 - Knowledge closeout: Complete ([channel domain](/.agents/domains/channel.md), [verification](/.agents/tasks/channel/improve-feishu-reply-quality/verification.md)).
