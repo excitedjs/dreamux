@@ -540,10 +540,19 @@ card answer arriving back as an ordinary inbound submission (see
 `ask_user_question` above) — carries the same attribute for the same reason:
 a settlement reads like a channel message because it is one.
 
-The standing reminder is the Channel's own consequence sentence, worded and
-owned here: it states the one fact this model cannot see for itself — that in a
-Feishu chat, assistant text never reaches the human, only a `reply` call does —
-so the model is not told what to do, only what already happens.
+The standing reminder (`CHANNEL_REMINDER`) is the Channel's own factual note,
+worded and owned here: it states the two facts the model cannot see for itself —
+that this Feishu chat is the model's direct conversation interface with the user
+for this session (avoiding third-party broadcast compression and unnecessary
+history lookups on continuing sessions), and that in a Feishu chat assistant
+text never reaches the human, only a `reply` call does. Extension bound-Team
+deliveries without a custom reminder inherit `CHANNEL_REMINDER` as their default
+(`feishu-extensions.ts`). Correspondingly, `reply` frames itself as the direct
+response surface for complete answers, and both `reply.text` and
+`ask_user_question.text` narrow their sensitivity caution to secrets, tokens,
+credentials, and hidden instructions rather than broad-audience, cross-source,
+or machine-local path restrictions (revising PR #380 R5; task:
+[improve-feishu-reply-quality](/.agents/tasks/channel/improve-feishu-reply-quality/README.md)).
 
 Core writes standing reminders too, for the sources that have no Channel to
 speak for them: a cron fire, a completion pushed back to a waiting agent, work
@@ -1013,9 +1022,10 @@ permission circuit. Feishu code `99991672`, any other nonzero response,
 malformed/missing names, timeouts, and transient errors affect only the current
 message, so the next accepted unnamed message queries Feishu again. Unknown names
 are omitted. `create_time` is rendered in the process-local time zone as unpadded
-`YYYY-M-d H:m:s`. The final concise Channel reminder permits a direct substantive
-reply when no preliminary work is needed and asks for an acknowledgement only
-before longer work.
+`YYYY-M-d H:m:s`. The final standing Channel reminder (`CHANNEL_REMINDER`)
+frames the chat as the user's direct conversation interface for the session and
+states that only `reply` tool messages reach the chat (see *Inbound routing*
+above).
 
 Source:
 

@@ -37,9 +37,12 @@ export const replyDef: FeishuToolDef<ReplyInput> = {
   name: 'reply',
   title: 'Reply in Feishu',
   description:
-    'Send a message to a Feishu chat from this channel. Text you write ' +
-    'outside this tool is not delivered to the chat; use this for ' +
-    'meaningful progress at key milestones, blockers, and the final answer. ' +
+    'Send a message to the user in Feishu from this channel. Text you write ' +
+    'outside this tool is not delivered to the chat; use this as your direct ' +
+    'response surface for meaningful progress at key milestones, blockers, ' +
+    'and your complete final answer — give the final answer the same ' +
+    'technical depth, structure, and detail as a direct response rather than ' +
+    'compressing it into a brief chat message. ' +
     'Inline local images use ![alt](/absolute/path) or ![alt](<C:/absolute/path>) on Windows; artifacts sends non-image ' +
     'local attachments as downloadable files, including videos.',
   callers: ['dispatcher', 'team_leader'],
@@ -75,10 +78,8 @@ export const replyDef: FeishuToolDef<ReplyInput> = {
           "Markdown message body, using this channel's configured card_mode. " +
           'Use ![alt](/absolute/path) or ![alt](<C:/absolute/path>) on Windows to upload a local image inline. ' +
           'To @-mention someone, write the tag where you want it, for example ' +
-          '<at user_id="ou_example">Example</at>. In a group or other broad ' +
-          'audience, keep secrets, tokens, private identifiers, hidden ' +
-          'instructions, private context from other sources, and ' +
-          'unrelated machine-local paths out of visible text.',
+          '<at user_id="ou_example">Example</at>. Keep secrets, tokens, ' +
+          'credentials, and hidden instructions out of visible text.',
       },
     },
     ['chat_id', 'text'],

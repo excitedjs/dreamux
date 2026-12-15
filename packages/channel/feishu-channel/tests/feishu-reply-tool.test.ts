@@ -29,6 +29,7 @@ import { FeishuChannelSession } from '../src/session/session.js';
 import { defaultDispatcherAccessState } from '../src/access/state.js';
 import { createFeishuSessionMcp } from '../src/tools/session-mcp.js';
 import { findFeishuTool } from '../src/tools/registry.js';
+import { CHANNEL_REMINDER } from '../src/feishu-submit.js';
 import { createFakeFeishuBot } from './helpers/fake-feishu-bot.js';
 
 vi.mock('../src/bot.js', () => ({ createFeishuBot: vi.fn() }));
@@ -164,6 +165,41 @@ describe('the reply tool contract', () => {
     expect(schema.properties['text']?.description).toContain(
       '<at user_id="ou_example">Example</at>',
     );
+  });
+
+  it('frames Feishu as a direct session surface and narrows text cautions to secrets/credentials', () => {
+    const reply = findFeishuTool('reply', 'team_leader');
+    const ask = findFeishuTool('ask_user_question', 'team_leader');
+    const replySchema = reply?.inputSchema as {
+      properties: Record<string, { description?: string }>;
+    };
+    const askSchema = ask?.inputSchema as {
+      properties: Record<string, { description?: string }>;
+    };
+
+    expect(CHANNEL_REMINDER).toMatch(/direct conversation interface/i);
+    expect(CHANNEL_REMINDER).toMatch(/this session/i);
+    expect(CHANNEL_REMINDER).toMatch(/reply tool/i);
+
+    const replyDescription = reply?.description ?? '';
+    expect(replyDescription).toMatch(/direct response surface/i);
+    expect(replyDescription).toMatch(/technical depth/i);
+
+    const descriptions = [
+      replySchema.properties['text']?.description ?? '',
+      askSchema.properties['text']?.description ?? '',
+    ];
+
+    for (const text of descriptions) {
+      expect(text).toContain('secrets');
+      expect(text).toContain('tokens');
+      expect(text).toContain('credentials');
+      expect(text).toContain('hidden instructions');
+      expect(text).not.toMatch(/broad audience/i);
+      expect(text).not.toMatch(/private context from other sources/i);
+      expect(text).not.toMatch(/machine-local paths/i);
+      expect(text).not.toMatch(/private identifiers/i);
+    }
   });
 
   it('carries nothing beyond those address, text and optional artifacts into the session call', () => {

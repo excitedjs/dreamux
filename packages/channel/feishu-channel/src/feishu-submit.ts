@@ -21,14 +21,16 @@ import type { FeishuTarget } from './routing/target.js';
 /**
  * The standing note appended once after the envelope Core assembles.
  *
- * It states the consequence this Channel owns and the model cannot see: in a
- * Feishu chat, assistant text never reaches the human, so only a `reply` call
- * does. Every channel words its own, so it is passed as `reminder` and Core
- * renders it as the final `<reminder>` sibling. The Channel no longer spells
- * the tag itself.
+ * It states the two facts this Channel owns and the model cannot see: this
+ * Feishu chat is the model's direct conversation interface with the user for
+ * this session (not a separate third-party broadcast), and in a Feishu chat,
+ * assistant text never reaches the human, so only a `reply` call does. Every
+ * channel words its own, so it is passed as `reminder` and Core renders it as
+ * the final `<reminder>` sibling. The Channel no longer spells the tag itself.
  */
 export const CHANNEL_REMINDER =
-  'The user in this chat sees only what you send through the reply tool; your assistant text is not shown to them.';
+  'This chat is your direct conversation interface with the user for this session. ' +
+  'The user sees only what you send through the reply tool; your assistant text is not shown to them.';
 
 /**
  * The standing note for a turn a document comment woke.
