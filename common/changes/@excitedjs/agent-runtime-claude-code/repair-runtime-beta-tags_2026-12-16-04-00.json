@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/agent-runtime-claude-code",
+      "comment": "Republish beta prerelease after stable 0.12.0 so the npm beta dist-tag resolves against published @excitedjs/dreamux-utils@0.10.0 instead of the incomplete beta.334 publish.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-claude-code",
+  "email": "053700@gmail.com"
+}
