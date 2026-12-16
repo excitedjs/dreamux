@@ -57,7 +57,9 @@ keep the source when a diagram cannot be rendered.
    library's input and edge limits. Use dimensions from layout to bound the
    raster before allocation because a long chain can produce a huge bitmap
    even from short source. Keep the CPU work off the daemon event loop
-   with a short-lived Node worker for replies containing diagrams. No pool,
+   with a short-lived Node worker for replies containing diagrams. Rasterize
+   identical sources once in that worker and return a result per occurrence
+   so repeated diagrams retain their upload order and position. No pool,
    persistent cache or service. Terminate a stalled worker after ten seconds
    and retain the original reply if the batch cannot finish.
 4. Use a fixed, readable light theme. Pele emits CSS variables that can

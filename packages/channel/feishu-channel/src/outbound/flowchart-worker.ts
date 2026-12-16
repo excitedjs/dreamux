@@ -63,4 +63,12 @@ function rasterize(source: string): Buffer | null {
   }
 }
 
-parentPort!.postMessage((workerData as string[]).map(rasterize));
+// Repeated fences share the worker's deadline. Avoid loading system fonts
+// and rasterizing identical source twice. Each occurrence still has a slot
+// for its own upload, and nothing survives this reply.
+const rendered = new Map<string, Buffer | null>();
+const images = (workerData as string[]).map((source) => {
+  if (!rendered.has(source)) rendered.set(source, rasterize(source));
+  return rendered.get(source);
+});
+parentPort!.postMessage(images);

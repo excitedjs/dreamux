@@ -142,6 +142,21 @@ The whole-change reviewer also compared the TypeScript syntax trees of the
 five affected test definitions (nine cases) and confirmed that removing
 the local timeout arguments leaves their logic and assertions unchanged.
 
+In the [subsequent Windows job](https://github.com/excitedjs/dreamux/actions/runs/49800576097/job/153560964696)
+the split-card test received zero diagram uploads. The same revision had
+already passed that suite in another Windows job. The result is consistent
+with batch fallback, though the log does not distinguish its cause. The
+fixture repeats a diagram around an empty and an oversized example.
+Each copy incurred font loading and rasterization within a shared
+ten-second budget. The worker now reuses the first raster in that batch.
+The compiled worker returned the same PNG buffer in both slots, with null
+for both unrenderable blocks. The channel still uploaded twice with distinct
+keys and kept source order. Warm local trials of that batch fell from about
+368 ms to 202–230 ms with stub uploads. Windows timings may differ.
+The full local gates passed again. The independent whole-change review
+confirmed per-reply isolation, distinct upload buffers and keys, propagation
+of a second upload failure and unchanged split budgets in both modes.
+
 ## Knowledge closeout
 
 The original-source and spacing ruling fits the approved Channel implementation
