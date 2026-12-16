@@ -128,6 +128,20 @@ worker. The ten-second deadline preserved the input, requested termination
 once and made zero uploads. The reviewer did not repeat Rush or inspect
 other hosts or deployed clients.
 
+## Cross-platform test timing
+
+In the [first linked run](https://github.com/excitedjs/dreamux/actions/runs/49749559444),
+Vitest stopped the adjacent-chart case on macOS and the split-card case
+on Windows at five seconds. Both run the compiled renderer. Only tests
+that exercise that worker now allow fifteen seconds for the worker's
+ten-second deadline plus fixture and transport work. A timeout fallback
+still fails the PNG or upload expectations. The worker deadline, every
+assertion and the repository defaults are unchanged. The full local build,
+lint, typecheck:tests, test, smoke-built-cli and typecheck runs passed again.
+The whole-change reviewer also compared the TypeScript syntax trees of the
+five affected test definitions (nine cases) and confirmed that removing
+the local timeout arguments leaves their logic and assertions unchanged.
+
 ## Knowledge closeout
 
 The original-source and spacing ruling fits the approved Channel implementation

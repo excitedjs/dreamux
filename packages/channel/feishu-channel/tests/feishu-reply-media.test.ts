@@ -211,6 +211,10 @@ it.each([
   expect(f.events).toEqual([]);
 });
 
+// Real renders on macOS and Windows CI can exceed Vitest's five seconds.
+// Allow the worker's ten-second deadline plus fixture and transport time.
+// If the worker times out, the PNG and upload assertions must still fail.
+const renderTestTimeout = 15_000;
 const decision = [
   '```mermaid',
   'flowchart LR',
@@ -220,191 +224,211 @@ const decision = [
   '```',
 ].join('\n');
 
-it('preserves literal, empty and oversized examples between repeated diagrams across split cards', async () => {
-  const f = await fixture('interactive', ['img_first', 'img_second']);
-  const literal = '````markdown\n' + decision + '\n````';
-  const empty = '```mermaid\ngraph LR\n%% No nodes\n```';
-  const chain = Array.from({ length: 60 }, (_, i) => 'x' + i).join('-->');
-  const large = '```mermaid\nflowchart LR\n' + chain + '\n```';
-  const table = '| a | b |\n|---|---|\n| 1 | 2 |';
-  const middle = [literal, empty, large, table, '段落\n'.repeat(4000)];
-  const text = [decision, ...middle, decision].join('\n\n');
-  const result = await f.reply({ chat_id: 'chat', text });
-  expect(result).toMatchObject({ ok: true });
-  expect(f.image).toHaveBeenCalledTimes(2);
-  expect(f.request.mock.calls.length).toBeGreaterThan(1);
-  const bodies = f.request.mock.calls.map(([call]) => {
-    const { data } = call as { data: { content: string } };
-    const card = JSON.parse(data.content);
-    expect(card.config).toEqual({ update_multi: true, width_mode: 'fill' });
-    return card.body.elements[0].content;
-  });
-  expect(bodies.join('')).toBe(
-    ['![Flowchart](img_first)', ...middle, '![Flowchart](img_second)'].join(
-      '\n\n',
-    ),
-  );
-});
+it(
+  'preserves literal, empty and oversized examples between repeated diagrams across split cards',
+  async () => {
+    const f = await fixture('interactive', ['img_first', 'img_second']);
+    const literal = '````markdown\n' + decision + '\n````';
+    const empty = '```mermaid\ngraph LR\n%% No nodes\n```';
+    const chain = Array.from({ length: 60 }, (_, i) => 'x' + i).join('-->');
+    const large = '```mermaid\nflowchart LR\n' + chain + '\n```';
+    const table = '| a | b |\n|---|---|\n| 1 | 2 |';
+    const middle = [literal, empty, large, table, '段落\n'.repeat(4000)];
+    const text = [decision, ...middle, decision].join('\n\n');
+    const result = await f.reply({ chat_id: 'chat', text });
+    expect(result).toMatchObject({ ok: true });
+    expect(f.image).toHaveBeenCalledTimes(2);
+    expect(f.request.mock.calls.length).toBeGreaterThan(1);
+    const bodies = f.request.mock.calls.map(([call]) => {
+      const { data } = call as { data: { content: string } };
+      const card = JSON.parse(data.content);
+      expect(card.config).toEqual({ update_multi: true, width_mode: 'fill' });
+      return card.body.elements[0].content;
+    });
+    expect(bodies.join('')).toBe(
+      ['![Flowchart](img_first)', ...middle, '![Flowchart](img_second)'].join(
+        '\n\n',
+      ),
+    );
+  },
+  renderTestTimeout,
+);
 
 describe.each(['interactive', 'post'] as const)('reply media (%s)', (mode) => {
-  it('replaces only actual flowcharts before sizing the reply and sending files', async () => {
-    const f = await fixture(mode, ['img_left', 'img_down']);
-    const failed = '```mermaid\ngraph TD\nA[invalid\n```';
-    const before = '<at user_id="ou_example">Example</at>';
-    const body = [
-      before,
-      decision,
-      failed,
-      '~~~mermaid\n%% example\n\n  %% another comment\ngraph TD\nA-->B\n~~~',
-      '![shot](' + f.imagePath + ')',
-    ]
-      .join('\n\n')
-      .replaceAll('\n', '\r\n');
-    const result = await f.reply({
-      chat_id: 'chat',
-      message_id: 'source',
-      text: body,
-      artifacts: [f.archivePath],
-    });
-    expect(result).toMatchObject({
-      ok: true,
-      value: { message_ids: ['sent-1', 'sent-2'] },
-    });
-    expect(f.events).toEqual([
-      'upload:image',
-      'upload:image',
-      'upload:image',
-      'upload:bundle.zip',
-      `send:${mode}`,
-      'send:file',
-    ]);
-    const images = f.image.mock.calls.map(
-      ([call]) => (call as { data: { image: Buffer } }).data.image,
-    );
-    for (const png of images.slice(0, 2)) {
-      expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
-    }
-    expect(images[0]!.readUInt32BE(16)).toBeGreaterThan(
-      images[0]!.readUInt32BE(20),
-    );
-    expect(images[1]!.readUInt32BE(16)).toBeLessThan(
-      images[1]!.readUInt32BE(20),
-    );
-    expect(images[2]).toEqual(await readFile(f.imagePath));
-    const expected = [
-      before,
-      '![Flowchart](img_left)',
-      failed,
-      '![Flowchart](img_down)',
-      '![shot](img_uploaded)',
-    ]
-      .join('\n\n')
-      .replaceAll('\n', '\r\n');
-    expect(f.request.mock.calls[0]![0]).toMatchObject({
-      url: '/open-apis/im/v1/messages/source/reply',
-      data: {
-        msg_type: mode,
-        content: JSON.stringify(
-          mode === 'post'
-            ? { zh_cn: { content: [[{ tag: 'md', text: expected }]] } }
-            : {
-                schema: '2.0',
-                config: { update_multi: true, width_mode: 'fill' },
-                body: { elements: [{ tag: 'markdown', content: expected }] },
-              },
-        ),
-      },
-    });
-  });
+  it(
+    'replaces only actual flowcharts before sizing the reply and sending files',
+    async () => {
+      const f = await fixture(mode, ['img_left', 'img_down']);
+      const failed = '```mermaid\ngraph TD\nA[invalid\n```';
+      const before = '<at user_id="ou_example">Example</at>';
+      const body = [
+        before,
+        decision,
+        failed,
+        '~~~mermaid\n%% example\n\n  %% another comment\ngraph TD\nA-->B\n~~~',
+        '![shot](' + f.imagePath + ')',
+      ]
+        .join('\n\n')
+        .replaceAll('\n', '\r\n');
+      const result = await f.reply({
+        chat_id: 'chat',
+        message_id: 'source',
+        text: body,
+        artifacts: [f.archivePath],
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        value: { message_ids: ['sent-1', 'sent-2'] },
+      });
+      expect(f.events).toEqual([
+        'upload:image',
+        'upload:image',
+        'upload:image',
+        'upload:bundle.zip',
+        `send:${mode}`,
+        'send:file',
+      ]);
+      const images = f.image.mock.calls.map(
+        ([call]) => (call as { data: { image: Buffer } }).data.image,
+      );
+      for (const png of images.slice(0, 2)) {
+        expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      }
+      expect(images[0]!.readUInt32BE(16)).toBeGreaterThan(
+        images[0]!.readUInt32BE(20),
+      );
+      expect(images[1]!.readUInt32BE(16)).toBeLessThan(
+        images[1]!.readUInt32BE(20),
+      );
+      expect(images[2]).toEqual(await readFile(f.imagePath));
+      const expected = [
+        before,
+        '![Flowchart](img_left)',
+        failed,
+        '![Flowchart](img_down)',
+        '![shot](img_uploaded)',
+      ]
+        .join('\n\n')
+        .replaceAll('\n', '\r\n');
+      expect(f.request.mock.calls[0]![0]).toMatchObject({
+        url: '/open-apis/im/v1/messages/source/reply',
+        data: {
+          msg_type: mode,
+          content: JSON.stringify(
+            mode === 'post'
+              ? { zh_cn: { content: [[{ tag: 'md', text: expected }]] } }
+              : {
+                  schema: '2.0',
+                  config: { update_multi: true, width_mode: 'fill' },
+                  body: { elements: [{ tag: 'markdown', content: expected }] },
+                },
+          ),
+        },
+      });
+    },
+    renderTestTimeout,
+  );
 
-  it('keeps a diagram upload failure visible and sends nothing', async () => {
-    const f = await fixture(mode);
-    f.image.mockRejectedValueOnce(new Error('image denied'));
-    expect(await f.reply({ chat_id: 'chat', text: decision })).toMatchObject({
-      ok: false,
-      message: expect.stringContaining('image denied'),
-    });
-    expect(f.request).not.toHaveBeenCalled();
-  });
+  it(
+    'keeps a diagram upload failure visible and sends nothing',
+    async () => {
+      const f = await fixture(mode);
+      f.image.mockRejectedValueOnce(new Error('image denied'));
+      expect(await f.reply({ chat_id: 'chat', text: decision })).toMatchObject({
+        ok: false,
+        message: expect.stringContaining('image denied'),
+      });
+      expect(f.request).not.toHaveBeenCalled();
+    },
+    renderTestTimeout,
+  );
 
-  it('measures the image reference rather than splitting an oversized diagram source', async () => {
-    const f = await fixture(mode);
-    const source = decision.replace(
-      'flowchart LR',
-      'flowchart LR\n%% ' + 'x'.repeat(30_000),
-    );
-    await f.reply({ chat_id: 'chat', text: source });
-    expect(f.events).toEqual(['upload:image', `send:${mode}`]);
-    const request = f.request.mock.calls[0]![0] as {
-      data: { content: string };
-    };
-    expect(request.data.content).toContain('![Flowchart](img_uploaded)');
-  });
+  it(
+    'measures the image reference rather than splitting an oversized diagram source',
+    async () => {
+      const f = await fixture(mode);
+      const source = decision.replace(
+        'flowchart LR',
+        'flowchart LR\n%% ' + 'x'.repeat(30_000),
+      );
+      await f.reply({ chat_id: 'chat', text: source });
+      expect(f.events).toEqual(['upload:image', `send:${mode}`]);
+      const request = f.request.mock.calls[0]![0] as {
+        data: { content: string };
+      };
+      expect(request.data.content).toContain('![Flowchart](img_uploaded)');
+    },
+    renderTestTimeout,
+  );
 
-  it('keeps neighbors of rendered charts intact and uploads only authored images', async () => {
-    const f = await fixture(mode, ['img_a', 'img_b', 'img_c', 'img_shot']);
-    const chart = (edge: string) => '```mermaid\ngraph TD\n' + edge + '\n```';
-    const table = '| a | b |\n|---|---|\n| 1 | 2 |';
-    const tabExample = '\t\n    ![example](/synthetic/tab.png)';
-    const directExample = '    ![example](/synthetic/direct.png)';
-    const definition = `[s]: <${f.imagePath}>`;
-    // Every neighbor is adjacent to a fence except the single empty line
-    // between the second and third charts. The tab-only line is not empty.
-    const body = [
-      table,
-      chart('A-->B'),
-      tabExample + '\n',
-      '![shot][s]',
-      chart('C-->D') + '\n',
-      chart('E-->F'),
-      definition,
-      directExample,
-    ]
-      .join('\n')
-      .replaceAll('\n', '\r\n');
-    const result = await f.reply({ chat_id: 'chat', text: body });
-    expect(result).toMatchObject({
-      ok: true,
-      value: { message_ids: ['sent-1'] },
-    });
-    expect(f.events).toEqual([
-      'upload:image',
-      'upload:image',
-      'upload:image',
-      'upload:image',
-      `send:${mode}`,
-    ]);
-    expect(
-      (f.image.mock.calls[3]![0] as { data: { image: Buffer } }).data.image,
-    ).toEqual(await readFile(f.imagePath));
-    const expected = [
-      table,
-      '',
-      '![Flowchart](img_a)',
-      '',
-      tabExample,
-      '',
-      '![shot](img_shot)',
-      '',
-      '![Flowchart](img_b)',
-      '',
-      '![Flowchart](img_c)',
-      '',
-      definition,
-      directExample,
-    ]
-      .join('\n')
-      .replaceAll('\n', '\r\n');
-    const content = JSON.parse(
-      (f.request.mock.calls[0]![0] as { data: { content: string } }).data
-        .content,
-    );
-    expect(
-      mode === 'post'
-        ? content.zh_cn.content[0][0].text
-        : content.body.elements[0].content,
-    ).toBe(expected);
-  });
+  it(
+    'keeps neighbors of rendered charts intact and uploads only authored images',
+    async () => {
+      const f = await fixture(mode, ['img_a', 'img_b', 'img_c', 'img_shot']);
+      const chart = (edge: string) => '```mermaid\ngraph TD\n' + edge + '\n```';
+      const table = '| a | b |\n|---|---|\n| 1 | 2 |';
+      const tabExample = '\t\n    ![example](/synthetic/tab.png)';
+      const directExample = '    ![example](/synthetic/direct.png)';
+      const definition = `[s]: <${f.imagePath}>`;
+      // Every neighbor is adjacent to a fence except the single empty line
+      // between the second and third charts. The tab-only line is not empty.
+      const body = [
+        table,
+        chart('A-->B'),
+        tabExample + '\n',
+        '![shot][s]',
+        chart('C-->D') + '\n',
+        chart('E-->F'),
+        definition,
+        directExample,
+      ]
+        .join('\n')
+        .replaceAll('\n', '\r\n');
+      const result = await f.reply({ chat_id: 'chat', text: body });
+      expect(result).toMatchObject({
+        ok: true,
+        value: { message_ids: ['sent-1'] },
+      });
+      expect(f.events).toEqual([
+        'upload:image',
+        'upload:image',
+        'upload:image',
+        'upload:image',
+        `send:${mode}`,
+      ]);
+      expect(
+        (f.image.mock.calls[3]![0] as { data: { image: Buffer } }).data.image,
+      ).toEqual(await readFile(f.imagePath));
+      const expected = [
+        table,
+        '',
+        '![Flowchart](img_a)',
+        '',
+        tabExample,
+        '',
+        '![shot](img_shot)',
+        '',
+        '![Flowchart](img_b)',
+        '',
+        '![Flowchart](img_c)',
+        '',
+        definition,
+        directExample,
+      ]
+        .join('\n')
+        .replaceAll('\n', '\r\n');
+      const content = JSON.parse(
+        (f.request.mock.calls[0]![0] as { data: { content: string } }).data
+          .content,
+      );
+      expect(
+        mode === 'post'
+          ? content.zh_cn.content[0][0].text
+          : content.body.elements[0].content,
+      ).toBe(expected);
+    },
+    renderTestTimeout,
+  );
 
   it('never renders a fence exposed by expanding a reference image title', async () => {
     const f = await fixture(mode);
