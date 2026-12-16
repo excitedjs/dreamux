@@ -1,7 +1,7 @@
 {
   "name": "@excitedjs/dreamux-plugin-bootstrap",
   "version": "0.0.0",
-  "description": "Built-in Dreamux bootstrap plugin: injects the identity.md and user.md profile files from the Dispatcher cwd's .workspace/ into the Dispatcher and TeamLeader launch prompts, and guides the Dispatcher to create them while either is missing.",
+  "description": "Built-in Dreamux bootstrap plugin: injects the Dispatcher-only identity.md, user.md, and optional memory.md files from the Dispatcher cwd's .workspace/ into the Dispatcher launch prompt, and guides the Dispatcher to create missing profile files.",
   "license": "MIT",
   "repository": {
     "type": "git",

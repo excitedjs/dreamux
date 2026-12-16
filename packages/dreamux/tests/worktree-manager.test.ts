@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WorktreeManager } from '../src/service/worktree/manager.js';
 import { TeamStore } from '../src/service/team/store.js';
-import { settleTeamWorktreeCleanup } from '../src/service/team/service.js';
+import { settleTeamWorktreeCleanup } from '../src/service/team/worktree-cleanup.js';
 import type { TeamRecord } from '../src/service/team/types.js';
 
 const execFileAsync = promisify(execFile);

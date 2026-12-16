@@ -261,6 +261,7 @@ export class DispatcherService implements Dispatcher {
       completionDelivery,
       dispatcherHooks: this.hooks,
       completionOwner: this.dispatcherAgent,
+      dispatcherRecipient: this,
       fence: this.fence,
       mcp: {
         leases: opts.mcpLeases,

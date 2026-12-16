@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+
 export const BOOTSTRAP_GUIDE = [
   '# Dreamux bootstrap: profile files missing',
   '',
@@ -8,12 +10,25 @@ export const BOOTSTRAP_GUIDE = [
   '',
   'At least one of them is missing. Early in the conversation, at a natural point, tell the user and offer to create the missing ones together. Ask a few short questions, draft each missing file, show the draft, and write it only after the user confirms. Keep both files short, in plain Markdown.',
   '',
-  'Once both files exist, TeamLeaders started from then on receive them at launch, and this Dispatcher receives them the next time it starts. This guide, `.workspace/bootstrap.md`, is then removed automatically; do not edit or delete it yourself.',
+  'Once both files exist, this Dispatcher receives them the next time it starts (TeamLeaders and TeamMates do not). This guide, `.workspace/bootstrap.md`, is then removed automatically; do not edit or delete it yourself. You can also maintain concise personal cross-session notes in `.workspace/memory.md` (optional; injected at Dispatcher launch when non-empty).',
 ].join('\n');
+
+export function renderMemory(dir: string, memory: string | null): string {
+  const lines = [
+    '# Personal Memory',
+    '',
+    `\`${join(dir, 'memory.md')}\` is this Dispatcher's own working notes file for durable personal context (preferences learned over time, key contacts/repos/conventions, active follow-ups). You may create and update it directly without asking first. The user may also edit these \`.workspace/\` files directly; treat the on-disk file as authoritative (this prompt holds only a startup snapshot). Keep \`memory.md\` concise enough to scan at a glance and prune finished follow-ups; do not mirror Team-internal work logs or turn it into a task ledger.`,
+  ];
+  const trimmed = memory === null ? '' : memory.trim();
+  if (trimmed !== '') {
+    lines.push('', '## memory.md', '', trimmed);
+  }
+  return lines.join('\n');
+}
 
 export function renderProfile(
   dir: string,
-  profile: { identity: string; user: string },
+  profile: { identity: string; user: string; memory?: string | null },
 ): string {
   return [
     '# Profile',
@@ -27,5 +42,7 @@ export function renderProfile(
     '## user.md',
     '',
     profile.user.trim(),
+    '',
+    renderMemory(dir, profile.memory ?? null),
   ].join('\n');
 }

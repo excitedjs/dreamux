@@ -3,12 +3,15 @@
  * `plugins[]`).
  *
  * The Dispatcher cwd's `.workspace/` holds two user-owned profile files,
- * `identity.md` and `user.md`. While either is missing, the Dispatcher Agent
- * gets a guide (also written to `.workspace/bootstrap.md`) to create them with
- * the user; once both exist, the Dispatcher and every TeamLeader get them
- * rendered into their launch prompt and the guide file is removed. This
- * plugin does not tap `teammateLaunch`: an ordinary TeamMate gets neither the
- * guide nor the rendered profile.
+ * `identity.md` and `user.md`, plus an optional Dispatcher-owned `memory.md`
+ * for concise cross-session personal notes. While either profile file is
+ * missing, the Dispatcher Agent gets a guide (also written to
+ * `.workspace/bootstrap.md`) to create them with the user; once both exist,
+ * the Dispatcher gets them rendered into its launch prompt and the guide file
+ * is removed. The `# Personal Memory` guidance (and any non-empty `memory.md`
+ * body) is injected into the Dispatcher launch prompt on either branch. This
+ * plugin taps only `dispatcher.hooks.launch`: TeamLeaders and TeamMates
+ * receive nothing and rely on their runtime provider's own memory.
  */
 
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -16,11 +19,12 @@ import { join } from 'node:path';
 
 import type { DreamuxPlugin } from '@excitedjs/dreamux-types';
 
-import { BOOTSTRAP_GUIDE, renderProfile } from './guide.js';
+import { BOOTSTRAP_GUIDE, renderMemory, renderProfile } from './guide.js';
 
-interface Profile {
+interface WorkspaceFiles {
   identity: string | null;
   user: string | null;
+  memory: string | null;
 }
 
 async function readOptional(file: string): Promise<string | null> {
@@ -34,15 +38,18 @@ async function readOptional(file: string): Promise<string | null> {
   }
 }
 
-async function readProfile(dir: string): Promise<Profile> {
+async function readWorkspaceFiles(dir: string): Promise<WorkspaceFiles> {
   return {
     identity: await readOptional(join(dir, 'identity.md')),
     user: await readOptional(join(dir, 'user.md')),
+    memory: await readOptional(join(dir, 'memory.md')),
   };
 }
 
-function complete(p: Profile): p is { identity: string; user: string } {
-  return p.identity !== null && p.user !== null;
+function hasCompleteProfile(
+  files: WorkspaceFiles,
+): files is { identity: string; user: string; memory: string | null } {
+  return files.identity !== null && files.user !== null;
 }
 
 export default function createBootstrapPlugin(): DreamuxPlugin {
@@ -53,27 +60,18 @@ export default function createBootstrapPlugin(): DreamuxPlugin {
         const dir = join(dispatcher.cwd, '.workspace');
 
         dispatcher.hooks.launch.tapPromise('bootstrap', async (draft) => {
-          const profile = await readProfile(dir);
-          if (complete(profile)) {
+          const files = await readWorkspaceFiles(dir);
+          if (hasCompleteProfile(files)) {
             await rm(join(dir, 'bootstrap.md'), { force: true });
-            draft.instructions.push(renderProfile(dir, profile));
+            draft.instructions.push(renderProfile(dir, files));
             return;
           }
           // `.workspace/` does not exist until something first creates it
           // (core creates it with the first managed worktree).
           await mkdir(dir, { recursive: true });
           await writeFile(join(dir, 'bootstrap.md'), BOOTSTRAP_GUIDE);
-          // Only the Dispatcher sees the guide; TeamLeaders get nothing until
-          // both files exist.
           draft.instructions.push(BOOTSTRAP_GUIDE);
-        });
-
-        dispatcher.hooks.team.tap('bootstrap', (team) => {
-          team.hooks.leaderLaunch.tapPromise('bootstrap', async (draft) => {
-            const profile = await readProfile(dir);
-            if (complete(profile))
-              draft.instructions.push(renderProfile(dir, profile));
-          });
+          draft.instructions.push(renderMemory(dir, files.memory));
         });
       });
     },

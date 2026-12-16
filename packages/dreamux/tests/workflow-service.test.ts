@@ -21,7 +21,10 @@ import { deferred } from './helpers/controlled-runtime-provider.js';
 import { AgentNameRegistry } from '../src/service/agent/store.js';
 import { AgentServiceFactory } from '../src/service/agent/factory.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
-import { AGENT_TASK_REMINDER } from '../src/service/submission-sources.js';
+import {
+  AGENT_TASK_REMINDER,
+  DISPATCHER_TASK_REMINDER,
+} from '../src/service/submission-sources.js';
 import { compileWorkflowScript } from '../src/service/workflow-service/script-compiler.js';
 
 const WORKFLOW_META = {
@@ -692,7 +695,7 @@ it('reaches only createLocked on the teammates dependency and holds the lock unt
   expect(spawn).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
   expect(runtime.inputs).toEqual([
-    `<task>do it</task>\n\n<reminder>${AGENT_TASK_REMINDER}</reminder>`,
+    `<task>do it</task>\n\n<reminder>${DISPATCHER_TASK_REMINDER}</reminder>`,
   ]);
   const resultSent = deferred<void>();
   const runner = controls.runners[0]!;
@@ -916,3 +919,30 @@ it.each(['dispatcher', 'team'] as const)(
     expect(agents[0]!.current().status).toBe('closed');
   },
 );
+
+it('frames TeamLeader-owned Workflow agent steps with TeamLeader authority rather than Dispatcher privilege', async () => {
+  const f = await workflowFixture(false);
+  const created = await f.teams.createFromRequest(teamRequest('wf-scope'));
+  const team = await f.teams.open(created.team_name);
+  await team.workflows.run({ script: WORKFLOW_SCRIPT });
+  const stepRuntime = nextRuntime(f);
+  controls.runners[0]!.emit({
+    type: 'agent_start',
+    index: 0,
+    prompt: 'team step',
+    options: {},
+  });
+  await stepRuntime;
+  const runtime = f.provider.runtimes.at(-1)!;
+  await runtime.submitStarted.promise;
+  expect(runtime.inputs).toEqual([
+    `<task>team step</task>\n\n<reminder>${AGENT_TASK_REMINDER}</reminder>`,
+  ]);
+  expect(runtime.inputs[0]).not.toContain(DISPATCHER_TASK_REMINDER);
+  runtime.submissions[0]!.complete('done');
+  controls.runners[0]!.emit({
+    type: 'run_result',
+    status: 'completed',
+    result: 'ok',
+  });
+});

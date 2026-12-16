@@ -1,6 +1,6 @@
 ---
 name: dispatcher-workflow
-description: "How a Dispatcher hands work to a TeamMate or a Team and works with it afterwards. Load when about to spawn or send to a TeamMate, or create or send to a Team; not needed for any other tool."
+description: "How a Dispatcher hands work to a TeamMate or a Team, responds to upward TeamLeader messages, and works with or inspects Teams afterwards. Load when spawning or messaging a TeamMate, creating/messaging/inspecting a Team, or handling a message from a TeamLeader; not needed for any other tool."
 ---
 
 # Dispatcher Workflow
@@ -93,3 +93,28 @@ have.
 - Start a fresh TeamMate when the work itself is fresh: a different area, a
   different role, a perspective that should not inherit the first one's
   conclusions.
+
+## Working with Autonomous Teams
+
+- **Intervene by exception, not by routine scan.** Do not verify every Team's
+  output or poll healthy Teams. Check on or follow up with a Team when the user
+  asks, when a TeamLeader sends you an upward message, or when an expected
+  completion callback is overdue.
+- **Handle upward TeamLeader messages without ping-pong replies.** A message
+  arriving from a TeamLeader (`<task from="..." team="...">`) is a peer notice
+  or coordination request, not something that needs an acknowledgment receipt.
+  Call `team.send` back only when you have an answer, new facts, or concrete
+  coordination action — never send a bare "got it / thanks" reply. Answer from
+  verified facts or standing user preferences you hold; escalate real user
+  decisions to the user and never approve actions on the user's behalf.
+- **Inspect on demand with `team.status` and `team.last`.** Use them to check
+  one named Team without waking or interrupting it. `team.last` returns
+  assistant messages (and optionally tool names and status), not direct user
+  messages or tool arguments and outputs; when that is not enough, ask the
+  TeamLeader concisely or ask the user.
+- **Treat `team.send` as asynchronous peer mail.** It is neither a synchronous
+  RPC nor a private side-channel: when the TeamLeader is busy, the runtime may
+  append the message to its active turn (`status: 'appended'`, which produces no
+  separate completion push-back for that message), and the message may appear on
+  the Team's bound conversation surface. Keep coordination notes brief and
+  factual, and never override direct instructions the user gave that TeamLeader.

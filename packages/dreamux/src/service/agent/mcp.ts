@@ -49,7 +49,7 @@ import {
   type McpToolSuccess,
 } from '../mcp/projection.js';
 import { quoteModelValue } from '@excitedjs/dreamux-utils';
-import { AGENT_PEER_REMINDER } from '../submission-sources.js';
+import { taskReminderForCaller } from '../submission-sources.js';
 import {
   DESTRUCTIVE_ANNOTATIONS,
   MUTATING_ANNOTATIONS,
@@ -178,26 +178,15 @@ const TEAMMATE_HISTORY_ROW_SCHEMA: JsonSchema = objectSchema(
   ],
 );
 
-/** One activity observation, without the roster detail the call did not ask for. */
+/** One activity observation: `status` on this server carries the roster row. */
 const TEAMMATE_LAST_SCHEMA: JsonSchema = objectSchema(
   {
-    status: STRING,
-    runtime_status: NULLABLE_STRING,
-    last_error: NULLABLE_STRING,
     records: arrayOf(OBJECT),
     next_cursor: NULLABLE_STRING,
     truncated: BOOLEAN,
     transcript_path: NULLABLE_STRING,
   },
-  [
-    'status',
-    'runtime_status',
-    'last_error',
-    'records',
-    'next_cursor',
-    'truncated',
-    'transcript_path',
-  ],
+  ['records', 'next_cursor', 'truncated', 'transcript_path'],
 );
 
 /** What a close leaves to inspect: the lifecycle status and cleanup outcome. */
@@ -527,6 +516,7 @@ async function spawn(
   args: CommandPayload,
 ): Promise<McpToolSuccess> {
   const request = agentSpawnRequest(args);
+  const reminder = taskReminderForCaller(scope.kind);
   let result: AgentEntitySpawnResult;
   if (scope.kind === 'team_leader') {
     // A Team TeamMate always inherits the Team's shared workspace, which is why
@@ -536,6 +526,7 @@ async function spawn(
       name: request.name,
       prompt: request.prompt,
       intent: request.intent,
+      reminder,
       ...(request.agentRuntime !== null
         ? { agentRuntime: request.agentRuntime }
         : {}),
@@ -550,6 +541,7 @@ async function spawn(
       name: request.name,
       prompt: request.prompt,
       intent: request.intent,
+      reminder,
       ...(cwd !== null ? { cwd } : {}),
       ...(request.agentRuntime !== null
         ? { agentRuntime: request.agentRuntime }
@@ -601,9 +593,10 @@ async function send(
   ).send({
     name: request.name,
     prompt: request.prompt,
-    // An agent messaging another agent is a peer request, whichever of them
-    // happens to be the owner.
-    reminder: AGENT_PEER_REMINDER,
+    // Both `spawn` and `send` pick their reminder from the caller boundary:
+    // Dispatcher follow-ups retain Dispatcher authority, while TeamLeader
+    // follow-ups stay scoped to TeamLeader assignment authority.
+    reminder: taskReminderForCaller(scope.kind),
     ...(request.intent !== null ? { intent: request.intent } : {}),
   });
   return submissionReceipt(result, TEAMMATE_DISPATCH_SUCCESS_REMINDER);
@@ -698,9 +691,6 @@ async function last(
     // already has from `status`/`list`.
     return {
       structured: {
-        status: result.teammate.status,
-        runtime_status: result.teammate.runtime_status,
-        last_error: result.teammate.last_error,
         records: result.records,
         next_cursor: result.next_cursor,
         truncated: result.truncated,

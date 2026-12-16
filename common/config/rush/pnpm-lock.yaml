@@ -204,6 +204,9 @@ importers:
       '@excitedjs/agent-runtime-codex':
         specifier: workspace:*
         version: link:../agent-runtime/codex
+      '@excitedjs/dreamux-plugin-bootstrap':
+        specifier: workspace:*
+        version: link:../plugins/bootstrap
       '@excitedjs/dreamux-types':
         specifier: workspace:*
         version: link:../dreamux-types
@@ -241,9 +244,6 @@ importers:
         specifier: ^17.7.2
         version: 17.7.2
     devDependencies:
-      '@excitedjs/dreamux-plugin-bootstrap':
-        specifier: workspace:*
-        version: link:../plugins/bootstrap
       '@excitedjs/eslint-config':
         specifier: workspace:*
         version: link:../eslint-config

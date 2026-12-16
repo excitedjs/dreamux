@@ -80,7 +80,9 @@ describe('the prompt a TeamLeader runtime is launched with', () => {
   it("maps the role's MCP servers", async () => {
     const prompt = await launchedLeaderPrompt();
     expect(prompt).toContain('`teammate`');
-    expect(prompt).toContain("`team` (read this Team's status or dissolve it)");
+    expect(prompt).toContain(
+      "`team` (read this Team's status, report to your owning Dispatcher, or dissolve this Team)",
+    );
     expect(prompt).toContain('`cron`');
     expect(prompt).toContain('channel-');
   });
@@ -113,7 +115,10 @@ describe('the prompt a TeamLeader runtime is launched with', () => {
     ]) {
       const prompt = await launchedLeaderPrompt(null, workspace);
       expect(
-        prompt.replace(/`team` \(read this Team's status or dissolve it\)/, ''),
+        prompt.replace(
+          /`team` \(read this Team's status, report to your owning Dispatcher, or dissolve this Team\)/,
+          '',
+        ),
       ).not.toMatch(/dissolv/i);
     }
   });

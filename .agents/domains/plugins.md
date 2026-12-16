@@ -277,22 +277,25 @@ append, ...instructions, identity prompt]` (`teammateSystemPromptOptions`,
 
 ## Built-in Bootstrap Plugin
 
-`@excitedjs/dreamux-plugin-bootstrap` (`builtin:bootstrap`). Per Dispatcher,
-it reads `<cwd>/.workspace/identity.md` and `user.md`:
+`@excitedjs/dreamux-plugin-bootstrap` (`builtin:bootstrap`, published and
+bundled with `@excitedjs/dreamux`, opt-in via `plugins[]`). Per Dispatcher, it
+reads `<cwd>/.workspace/identity.md`, `user.md`, and optional `memory.md`:
 
-- `launch`: both present → remove `.workspace/bootstrap.md` if present,
-  add the rendered profile. Otherwise create `.workspace/` if needed, write the
-  guide to `.workspace/bootstrap.md`, add the guide. Only the Dispatcher sees
-  the guide.
-- `leaderLaunch` (tapped from `dispatcher.hooks.team`): both present
-  → add the rendered profile; otherwise nothing.
-- `teammateLaunch`: not tapped. An ordinary TeamMate gets neither the guide
-  nor the rendered profile.
+- `launch`: when both `identity.md` and `user.md` exist → remove
+  `.workspace/bootstrap.md` if present, add the rendered profile plus personal
+  memory guidance (including `memory.md` content when non-empty). Otherwise
+  create `.workspace/` if needed, write the guide to `.workspace/bootstrap.md`,
+  add the guide, and still append rendered `memory.md` if it exists and is
+  non-empty. Missing `memory.md` never triggers `bootstrap.md`.
+- `leaderLaunch` (`dispatcher.hooks.team`): not tapped. TeamLeaders receive
+  nothing from `builtin:bootstrap` and rely on their runtime provider's own
+  memory system.
+- `teammateLaunch`: not tapped. Ordinary TeamMates receive nothing.
 
 A missing file is the normal branch; any other IO error propagates and core
 skips that tap. `.workspace/` gets its self-ignoring `.gitignore` only when core
-first creates a managed worktree, so before that the profile files can appear
-as untracked in a git-backed Dispatcher cwd.
+first creates a managed worktree, so before that the files can appear as
+untracked in a git-backed Dispatcher cwd.
 
 ## Feishu As A Plugin
 

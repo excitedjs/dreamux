@@ -24,7 +24,9 @@ import {
   requireLifecycleText,
   type AgentEntityIdentity,
   type AgentEntityIdentityStatus,
+  type AgentEntityLastQuery,
 } from '../agent/identity.js';
+import { readAgentActivity } from '../agent/activity.js';
 import { toStatus } from '../agent/records.js';
 import {
   agentCollectionMemberCount,
@@ -32,7 +34,7 @@ import {
 } from '../agent/store.js';
 import type { TeammateSubmitInput } from '../agent/submission.js';
 import type { TurnAdmission } from '../agent/turn.js';
-import type { TeamMateSharedWorkspace } from '../agent/types.js';
+import type { RunningLaunch, TeamMateSharedWorkspace } from '../agent/types.js';
 import { ensureDispatcherWorkspace } from '../dispatcher-workspace.js';
 import { allocateConcreteNameAsync } from '../name-allocator.js';
 import type { SchedulerCommands } from '../scheduler/types.js';
@@ -45,14 +47,11 @@ import {
   TeamNotFoundError,
 } from './errors.js';
 import { TEAM_LEADER_REQUIRED_SKILL_SOURCES } from './leader.js';
-import {
-  settleTeamWorktreeCleanup,
-  TeamService,
-  type TeamServiceDeps,
-} from './service.js';
+import { TeamService, type TeamServiceDeps } from './service.js';
 import { TeamStore, type TeamRecordHandle } from './store.js';
-import { AGENT_TASK_REMINDER } from '../submission-sources.js';
+import { DISPATCHER_TASK_REMINDER } from '../submission-sources.js';
 import { teamSummary } from './team-summary.js';
+import { settleTeamWorktreeCleanup } from './worktree-cleanup.js';
 import type { TeamsPort } from './teams-port.js';
 import {
   validateTeamId,
@@ -63,6 +62,7 @@ import {
   type TeamHistoryQuery,
   type TeamHistoryResult,
   type TeamHistoryRow,
+  type TeamLastResult,
   type TeamListRow,
   type TeamRecord,
 } from './types.js';
@@ -101,11 +101,11 @@ export class TeamCollection implements TeamsPort {
   >();
   /**
    * Created Teams whose initial turn is still being admitted. Not in `live`,
-   * because a Team that is not yet running must not be served; held here,
-   * because that turn starts the leader's runtime and a host stop has to reach
-   * it.
+   * because a Team that is not yet running must not be served; held here by
+   * team id, because that turn starts the leader's runtime so both a host stop
+   * and an in-flight `team.last` read have to reach its running launch.
    */
-  private readonly starting = new Set<TeamService>();
+  private readonly starting = new Map<string, TeamService>();
   /** Serializes the whole lookup/create sequence per request id. */
   private readonly createRequestLifecycle = new KeyedAsyncQueue();
 
@@ -152,6 +152,7 @@ export class TeamCollection implements TeamsPort {
     payloadHash: string;
     command: TeamCreateCommand;
     deliverCompletionToDispatcher: boolean;
+    reminder?: string;
   }): Promise<TeamSummary> {
     return this.opts.fence.admit(() =>
       this.createRequestLifecycle.run(input.requestId, async () => {
@@ -229,6 +230,9 @@ export class TeamCollection implements TeamsPort {
               },
               deliverCompletionToDispatcher:
                 input.deliverCompletionToDispatcher,
+              ...(input.reminder !== undefined
+                ? { reminder: input.reminder }
+                : {}),
             });
             return outcome.created !== null;
           },
@@ -286,6 +290,62 @@ export class TeamCollection implements TeamsPort {
   /** Gated because a read is still per-Team operational access. */
   async history(input: TeamHistoryQuery): Promise<TeamHistoryResult> {
     return this.opts.fence.admit(() => this.historyResult(input));
+  }
+
+  /** Gated for the same reason: it names one Team. */
+  async last(
+    teamId: string,
+    query: AgentEntityLastQuery,
+  ): Promise<TeamLastResult> {
+    return this.opts.fence.admit(() => this.lastResult(teamId, query));
+  }
+
+  /**
+   * One TeamLeader's recent activity.
+   *
+   * An open Team this process holds is read through its held leader, so a
+   * turn in progress is in the answer. Any other Team, a closed one included,
+   * is read from its persisted leader identity with no running launch: the
+   * read never builds a Team, the same way its status is answered.
+   */
+  private async lastResult(
+    teamId: string,
+    query: AgentEntityLastQuery,
+  ): Promise<TeamLastResult> {
+    const record = await this.mustTeam(teamId);
+    const held =
+      record.status === 'closed'
+        ? null
+        : (this.live.get(record.team_id) ??
+          this.starting.get(record.team_id) ??
+          null);
+    let identity: AgentEntityIdentity | null;
+    let running: RunningLaunch | null;
+    if (held === null) {
+      identity = await this.leaderIdentity(record);
+      running = null;
+    } else {
+      // No await between these two reads; `leaderForRead` says why.
+      const leader = held.leaderForRead();
+      identity = leader.current();
+      running = leader.runningLaunch();
+    }
+    const activity = await readAgentActivity({
+      config: this.opts.config.current(),
+      providers: this.opts.agentRuntimeProviders,
+      identity,
+      running,
+      query,
+      log: this.opts.log,
+    });
+    return {
+      team_status: record.status,
+      leader_name: record.leader_name,
+      records: activity.records,
+      next_cursor: activity.nextCursor,
+      truncated: activity.truncated,
+      transcript_path: activity.transcriptPath,
+    };
   }
 
   /**
@@ -526,7 +586,7 @@ export class TeamCollection implements TeamsPort {
    * done to entities the run never started.
    */
   async stopForHost(): Promise<void> {
-    const services = [...this.live.values(), ...this.starting];
+    const services = [...this.live.values(), ...this.starting.values()];
     // Nothing is evicted: a stopped Team is still this collection's until it
     // closes, so the dispatcher's second sweep reaches it again if a pre-fence
     // use restarted its leader in between.
@@ -585,8 +645,8 @@ export class TeamCollection implements TeamsPort {
         name: input.name,
         createRequest: input.createRequest,
         prompt: input.prompt,
-        // Creating a Team is the owner assigning its leader the first task.
-        reminder: AGENT_TASK_REMINDER,
+        // Creating a Team is the owning Dispatcher assigning its leader the first task.
+        reminder: input.reminder ?? DISPATCHER_TASK_REMINDER,
         deliverCompletionToDispatcher: input.deliverCompletionToDispatcher,
         leaderAgentRuntime: input.leaderAgentRuntime,
         intent: input.intent,
@@ -608,12 +668,12 @@ export class TeamCollection implements TeamsPort {
         await this.discardUnclaimedCheckout(teamId, workspace);
         return null;
       }
-      this.starting.add(created);
+      this.starting.set(created.id, created);
       try {
         this.refuseIfClosing(created);
         await created.startCreated(serviceInput);
       } finally {
-        this.starting.delete(created);
+        this.starting.delete(created.id);
       }
       transferred = true;
       this.track(created, record);
@@ -914,7 +974,7 @@ export class TeamCollection implements TeamsPort {
     team: TeamRecord,
   ): Promise<AgentEntityIdentityStatus | null> {
     const live = this.live.get(team.team_id) ?? null;
-    if (live !== null) return live.leaderIdentityStatus();
+    if (live !== null) return live.leaderForRead().current().status;
     return (await this.leaderIdentity(team))?.status ?? null;
   }
 

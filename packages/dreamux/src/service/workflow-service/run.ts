@@ -20,8 +20,8 @@ import type {
   CompletionInitiator,
 } from '../completion-router/index.js';
 import {
-  AGENT_TASK_REMINDER,
   AGENT_TASK_SOURCE,
+  taskReminderForCaller,
 } from '../submission-sources.js';
 import { WorkflowPersistenceError } from './errors.js';
 import {
@@ -531,8 +531,8 @@ export class WorkflowRun {
         // via CreateLockedTeammateOptions) and cannot vary per submission —
         // WorkflowTeammateSubmitInput carries no outputSchema field.
         source: AGENT_TASK_SOURCE,
-        // A Workflow step is an assignment: the step exists to be carried out.
-        reminder: AGENT_TASK_REMINDER,
+        // A Workflow step inherits its owning scope's assignment authority.
+        reminder: taskReminderForCaller(this.record.caller_kind),
       });
       this.deps.log.info(
         {

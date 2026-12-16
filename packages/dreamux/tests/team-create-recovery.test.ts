@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelCoreEvent } from '@excitedjs/dreamux-types';
 import * as nameAllocation from '../src/service/name-allocator.js';
 import { TeamService } from '../src/service/team/service.js';
-import { AGENT_TASK_REMINDER } from '../src/service/submission-sources.js';
+import { DISPATCHER_TASK_REMINDER } from '../src/service/submission-sources.js';
 import { WorktreeManager } from '../src/service/worktree/manager.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 afterEach(() => vi.restoreAllMocks());
@@ -63,7 +63,7 @@ describe('Team creation persistence and lazy start through real owners', () => {
     expect(f.provider.runtimes[0]!.inputs).toEqual([
       `<task>Start work</task>
 
-<reminder>${AGENT_TASK_REMINDER}</reminder>`,
+<reminder>${DISPATCHER_TASK_REMINDER}</reminder>`,
     ]);
     expect(created.leader_state).toBe('running');
     expect(created.leader_runtime_status).toBe('ready');
@@ -105,7 +105,7 @@ describe('Team creation persistence and lazy start through real owners', () => {
     expect(f.provider.runtimes[0]!.inputs).toEqual([
       `<task>Do the work</task>
 
-<reminder>${AGENT_TASK_REMINDER}</reminder>`,
+<reminder>${DISPATCHER_TASK_REMINDER}</reminder>`,
     ]);
     subscription.unsubscribe();
   });
