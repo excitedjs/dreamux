@@ -33,5 +33,5 @@
 
 ## Delivery
 
-- Pull request: Pending push and PR creation targeting `next`.
+- Pull request: [#512](https://github.com/excitedjs/dreamux/pull/512) (targeting `next`).
 - Knowledge closeout: Done (`docs/usage.md`, `docs/configuration.md`, `packages/dreamux/skills/dispatcher/dreamux-maintenance/references/{builtin-feishu,feishu-access-v3}.md`, `packages/channel/feishu-channel/{README,CLAUDE}.md`, `.agents/product/README.md`, `.agents/domains/{channel,feishu-pairing-access}.md`).
