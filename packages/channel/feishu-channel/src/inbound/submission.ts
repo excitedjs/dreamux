@@ -169,6 +169,79 @@ export async function buildBatchedSubmission(
   };
 }
 
+export async function buildVerifiedMentionSubmission(input: {
+  h: FeishuSubmissionBuilderHandle;
+  acceptedEvent: FeishuInboundEvent;
+  work: FeishuInboundWorkContext;
+  target: FeishuTarget;
+  isGroup: boolean;
+  drained: DrainedUnmentionedMessages | null;
+  currentTeam: string | null;
+  filterAuthorized: (
+    events: readonly FeishuInboundEvent[],
+  ) => Promise<FeishuInboundEvent[]>;
+}): Promise<BuiltFeishuSubmission> {
+  const { h, acceptedEvent, work, target, drained, currentTeam } = input;
+  let validDrained: DrainedUnmentionedMessages | null =
+    drained !== null && drained.expectedTeamName === currentTeam
+      ? {
+          expectedTeamName: drained.expectedTeamName,
+          events: await input.filterAuthorized(drained.events),
+          omittedCount: drained.omittedCount,
+        }
+      : null;
+  if (validDrained !== null && validDrained.events.length === 0) {
+    validDrained = null;
+  }
+  let built = await buildSubmission(
+    h,
+    acceptedEvent,
+    work,
+    target,
+    CHANNEL_REMINDER,
+    validDrained,
+  );
+  work.assertSessionActive();
+  if (
+    input.isGroup &&
+    validDrained !== null &&
+    validDrained.events.length > 0
+  ) {
+    const still = await input.filterAuthorized(validDrained.events);
+    work.assertSessionActive();
+    if (still.length !== validDrained.events.length) {
+      validDrained =
+        still.length > 0 ? { ...validDrained, events: still } : null;
+      built = await buildSubmission(
+        h,
+        acceptedEvent,
+        work,
+        target,
+        CHANNEL_REMINDER,
+        validDrained,
+      );
+      work.assertSessionActive();
+      if (
+        validDrained !== null &&
+        validDrained.events.length > 0 &&
+        (await input.filterAuthorized(validDrained.events)).length !==
+          validDrained.events.length
+      ) {
+        built = await buildSubmission(
+          h,
+          acceptedEvent,
+          work,
+          target,
+          CHANNEL_REMINDER,
+          null,
+        );
+        work.assertSessionActive();
+      }
+    }
+  }
+  return built;
+}
+
 export async function buildSubmission(
   h: FeishuSubmissionBuilderHandle,
   acceptedEvent: FeishuInboundEvent,

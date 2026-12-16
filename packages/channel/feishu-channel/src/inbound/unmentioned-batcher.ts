@@ -93,15 +93,21 @@ export function formatBatchedMessageBlock(
   return `${open}\n${body}\n</message>`;
 }
 
-function truncateUtf16Safe(value: string, maxLen: number): string {
+/**
+ * Cut rendered XML text at `maxLen` without splitting an escaped entity
+ * (`&amp;`), a Channel-owned tag (`<message ...>`), or a UTF-16 surrogate pair.
+ */
+function truncateXmlSafe(value: string, maxLen: number): string {
   if (maxLen <= 0) return '';
   if (value.length <= maxLen) return value;
-  let end = maxLen;
-  const last = value.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
-  return value.slice(0, end);
+  let kept = value.slice(0, maxLen);
+  const openTag = kept.lastIndexOf('<');
+  if (openTag > kept.lastIndexOf('>')) kept = kept.slice(0, openTag);
+  const openEntity = kept.lastIndexOf('&');
+  if (openEntity > kept.lastIndexOf(';')) kept = kept.slice(0, openEntity);
+  const last = kept.charCodeAt(kept.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) kept = kept.slice(0, -1);
+  return kept;
 }
 
 function renderedLength(blocks: readonly string[], omitted: number): number {
@@ -117,7 +123,7 @@ function renderedLength(blocks: readonly string[], omitted: number): number {
  * Enforce the rendered character budget after XML escaping and enrichment so
  * escaped payloads (e.g. `&` -> `&amp;`) cannot exceed `maxChars`. Keeps the
  * most recent message(s), accounts for `<omitted count="N" />` and newline
- * separators, and truncates a single oversized block safely if needed.
+ * separators, and truncates a single oversized block at XML-safe boundaries.
  */
 export function renderCappedBatchBlocks(
   blocks: readonly string[],
@@ -133,30 +139,38 @@ export function renderCappedBatchBlocks(
   const prefix = omitted > 0 ? `<omitted count="${omitted}" />\n` : '';
   if (kept.length === 1) {
     const remaining = maxChars - prefix.length;
-    if (kept[0]!.length > remaining) {
+    if (remaining <= 0) {
+      kept.length = 0;
+    } else if (kept[0]!.length > remaining) {
       const closing = '\n</message>';
       const marker = '\n…[truncated]';
       const suffix = kept[0]!.endsWith(closing)
         ? `${marker}${closing}`
         : marker;
       if (remaining > suffix.length) {
-        kept[0] =
-          truncateUtf16Safe(kept[0]!, remaining - suffix.length) + suffix;
-      } else if (remaining > 0) {
-        kept[0] = truncateUtf16Safe(kept[0]!, remaining);
+        const cut = truncateXmlSafe(kept[0]!, remaining - suffix.length);
+        if (cut !== '') {
+          kept[0] = `${cut}${suffix}`;
+        } else {
+          const fallback = truncateXmlSafe(kept[0]!, remaining);
+          if (fallback === '') kept.length = 0;
+          else kept[0] = fallback;
+        }
       } else {
-        kept[0] = '';
+        const cut = truncateXmlSafe(kept[0]!, remaining);
+        if (cut === '') kept.length = 0;
+        else kept[0] = cut;
       }
     }
   }
   const text =
     prefix !== ''
-      ? kept.length > 0 && kept[0] !== ''
+      ? kept.length > 0
         ? `${prefix}${kept.join('\n')}`
         : prefix.trimEnd()
       : kept.join('\n');
   return {
-    text: text.length > maxChars ? truncateUtf16Safe(text, maxChars) : text,
+    text: text.length > maxChars ? truncateXmlSafe(text, maxChars) : text,
     keptCount: kept.length,
   };
 }
@@ -185,7 +199,9 @@ export class FeishuUnmentionedGroupBatcher {
     handle: UnmentionedFlushHandle,
   ) => Promise<void> | void;
   private readonly buckets = new Map<string, PendingBucket>();
-  private readonly inFlight = new Map<string, ActiveFlight>();
+  private readonly inFlightTails = new Map<string, Promise<void>>();
+  private readonly allInFlight = new Set<ActiveFlight>();
+  private readonly pendingEnqueues = new Map<string, Set<Promise<void>>>();
   private readonly lastFlushedAt = new Map<string, LastFlushRecord>();
   private closed = false;
 
@@ -261,6 +277,105 @@ export class FeishuUnmentionedGroupBatcher {
   }
 
   /**
+   * Restore previously drained unmentioned messages back to the front of
+   * `target`'s bucket when the carrying `@-mention` failed before delivery
+   * while the route and those drained senders remained valid.
+   */
+  restore(target: FeishuTarget, drained: DrainedUnmentionedMessages): void {
+    if (this.closed || drained.events.length === 0) return;
+    const key = targetKey(target);
+    const currentNow = this.now();
+    this.pruneExpiredFlushes(currentNow);
+    const existing = this.buckets.get(key);
+    if (
+      existing !== undefined &&
+      existing.expectedTeamName !== drained.expectedTeamName
+    ) {
+      return;
+    }
+    const mergedEvents =
+      existing !== undefined
+        ? [...drained.events, ...existing.events]
+        : [...drained.events];
+    let omittedCount =
+      drained.omittedCount +
+      (existing !== undefined ? existing.omittedCount : 0);
+    let totalChars = mergedEvents.reduce(
+      (sum, event) => sum + estimateEventChars(event),
+      0,
+    );
+    while (
+      mergedEvents.length > this.maxMessages ||
+      (mergedEvents.length > 1 && totalChars > this.maxChars)
+    ) {
+      const dropped = mergedEvents.shift();
+      if (dropped === undefined) break;
+      totalChars = Math.max(0, totalChars - estimateEventChars(dropped));
+      omittedCount += 1;
+    }
+    const bucket: PendingBucket = existing ?? {
+      target,
+      expectedTeamName: drained.expectedTeamName,
+      events: [],
+      totalChars: 0,
+      omittedCount: 0,
+      firstQueuedAt: currentNow,
+      timer: null,
+    };
+    bucket.target = target;
+    bucket.events = mergedEvents;
+    bucket.totalChars = totalChars;
+    bucket.omittedCount = omittedCount;
+    this.buckets.set(key, bucket);
+
+    const debounceAt = currentNow + this.debounceMs;
+    const maxWaitAt = bucket.firstQueuedAt + this.maxWaitMs;
+    const targetAt = Math.min(debounceAt, maxWaitAt);
+    const delay = Math.max(0, targetAt - currentNow);
+    if (bucket.timer !== null) clearTimeout(bucket.timer);
+    bucket.timer = setTimeout(() => {
+      this.fire(key);
+    }, delay);
+  }
+
+  /**
+   * Register an unmentioned message that is still in its pre-`enqueue` async
+   * phase (`projectInbound`/`learnTopicRoot`) so an arriving `@-mention`
+   * snapshots and waits for earlier unmentioned arrivals before draining.
+   */
+  beginPendingEnqueue(target: FeishuTarget): () => void {
+    const key = targetKey(target);
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let set = this.pendingEnqueues.get(key);
+    if (set === undefined) {
+      set = new Set();
+      this.pendingEnqueues.set(key, set);
+    }
+    set.add(done);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.pendingEnqueues.get(key);
+      if (current !== undefined) {
+        current.delete(done);
+        if (current.size === 0) this.pendingEnqueues.delete(key);
+      }
+      release();
+    };
+  }
+
+  /** Snapshot currently in-progress pre-enqueue unmentioned arrivals for `target`. */
+  snapshotPendingEnqueues(target: FeishuTarget): Promise<void> | null {
+    const set = this.pendingEnqueues.get(targetKey(target));
+    if (set === undefined || set.size === 0) return null;
+    return Promise.all([...set]).then(() => undefined);
+  }
+
+  /**
    * Synchronously cancel any pending unmentioned bucket for `target` and return
    * its buffered messages so an arriving `@-mentioned` message absorbs them in
    * one turn. Writes nothing when no pending bucket exists.
@@ -280,25 +395,28 @@ export class FeishuUnmentionedGroupBatcher {
   }
 
   /**
-   * Wait for any already-fired unmentioned batch for `target` to finish
+   * Wait for any already-fired unmentioned batch chain for `target` to finish
    * settling before an arriving `@-mentioned` message submits, preserving
    * chronological order without dropping accepted messages or racing turns.
    */
   async waitForInFlight(target: FeishuTarget): Promise<void> {
-    const flight = this.inFlight.get(targetKey(target));
-    if (flight !== undefined) {
-      await flight.promise;
+    const key = targetKey(target);
+    for (;;) {
+      const tail = this.inFlightTails.get(key);
+      if (tail === undefined) return;
+      await tail;
+      if (this.inFlightTails.get(key) === tail) return;
     }
   }
 
-  /** Drop buffered batches, invalidate in-flight flushes, and clear cooldown state for a chat whose routing changed. */
+  /** Drop buffered batches, invalidate EVERY active in-flight flush, and clear cooldown state for a chat whose routing changed. */
   clearChat(chatId: string): void {
     for (const [key, bucket] of [...this.buckets]) {
       if (bucket.target.chatId !== chatId) continue;
       if (bucket.timer !== null) clearTimeout(bucket.timer);
       this.buckets.delete(key);
     }
-    for (const flight of this.inFlight.values()) {
+    for (const flight of this.allInFlight) {
       if (flight.target.chatId === chatId) {
         flight.invalidated = true;
       }
@@ -310,17 +428,18 @@ export class FeishuUnmentionedGroupBatcher {
     }
   }
 
-  /** Cancel all pending timers, invalidate in-flight flushes, and drop unsent buffers during teardown. */
+  /** Cancel all pending timers, invalidate all in-flight flushes, and drop unsent buffers during teardown. */
   close(): void {
     this.closed = true;
     for (const bucket of this.buckets.values()) {
       if (bucket.timer !== null) clearTimeout(bucket.timer);
     }
-    for (const flight of this.inFlight.values()) {
+    for (const flight of this.allInFlight) {
       flight.invalidated = true;
     }
     this.buckets.clear();
-    this.inFlight.clear();
+    this.allInFlight.clear();
+    this.inFlightTails.clear();
     this.lastFlushedAt.clear();
   }
 
@@ -332,7 +451,7 @@ export class FeishuUnmentionedGroupBatcher {
   } {
     return {
       buckets: this.buckets.size,
-      inFlight: this.inFlight.size,
+      inFlight: this.allInFlight.size,
       lastFlushedAt: this.lastFlushedAt.size,
     };
   }
@@ -368,7 +487,7 @@ export class FeishuUnmentionedGroupBatcher {
       events: bucket.events,
       omittedCount: bucket.omittedCount,
     };
-    const previous = this.inFlight.get(key)?.promise;
+    const previous = this.inFlightTails.get(key);
     const flight: ActiveFlight = {
       target: bucket.target,
       promise: Promise.resolve(),
@@ -378,24 +497,31 @@ export class FeishuUnmentionedGroupBatcher {
       isValid: () => !this.closed && !flight.invalidated,
     };
     if (previous === undefined) {
+      this.allInFlight.add(flight);
       let syncResult: Promise<void> | void;
       try {
         syncResult = this.onFlush(batch, handle);
       } catch {
+        this.allInFlight.delete(flight);
         return;
       }
-      if (syncResult === undefined) return;
+      if (syncResult === undefined) {
+        this.allInFlight.delete(flight);
+        return;
+      }
       const settled = Promise.resolve(syncResult)
         .catch(() => undefined)
         .finally(() => {
-          if (this.inFlight.get(key) === flight) {
-            this.inFlight.delete(key);
+          this.allInFlight.delete(flight);
+          if (this.inFlightTails.get(key) === settled) {
+            this.inFlightTails.delete(key);
           }
         });
       flight.promise = settled;
-      this.inFlight.set(key, flight);
+      this.inFlightTails.set(key, settled);
       return;
     }
+    this.allInFlight.add(flight);
     const settled = previous
       .then(() => {
         if (!handle.isValid()) return;
@@ -403,11 +529,12 @@ export class FeishuUnmentionedGroupBatcher {
       })
       .catch(() => undefined)
       .finally(() => {
-        if (this.inFlight.get(key) === flight) {
-          this.inFlight.delete(key);
+        this.allInFlight.delete(flight);
+        if (this.inFlightTails.get(key) === settled) {
+          this.inFlightTails.delete(key);
         }
       });
     flight.promise = settled;
-    this.inFlight.set(key, flight);
+    this.inFlightTails.set(key, settled);
   }
 }

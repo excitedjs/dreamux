@@ -176,6 +176,10 @@ export class FeishuBindingOperations {
         `Team ${JSON.stringify(input.teamName)} has no readable TeamLeader identity; its creation did not complete.`,
       );
     }
+    const previousGroupAccess =
+      target.kind === 'group'
+        ? this.opts.routing.groupAccessForChat(target.chatId)
+        : undefined;
     const binding = await this.opts.routing.bind({
       target,
       teamName: input.teamName,
@@ -208,12 +212,28 @@ export class FeishuBindingOperations {
       committedOverrides.requireMention ??
       this.opts.access?.groupRequireMentionIfLoaded() ??
       true;
-    if (
-      target.kind === 'group' &&
-      !effectiveRequireMention &&
-      this.opts.routing.cotPreference(input.teamName) === undefined
-    ) {
-      this.opts.cot.onTeamCotDisabled(input.teamName);
+    if (target.kind === 'group') {
+      const trustChanged =
+        (previousGroupAccess?.trustGroup === true) !==
+        (committedOverrides.trustGroup === true);
+      const mentionChanged =
+        previousGroupAccess?.requireMention !==
+        committedOverrides.requireMention;
+      if (
+        !effectiveRequireMention &&
+        this.opts.routing.cotPreference(input.teamName) === undefined
+      ) {
+        this.opts.cot.onCotPolicyChanged({
+          teamName: input.teamName,
+          retireAnchor: true,
+        });
+      }
+      if (trustChanged || mentionChanged) {
+        this.opts.cot.onCotPolicyChanged({
+          chatId: target.chatId,
+          retireAnchor: previousGroupAccess?.trustGroup === true,
+        });
+      }
     }
     this.opts.onRouteChanged?.(target.chatId);
     this.presentCommittedBind({
@@ -241,6 +261,9 @@ export class FeishuBindingOperations {
     const { teamName, display } = removed;
     this.opts.onRouteChanged?.(target.chatId);
     this.opts.cot.onRouteReleased({ teamName, target });
+    if (target.kind === 'group') {
+      this.opts.cot.onCotPolicyChanged({ chatId: target.chatId });
+    }
     // Retire the removed route's presentation, then allow new submissions
     // through the committed fallback, even when it serves the same Team.
     if (removed.nextServingTeamName !== null) {

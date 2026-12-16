@@ -93,11 +93,11 @@ These options belong to the whole-group binding itself: rebinding a group to a
 both to defaults rather than inheriting the previous Team's settings, and
 unbinding or dissolving the Team removes them without modifying manual
 `access.json` entries. Topic-only binds refuse both options; whole-group
-overrides apply only to the group and topics inheriting it (never to another
-Team's exact topic binding in the same chat), and TeamLeader whole-group binds
-with access options are refused when another Team owns an exact topic in that
-chat. TeamLeader topic binds remain restricted to unbound topics or topics
-already owned by the calling Team.
+overrides apply to the group, topics inheriting it, and exact topics owned by
+the **same Team** (never to another Team's exact topic binding in the same
+chat), and TeamLeader whole-group binds with access options are refused when
+another Team owns an exact topic in that chat. TeamLeader topic binds remain
+restricted to unbound topics or topics already owned by the calling Team.
 
 **Unbinding and dissolving are different.** Unbinding removes a route and leaves
 the Team alive. Dissolving closes the Team and removes its bindings. A dissolved

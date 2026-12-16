@@ -36,6 +36,7 @@ import type {
 } from './document.js';
 import { spaceId as deriveSpaceId } from './naming.js';
 import {
+  containingChat,
   isBindableTarget,
   resolutionChain,
   targetKey,
@@ -219,15 +220,23 @@ export class FeishuRouting {
   /**
    * Binding-level group access overrides that apply to `target`.
    *
-   * Whole-group `trust_group` and `require_mention` apply only when `target`
-   * resolves to the whole-group binding (the group itself, or a topic without
-   * its own exact row). An exact topic binding stays isolated and never
-   * inherits parent-group overrides.
+   * Whole-group `trust_group` and `require_mention` apply when `target`
+   * resolves to the whole-group binding itself (the group or an inherited
+   * topic) OR when `target` is an exact topic binding owned by the **same**
+   * Team as the parent whole-group binding. Exact topic bindings owned by a
+   * different Team stay strictly isolated and never inherit parent overrides.
    */
   groupAccessForTarget(target: FeishuTarget): GroupGateOverrides {
     const plan = this.plan(target, false);
-    if (plan.kind !== 'bound' || plan.matched.kind !== 'group') return {};
-    return this.groupAccessForChat(plan.matched.chatId);
+    if (plan.kind !== 'bound') return {};
+    if (plan.matched.kind === 'group') {
+      return this.groupAccessForChat(plan.matched.chatId);
+    }
+    const parent = this.bindingFor(containingChat(target));
+    if (parent !== undefined && parent.team_name === plan.teamName) {
+      return this.groupAccessForChat(parent.target.chat_id);
+    }
+    return {};
   }
 
   /** Whether any exact topic binding exists in `chatId`. */

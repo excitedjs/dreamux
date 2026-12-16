@@ -94,6 +94,10 @@ async function createHarness(opts?: {
   access?: DispatcherAccessStateV3;
   unmentionedCooldownMs?: number;
   cotReasoning?: boolean;
+  onTeamSubmit?: (
+    teamName: string,
+    payload: Record<string, unknown>,
+  ) => Promise<JsonValue | undefined>;
 }) {
   const stateDir =
     opts?.stateDir ?? mkdtempSync(join(tmpdir(), 'dreamux-feishu-e2e-'));
@@ -168,6 +172,13 @@ async function createHarness(opts?: {
           ) as JsonValue;
         }
         if (command === 'team.submit' || command === 'dispatcher.submit') {
+          if (command === 'team.submit' && opts?.onTeamSubmit !== undefined) {
+            const custom = await opts.onTeamSubmit(
+              String(obj['team_name']),
+              obj,
+            );
+            if (custom !== undefined) return custom;
+          }
           submits.push({
             command,
             teamName:
@@ -1590,6 +1601,849 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       text: 'final public answer',
     });
     expect(replyRes.ok).toBe(true);
+    await h.closeSession();
+  });
+
+  it('inherits parent group overrides for same-Team exact topics (messages + card clicks) while isolating cross-Team exact topics, and supports concurrent Space provisioning', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+    };
+    const h = await createHarness({ access });
+    h.bot.setChatMode('oc_same_owner', 'topic');
+
+    // 1. Same-Team parent + exact topic: parent trust_group=true + require_mention=false applies to exact topic too.
+    expect(
+      (
+        await h.invokeMcp(DISPATCHER, 'bind_channel', {
+          chat_id: 'oc_same_owner',
+          team_name: 'team-a',
+          trust_group: true,
+          require_mention: false,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await h.invokeMcp(DISPATCHER, 'bind_channel', {
+          chat_id: 'oc_same_owner',
+          thread_id: 'omt_same',
+          team_name: 'team-a',
+        })
+      ).ok,
+    ).toBe(true);
+
+    // Unmentioned stranger in same-Team exact topic batches and delivers to team-a.
+    await h.sendGroup({
+      chatId: 'oc_same_owner',
+      threadId: 'omt_same',
+      senderId: 'ou_stranger',
+      messageId: 'om_same_u1',
+      text: 'unmentioned in same-team exact topic',
+      mentioned: false,
+    });
+    await h.flushTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(h.submits).toHaveLength(1);
+    expect(h.submits[0]!.teamName).toBe('team-a');
+    expect(h.submits[0]!.reminder).toBe(UNMENTIONED_GROUP_CHANNEL_REMINDER);
+
+    // Mentioned stranger in same-Team exact topic also delivers to team-a.
+    await h.sendGroup({
+      chatId: 'oc_same_owner',
+      threadId: 'omt_same',
+      senderId: 'ou_stranger',
+      messageId: 'om_same_m1',
+      text: 'mentioned in same-team exact topic',
+      mentioned: true,
+    });
+    expect(h.submits).toHaveLength(2);
+    expect(h.submits[1]!.teamName).toBe('team-a');
+
+    // Card click by stranger inside same-Team exact topic is ADMITTED.
+    h.bot.readMessage = async ({ messageId }) => ({
+      items: [
+        {
+          messageId,
+          chatId: 'oc_same_owner',
+          threadId: 'omt_same',
+          senderId: 'ou_bot',
+          senderType: 'app',
+          messageType: 'interactive',
+          content: '{}',
+          deleted: false,
+          malformed: false,
+          mentions: [],
+          createTime: '1',
+          raw: {},
+        },
+      ],
+    });
+    const askRes = await h.invokeMcp(LEADER_A, 'ask_user_question', {
+      chat_id: 'oc_same_owner',
+      message_id: 'om_same_m1',
+      questions: [
+        {
+          header: 'Pick',
+          question: 'Proceed?',
+          options: [
+            { label: 'Yes', description: 'Yes' },
+            { label: 'No', description: 'No' },
+          ],
+        },
+      ],
+    });
+    expect(askRes.ok).toBe(true);
+    const reqId =
+      askRes.ok && typeof askRes.value === 'object' && askRes.value !== null
+        ? String((askRes.value as Record<string, unknown>)['request_id'])
+        : '';
+    const clickAdmitted = await h.bot.injectCardAction({
+      operatorOpenId: 'ou_stranger',
+      openChatId: 'oc_same_owner',
+      openMessageId: 'om_card_same_topic',
+      actionValue: {
+        dreamux_action: 'ask_user_pick',
+        request_id: reqId,
+        q_idx: '0',
+        opt_idx: '0',
+      },
+      raw: {},
+    });
+    expect(JSON.stringify(clickAdmitted)).not.toContain(
+      '你没有权限操作这张卡片',
+    );
+
+    // 2. Concurrent Collaboration Space provisioning: M1 and M2 arrive in one unbound topic;
+    // M2 is held in resolveUserName until M1 commits provisioned-1 -> ONE Team created, BOTH submitted.
+    h.bot.setChatMode('oc_space_conc', 'topic');
+    await h.session.routing.bindSpace({
+      spaceName: 'conc-space',
+      containerChatId: 'oc_space_conc',
+      display: 'Concurrent Space',
+      leaderAgentRuntime: 'codex',
+      identity: null,
+      repo: null,
+    });
+    let releaseM2Lookup!: (name: string) => void;
+    let m2Paused = false;
+    h.bot.resolveUserName = async (openId) => {
+      if (openId === 'ou_operator' && !m2Paused) {
+        m2Paused = true;
+        return new Promise((resolve) => {
+          releaseM2Lookup = resolve;
+        });
+      }
+      return 'Operator';
+    };
+    const submitsBeforeProv = h.submits.length;
+    // Inject M2 first (empty senderName -> pauses inside buildSubmission's resolveUserName after capturing provision plan).
+    const m2Promise = h.bot.inject({
+      messageId: 'om_prov_m2',
+      chatId: 'oc_space_conc',
+      chatType: 'group',
+      threadId: 'omt_conc',
+      senderId: 'ou_operator',
+      senderType: 'user',
+      senderName: '',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 second message' }),
+      text: '@_user_1 second message',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '2',
+      raw: {},
+    });
+    for (let i = 0; i < 40 && !m2Paused; i += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(m2Paused).toBe(true);
+
+    // M1 arrives with known senderName, runs team.create, commits topic route, and submits!
+    await h.bot.inject({
+      messageId: 'om_prov_m1',
+      chatId: 'oc_space_conc',
+      chatType: 'group',
+      threadId: 'omt_conc',
+      senderId: 'ou_operator',
+      senderType: 'user',
+      senderName: 'Op',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 first message' }),
+      text: '@_user_1 first message',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '1',
+      raw: {},
+    });
+    // Wait for M1 to commit the topic binding and submit (do NOT drain lifecycle while M2 is paused).
+    for (
+      let i = 0;
+      i < 60 && h.submits.length < submitsBeforeProv + 1;
+      i += 1
+    ) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(h.submits).toHaveLength(submitsBeforeProv + 1);
+    // Release M2 after M1 has already committed the new topic binding.
+    releaseM2Lookup('Op');
+    await m2Promise;
+    await h.session.lifecycle.drain();
+    delete h.bot.resolveUserName;
+
+    expect(h.createdTeams).toEqual(['provisioned-1']);
+    const provSubmits = h.submits.slice(submitsBeforeProv);
+    expect(provSubmits).toHaveLength(2);
+    expect(provSubmits.map((s) => s.teamName)).toEqual([
+      'provisioned-1',
+      'provisioned-1',
+    ]);
+    expect(provSubmits.map((s) => s.sourceId).sort()).toEqual([
+      'om_prov_m1',
+      'om_prov_m2',
+    ]);
+    await h.closeSession();
+  });
+
+  it('re-authorizes drained senders before delivery, restores still-eligible drained messages on mention failure, enforces pre-enqueue ordering, and blocks stale Dispatcher fallback on rejection', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+    };
+    let rejectHook:
+      ((teamName: string) => Promise<JsonValue | undefined>) | undefined;
+    const h = await createHarness({
+      access,
+      unmentionedCooldownMs: 0,
+      onTeamSubmit: async (teamName) =>
+        rejectHook !== undefined ? rejectHook(teamName) : undefined,
+    });
+
+    // 1. Drained stranger revoked during mention formatting -> mention submits WITHOUT revoked stranger content.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_drain_reauth',
+      team_name: 'team-a',
+      trust_group: true,
+      require_mention: false,
+    });
+    await h.sendGroup({
+      chatId: 'oc_drain_reauth',
+      senderId: 'ou_stranger',
+      messageId: 'om_revoked_u',
+      text: 'SYNTH_REVOKED_STRANGER_CONTENT',
+      mentioned: false,
+    });
+    let releaseFormat!: (name: string) => void;
+    let formatPaused = false;
+    h.bot.resolveUserName = () => {
+      if (!formatPaused) {
+        formatPaused = true;
+        return new Promise((resolve) => {
+          releaseFormat = resolve;
+        });
+      }
+      return Promise.resolve('Op');
+    };
+    const mentionInject = h.bot.inject({
+      messageId: 'om_op_m',
+      chatId: 'oc_drain_reauth',
+      chatType: 'group',
+      senderId: 'ou_operator',
+      senderType: 'user',
+      senderName: '',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 operator question' }),
+      text: '@_user_1 operator question',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '2',
+      raw: {},
+    });
+    for (let i = 0; i < 40 && !formatPaused; i += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(formatPaused).toBe(true);
+    // Revoke trust_group on the SAME Team while formatting is in flight.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_drain_reauth',
+      team_name: 'team-a',
+      trust_group: false,
+    });
+    releaseFormat('Op');
+    await mentionInject;
+    await h.session.lifecycle.drain();
+    delete h.bot.resolveUserName;
+
+    expect(h.submits).toHaveLength(1);
+    expect(h.submits[0]!.sourceId).toBe('om_op_m');
+    expect(h.submits[0]!.text).toContain('operator question');
+    expect(h.submits[0]!.text).not.toContain('SYNTH_REVOKED_STRANGER_CONTENT');
+
+    // 2. Drained operator message restored when carrying stranger mention fails (trust revoked mid-mention).
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_restore',
+      team_name: 'team-a',
+      trust_group: true,
+      require_mention: false,
+    });
+    await h.sendGroup({
+      chatId: 'oc_restore',
+      senderId: 'ou_operator',
+      messageId: 'om_op_u_keep',
+      text: 'operator unmentioned note to preserve',
+      mentioned: false,
+    });
+    let releaseStrangerLookup!: (name: string) => void;
+    let strangerPaused = false;
+    h.bot.resolveUserName = () => {
+      if (!strangerPaused) {
+        strangerPaused = true;
+        return new Promise((resolve) => {
+          releaseStrangerLookup = resolve;
+        });
+      }
+      return Promise.resolve('User');
+    };
+    const failingMention = h.bot.inject({
+      messageId: 'om_stranger_m_fail',
+      chatId: 'oc_restore',
+      chatType: 'group',
+      senderId: 'ou_stranger',
+      senderType: 'user',
+      senderName: '',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 stranger mention' }),
+      text: '@_user_1 stranger mention',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '3',
+      raw: {},
+    });
+    for (let i = 0; i < 40 && !strangerPaused; i += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(strangerPaused).toBe(true);
+    // Revoke trust_group while keeping require_mention=false on team-a -> stranger mention fails, operator U stays eligible!
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_restore',
+      team_name: 'team-a',
+      trust_group: false,
+      require_mention: false,
+    });
+    releaseStrangerLookup('Stranger');
+    await failingMention;
+    await h.session.lifecycle.drain();
+    delete h.bot.resolveUserName;
+
+    // Mention dropped; restored operator unmentioned message flushes on debounce!
+    const submitsBeforeRestoreFlush = h.submits.length;
+    await h.flushTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(h.submits).toHaveLength(submitsBeforeRestoreFlush + 1);
+    expect(h.submits.at(-1)?.sourceId).toBe('om_op_u_keep');
+    expect(h.submits.at(-1)?.text).toContain(
+      'operator unmentioned note to preserve',
+    );
+
+    // 3. Pre-enqueue ordering: earlier U held in getChatMode cannot overtake later M.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_order',
+      team_name: 'team-a',
+      trust_group: true,
+      require_mention: false,
+    });
+    let releaseUChatMode!: (mode: 'topic' | 'group' | undefined) => void;
+    let uModeBlocked = false;
+    h.bot.getChatMode = () => {
+      if (!uModeBlocked) {
+        uModeBlocked = true;
+        return new Promise((resolve) => {
+          releaseUChatMode = resolve;
+        });
+      }
+      return Promise.resolve('topic');
+    };
+    const uBeforeM = h.bot.inject({
+      messageId: 'om_u_early',
+      chatId: 'oc_order',
+      chatType: 'group',
+      threadId: 'omt_ord',
+      senderId: 'ou_operator',
+      senderType: 'user',
+      senderName: 'Op',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: 'earlier unmentioned' }),
+      text: 'earlier unmentioned',
+      resources: [],
+      mentions: [],
+      createTime: '1',
+      raw: {},
+    });
+    for (let i = 0; i < 40 && !uModeBlocked; i += 1) {
+      await Promise.resolve();
+    }
+    expect(uModeBlocked).toBe(true);
+    const submitsBeforeOrder = h.submits.length;
+    const mAfterU = h.bot.inject({
+      messageId: 'om_m_later',
+      chatId: 'oc_order',
+      chatType: 'group',
+      threadId: 'omt_ord',
+      senderId: 'ou_operator',
+      senderType: 'user',
+      senderName: 'Op',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 later mention' }),
+      text: '@_user_1 later mention',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '2',
+      raw: {},
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    // M waits for earlier U before submitting.
+    expect(h.submits).toHaveLength(submitsBeforeOrder);
+    releaseUChatMode('topic');
+    await Promise.all([uBeforeM, mAfterU]);
+    await h.session.lifecycle.drain();
+    h.bot.getChatMode = async () => 'group';
+    expect(h.submits).toHaveLength(submitsBeforeOrder + 1);
+    expect(h.submits.at(-1)?.sourceId).toBe('om_m_later');
+    expect(h.submits.at(-1)?.text).toContain('earlier unmentioned');
+    expect(h.submits.at(-1)?.text).toContain('later mention');
+
+    // 4. Rejected Team submit must NOT fall back to Dispatcher when route rebound to team-b
+    // OR when sender was authorized solely by the removed binding's trust_group.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_reject_rebind',
+      team_name: 'team-a',
+    });
+    let releaseReject!: () => void;
+    let rejectEntered = false;
+    rejectHook = async (teamName) => {
+      if (teamName === 'team-a') {
+        rejectEntered = true;
+        await new Promise<void>((resolve) => {
+          releaseReject = resolve;
+        });
+        throw Object.assign(new Error('Team closed'), { code: 'TEAM_CLOSED' });
+      }
+      return undefined;
+    };
+    const submitsBeforeRej = h.submits.length;
+    const rejPromise = h.bot.inject({
+      messageId: 'om_rej_1',
+      chatId: 'oc_reject_rebind',
+      chatType: 'group',
+      senderId: 'ou_operator',
+      senderType: 'user',
+      senderName: 'Op',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 trigger reject' }),
+      text: '@_user_1 trigger reject',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '4',
+      raw: {},
+    });
+    for (let i = 0; i < 40 && !rejectEntered; i += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(rejectEntered).toBe(true);
+    // Rebind oc_reject_rebind to team-b while team-a submit is pending!
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_reject_rebind',
+      team_name: 'team-b',
+    });
+    releaseReject();
+    await rejPromise;
+    await h.session.lifecycle.drain();
+    // Must NOT fall back to Dispatcher!
+    expect(h.submits).toHaveLength(submitsBeforeRej);
+
+    // 5. Binding-level trust_group stranger rejected with TEAM_CLOSED -> row removed -> NO Dispatcher fallback.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_reject_trust',
+      team_name: 'team-c',
+      trust_group: true,
+    });
+    rejectHook = async (teamName) => {
+      if (teamName === 'team-c') {
+        throw Object.assign(new Error('Team closed'), { code: 'TEAM_CLOSED' });
+      }
+      return undefined;
+    };
+    const submitsBeforeTrustRej = h.submits.length;
+    await h.sendGroup({
+      chatId: 'oc_reject_trust',
+      senderId: 'ou_stranger',
+      messageId: 'om_rej_trust',
+      text: 'stranger via trust_group only',
+      mentioned: true,
+    });
+    expect(h.submits).toHaveLength(submitsBeforeTrustRej);
+    rejectHook = undefined;
+    await h.closeSession();
+  });
+
+  it('quarantines queued COT outbox events on /cot on, /cot off, mid-turn trust removal, A->B handover, and mixed parent/exact-topic public floor', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+    };
+    const h = await createHarness({ access, cotReasoning: true });
+
+    // Block `createCot` on the FakeCotClient, start a standard card, queue raw
+    // standard markers into its outbox while create is stalled, then toggle
+    // /cot on BEFORE releasing createCot -> ZERO queued raw markers may be sent!
+    const origCreate = h.cot.createCot.bind(h.cot);
+    let releaseCreate!: () => void;
+    let createPaused = false;
+    const createSpy = vi
+      .spyOn(h.cot, 'createCot')
+      .mockImplementation(async (req) => {
+        if (!createPaused) {
+          createPaused = true;
+          await new Promise<void>((resolve) => {
+            releaseCreate = resolve;
+          });
+        }
+        return origCreate(req);
+      });
+
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_quarantine',
+      team_name: 'team-a',
+    });
+    await h.sendGroup({
+      chatId: 'oc_quarantine',
+      senderId: 'ou_operator',
+      messageId: 'om_q_1',
+      text: 'start work',
+      mentioned: true,
+    });
+    for (let i = 0; i < 40 && !createPaused; i += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(createPaused).toBe(true);
+
+    const teamARecipient = {
+      teammateName: 'leader-a',
+      role: 'team_leader' as const,
+      teamName: 'team-a',
+    };
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'assistant.reasoning',
+        id: 'rq-1',
+        partIndex: 0,
+        text: 'SYNTH_QUEUED_REASONING_MARKER',
+        status: 'completed',
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(message(teamARecipient, 'SYNTH_QUEUED_ASSISTANT_MARKER'));
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'tool.call',
+        id: 'tq-1',
+        toolName: 'Bash',
+        action: 'run',
+        status: 'started',
+        summary: 'SYNTH_QUEUED_TOOL_SUMMARY',
+        invocation: 'SYNTH_QUEUED_TOOL_CMD',
+        arguments: null,
+        items: [],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+
+    // Toggle /cot on while createCot is stalled and raw markers are queued!
+    await h.sendGroup({
+      chatId: 'oc_quarantine',
+      senderId: 'ou_operator',
+      text: '/cot on',
+      mentioned: true,
+    });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'COT cards for Team "team-a" are now on (public progress mode).',
+    );
+    createSpy.mockRestore();
+    releaseCreate();
+    await h.flushTime(1_000);
+
+    // Card 0 closed cleanly with ZERO queued raw markers appended after /cot on!
+    const card0Serialized = JSON.stringify(h.cot.cards[0]!.events);
+    expect(card0Serialized).not.toContain('SYNTH_QUEUED_REASONING_MARKER');
+    expect(card0Serialized).not.toContain('SYNTH_QUEUED_ASSISTANT_MARKER');
+    expect(card0Serialized).not.toContain('SYNTH_QUEUED_TOOL_SUMMARY');
+    expect(card0Serialized).not.toContain('SYNTH_QUEUED_TOOL_CMD');
+    expect(cotTerminal(h.cot.cards[0]!)).toBe('done');
+
+    // Subsequent activity opens a FRESH public_progress card (never reusing card 0).
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'assistant.reasoning',
+        id: 'rq-2',
+        partIndex: 0,
+        text: 'SYNTH_AFTER_COT_ON_REASONING',
+        status: 'completed',
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'tool.call',
+        id: 'tq-2',
+        toolName: 'Read',
+        action: 'read',
+        status: 'started',
+        summary: 'SYNTH_AFTER_COT_ON_PATH',
+        invocation: null,
+        arguments: null,
+        items: [],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    await h.flushTime(1_000);
+    const qCards = h.cot.cards.filter((c) => c.chatId === 'oc_quarantine');
+    expect(qCards).toHaveLength(2);
+    const card1Serialized = JSON.stringify(qCards[1]!.events);
+    expect(card1Serialized).toContain('"toolCallName":"Read"');
+    expect(card1Serialized).not.toContain('SYNTH_AFTER_COT_ON_REASONING');
+    expect(card1Serialized).not.toContain('SYNTH_AFTER_COT_ON_PATH');
+
+    // Stall the next appendCot while Search is queued in outbox, then run /cot off -> Search is discarded before flush!
+    const origAppend = h.cot.appendCot.bind(h.cot);
+    let releaseAppend!: () => void;
+    let appendPaused = false;
+    const appendSpy = vi
+      .spyOn(h.cot, 'appendCot')
+      .mockImplementation(async (req) => {
+        if (!appendPaused) {
+          appendPaused = true;
+          await new Promise<void>((resolve) => {
+            releaseAppend = resolve;
+          });
+        }
+        return origAppend(req);
+      });
+    // Emit a benign activity that enters appendCot and pauses it; while paused, queue Search.
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'context.compacted',
+        id: 'cmp-stall',
+        occurredAt: Date.now(),
+      }),
+    );
+    for (let i = 0; i < 40 && !appendPaused; i += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(appendPaused).toBe(true);
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'tool.call',
+        id: 'tq-3',
+        toolName: 'Search',
+        action: 'search',
+        status: 'started',
+        summary: null,
+        invocation: null,
+        arguments: null,
+        items: [],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    await h.sendGroup({
+      chatId: 'oc_quarantine',
+      senderId: 'ou_operator',
+      text: '/cot off',
+      mentioned: true,
+    });
+    appendSpy.mockRestore();
+    releaseAppend();
+    await h.flushTime(1_000);
+    expect(JSON.stringify(qCards[1]!.events)).not.toContain(
+      '"toolCallName":"Search"',
+    );
+    expect(cotTerminal(qCards[1]!)).toBe('done');
+
+    // 2. Mid-turn trust_group: true -> trust_group: false removal NEVER downgrades live presentation to standard.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_trust_drop',
+      team_name: 'team-b',
+      trust_group: true,
+    });
+    await h.sendGroup({
+      chatId: 'oc_trust_drop',
+      senderId: 'ou_operator',
+      messageId: 'om_td_1',
+      text: 'start trusted turn',
+      mentioned: true,
+    });
+    await h.flushTime(1_000);
+    const bCardsBefore = h.cot.cards.filter(
+      (c) => c.chatId === 'oc_trust_drop',
+    );
+    expect(bCardsBefore).toHaveLength(1);
+
+    // Same-Team rebind removing trust_group mid-turn -> closes card & retires anchor so raw events never leak.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_trust_drop',
+      team_name: 'team-b',
+      trust_group: false,
+    });
+    const teamBRecipient = {
+      teammateName: 'leader-b',
+      role: 'team_leader' as const,
+      teamName: 'team-b',
+    };
+    h.emitCore(
+      activity(teamBRecipient, {
+        kind: 'assistant.reasoning',
+        id: 'td-r1',
+        partIndex: 0,
+        text: 'SYNTH_POST_TRUST_REMOVAL_REASONING',
+        status: 'completed',
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(message(teamBRecipient, 'SYNTH_POST_TRUST_REMOVAL_ASSISTANT'));
+    await h.flushTime(1_000);
+    const bCardsAfter = h.cot.cards.filter((c) => c.chatId === 'oc_trust_drop');
+    expect(bCardsAfter).toHaveLength(1);
+    expect(cotTerminal(bCardsAfter[0]!)).toBe('done');
+    expect(JSON.stringify(bCardsAfter[0]!.events)).not.toContain(
+      'SYNTH_POST_TRUST_REMOVAL_REASONING',
+    );
+    expect(JSON.stringify(bCardsAfter[0]!.events)).not.toContain(
+      'SYNTH_POST_TRUST_REMOVAL_ASSISTANT',
+    );
+
+    // 3. Mixed parent/exact-topic public floor: parent oc_pub_mix has trust_group: true for team-b,
+    // while team-c owns exact topic omt_c in oc_pub_mix -> team-c enforces public_progress floor (no private leak!).
+    h.bot.setChatMode('oc_pub_mix', 'topic');
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_pub_mix',
+      team_name: 'team-b',
+      trust_group: true,
+    });
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_pub_mix',
+      thread_id: 'omt_c',
+      team_name: 'team-c',
+    });
+    await h.sendGroup({
+      chatId: 'oc_pub_mix',
+      threadId: 'omt_c',
+      senderId: 'ou_operator',
+      messageId: 'om_mix_c_1',
+      text: 'work in exact topic of public group',
+      mentioned: true,
+    });
+    const teamCRecipient = {
+      teammateName: 'leader-c',
+      role: 'team_leader' as const,
+      teamName: 'team-c',
+    };
+    h.emitCore(
+      activity(teamCRecipient, {
+        kind: 'assistant.reasoning',
+        id: 'mc-r1',
+        partIndex: 0,
+        text: 'SYNTH_MIXED_TOPIC_REASONING_LEAK',
+        status: 'completed',
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(message(teamCRecipient, 'SYNTH_MIXED_TOPIC_ASSISTANT_LEAK'));
+    h.emitCore(
+      activity(teamCRecipient, {
+        kind: 'tool.call',
+        id: 'mc-t1',
+        toolName: 'Edit',
+        action: 'edit',
+        status: 'started',
+        summary: 'SYNTH_MIXED_TOPIC_FILE_PATH',
+        invocation: null,
+        arguments: null,
+        items: [],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    await h.flushTime(1_000);
+    const mixCards = h.cot.cards.filter((c) => c.chatId === 'oc_pub_mix');
+    expect(mixCards).toHaveLength(1);
+    const mixSerialized = JSON.stringify(mixCards[0]!.events);
+    expect(mixSerialized).toContain('"toolCallName":"Edit"');
+    expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_REASONING_LEAK');
+    expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_ASSISTANT_LEAK');
+    expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_FILE_PATH');
+
+    // 4. A -> B handover in the same chat: A's queued outbox is quarantined/interrupted; B gets its own fresh card.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_handover_cot',
+      team_name: 'team-b',
+      trust_group: true,
+    });
+    await h.sendGroup({
+      chatId: 'oc_handover_cot',
+      senderId: 'ou_operator',
+      messageId: 'om_hc_1',
+      text: 'start b',
+      mentioned: true,
+    });
+    // Advance only 100ms (inside the 500ms append pacing window) after card creation so next event sits queued in outbox.
+    await h.flushTime(100);
+    h.emitCore(
+      activity(teamBRecipient, {
+        kind: 'tool.call',
+        id: 'hc-t1',
+        toolName: 'Bash',
+        action: 'run',
+        status: 'started',
+        summary: null,
+        invocation: null,
+        arguments: null,
+        items: [],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_handover_cot',
+      team_name: 'team-c',
+      trust_group: true,
+    });
+    await h.sendGroup({
+      chatId: 'oc_handover_cot',
+      senderId: 'ou_operator',
+      messageId: 'om_hc_2',
+      text: 'start c',
+      mentioned: true,
+    });
+    await h.flushTime(1_000);
+    const hcCards = h.cot.cards.filter((c) => c.chatId === 'oc_handover_cot');
+    expect(hcCards).toHaveLength(2);
+    expect(cotTerminal(hcCards[0]!)).toBe('interrupted');
+    expect(JSON.stringify(hcCards[0]!.events)).not.toContain(
+      '"toolCallName":"Bash"',
+    );
+    expect(hcCards[1]!.originMessageId).toBe('om_hc_2');
     await h.closeSession();
   });
 });

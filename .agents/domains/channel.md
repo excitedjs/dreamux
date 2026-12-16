@@ -1212,8 +1212,9 @@ kind, with disjoint schemas:
   `unbind_channel`, a TeamLeader still reaches only routes that are unbound or
   owned by its own Team (`requireOwner`, which also prevents a topic bind from
   shadowing another Team's parent-group binding). Whole-group overrides apply
-  only when an inbound target resolves to the whole-group binding itself, never
-  onto an exact topic binding.
+  when an inbound target resolves to the whole-group binding itself or to an
+  exact topic owned by the same Team, never onto another Team's exact topic
+  binding.
 
 A TeamLeader therefore cannot bind or unbind another Team by name, because the
 `team_name` argument does not exist on its catalog. On `unbind_channel`, a

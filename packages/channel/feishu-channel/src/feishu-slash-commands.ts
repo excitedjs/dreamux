@@ -23,7 +23,11 @@ export interface FeishuCotControl {
   setTeamCotEnabled(
     teamName: string,
     enabled: boolean,
-  ): Promise<{ enabled: boolean; changed: boolean }>;
+  ): Promise<{
+    enabled: boolean;
+    changed: boolean;
+    modeChangedOnly?: boolean;
+  }>;
 }
 
 export interface FeishuSlashCommandInvocation {
@@ -162,6 +166,12 @@ const COMMANDS: Readonly<Record<FeishuSlashCommandName, CommandDefinition>> = {
         teamName,
         desired,
       );
+      if (desired && result.modeChangedOnly === true) {
+        return {
+          kind: 'text',
+          text: `COT cards for Team "${teamName}" are now on (public progress mode).`,
+        };
+      }
       return {
         kind: 'text',
         text: `COT cards for Team "${teamName}" are ${result.changed ? 'now' : 'already'} ${desired ? 'on' : 'off'}.`,

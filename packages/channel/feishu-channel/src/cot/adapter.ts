@@ -79,11 +79,11 @@ import {
   planReasoningActivity,
 } from './reasoning.js';
 import {
-  CotOutbox,
   CotState,
   LeaderLifecycleFence,
   cotRecipientKey,
   cotRecipientOf,
+  createCotPresentation,
   ensureCotState,
   inboundRecipient,
   prepareVisibleAnchor,
@@ -119,10 +119,14 @@ export interface FeishuCotAdapterOptions {
   /**
    * Optional per-Team display mode resolver. Defaults to `'standard'` for all
    * Teams when omitted. Affects TeamLeader COT cards only; Dispatcher is
-   * unaffected. Evaluated uniformly per Team so anchor opening and activity
-   * finishing never disagree when a Team serves multiple chats.
+   * unaffected. `chatId` supplies the destination chat so public destinations
+   * (chats with an active `trust_group: true` binding) enforce the
+   * `public_progress` floor across all Teams presenting into that chat.
    */
-  readonly teamCotMode?: (teamName: string) => FeishuTeamCotMode;
+  readonly teamCotMode?: (
+    teamName: string,
+    chatId?: string,
+  ) => FeishuTeamCotMode;
 }
 
 /** One optimistic anchor transition, scoped to the generation it created. */
@@ -148,6 +152,8 @@ export class FeishuCotAdapter {
       log: opts.log,
       cotClient: opts.cotClient,
       signal: this.controller.signal,
+      canDeliver: (state, presentation) =>
+        this.canDeliverPresentation(state, presentation),
       onSettled: (key, state) => this.reapState(key, state),
     });
   }
@@ -227,7 +233,7 @@ export class FeishuCotAdapter {
     this.guardLive(
       'binding fallback anchor failed; notification unchanged',
       () => {
-        if (this.teamCotMode(teamName) === 'off') return;
+        if (this.teamCotMode(teamName, anchor.chatId) === 'off') return;
         const identity = inboundRecipient(teamName);
         const prepared = prepareVisibleAnchor(anchor);
         if (identity === null || prepared === null) return;
@@ -259,20 +265,43 @@ export class FeishuCotAdapter {
     );
   }
 
-  /** COT cards were disabled for this Team; close any active card cleanly. */
-  onTeamCotDisabled(teamName: string): void {
+  /**
+   * Reconcile live COT presentations after a `/cot` toggle or whole-group
+   * binding policy change: advance generation, clear & quarantine any stale
+   * outbox, close affected cards cleanly, and retire anchors when disabling or
+   * leaving a public-trust turn.
+   */
+  onCotPolicyChanged(input: {
+    readonly teamName?: string;
+    readonly chatId?: string;
+    readonly retireAnchor?: boolean;
+  }): void {
     this.guardLive(
-      'team COT disable failed; display only',
+      'COT policy change failed; display only',
       () => {
         if (this.closed) return;
-        const key = cotRecipientKey({ kind: 'leader', teamName });
-        const state = this.states.get(key);
-        if (state === undefined) return;
-        state.generation += 1;
-        this.detach(key, state, 'completed');
-        state.anchor = null;
-        state.openCalls.clear();
-        this.reapState(key, state);
+        for (const [key, state] of [...this.states]) {
+          if (state.identity.kind !== 'leader') continue;
+          const { teamName } = state.identity;
+          if (input.teamName !== undefined && teamName !== input.teamName) {
+            continue;
+          }
+          const chatId = state.active?.chatId ?? state.anchor?.chatId;
+          if (input.chatId !== undefined && chatId !== input.chatId) continue;
+          const liveMode = this.teamCotMode(teamName, chatId);
+          const activeMode = state.active?.mode;
+          if (
+            liveMode === 'off' ||
+            (activeMode !== undefined && activeMode !== liveMode) ||
+            input.retireAnchor === true
+          ) {
+            const retire =
+              liveMode === 'off' ||
+              activeMode === 'public_progress' ||
+              input.retireAnchor === true;
+            this.quarantineState(key, state, 'completed', retire);
+          }
+        }
       },
       undefined,
     );
@@ -326,8 +355,38 @@ export class FeishuCotAdapter {
     }
   }
 
-  private teamCotMode(teamName: string): FeishuTeamCotMode {
-    return this.opts.teamCotMode?.(teamName) ?? 'standard';
+  private teamCotMode(teamName: string, chatId?: string): FeishuTeamCotMode {
+    return this.opts.teamCotMode?.(teamName, chatId) ?? 'standard';
+  }
+
+  private canDeliverPresentation(
+    state: CotState,
+    presentation: CotPresentation,
+  ): boolean {
+    if (presentation.quarantined || presentation.closed) return false;
+    if (state.identity.kind !== 'leader') return true;
+    const live = this.teamCotMode(state.identity.teamName, presentation.chatId);
+    return (
+      live !== 'off' &&
+      (live !== 'public_progress' || presentation.mode === 'public_progress')
+    );
+  }
+
+  private quarantineState(
+    key: string,
+    state: CotState,
+    terminal: FeishuCotTerminal,
+    retireAnchor: boolean,
+  ): void {
+    state.generation += 1;
+    if (state.active !== null) {
+      state.active.quarantined = true;
+      state.active.outbox.clear();
+    }
+    this.detach(key, state, terminal);
+    if (retireAnchor) state.anchor = null;
+    state.openCalls.clear();
+    this.reapState(key, state);
   }
 
   private beginInboundSubmissionUnguarded(input: {
@@ -336,11 +395,13 @@ export class FeishuCotAdapter {
     readonly sourceId: string;
   }): FeishuCotInboundSubmission | null {
     if (this.closed) return null;
-    if (input.teamName !== null && this.teamCotMode(input.teamName) === 'off') {
-      return null;
-    }
     const anchor = prepareVisibleAnchor(input.anchor);
     if (anchor === null) return null;
+    const mode: FeishuTeamCotMode =
+      input.teamName !== null
+        ? this.teamCotMode(input.teamName, anchor.chatId)
+        : 'standard';
+    if (mode === 'off') return null;
     const identity = inboundRecipient(input.teamName);
     if (identity === null) return null;
     const key = cotRecipientKey(identity);
@@ -354,7 +415,7 @@ export class FeishuCotAdapter {
     this.advanceAnchor(key, state, anchor);
     const generation = state.generation;
     const release = this.inboundCorrelations.begin(input.sourceId);
-    this.openReceipt(key, state);
+    this.openReceipt(key, state, mode);
     return {
       release,
       retire: () => {
@@ -401,7 +462,11 @@ export class FeishuCotAdapter {
   }
 
   /** Pick one independent flavour label when this append-only card opens. */
-  private openReceipt(key: string, state: CotState): void {
+  private openReceipt(
+    key: string,
+    state: CotState,
+    mode: 'public_progress' | 'standard',
+  ): void {
     const label =
       FEISHU_COT_OPENING_LABELS[
         Math.floor(Math.random() * FEISHU_COT_OPENING_LABELS.length)
@@ -415,6 +480,7 @@ export class FeishuCotAdapter {
         role: 'assistant',
         content: label,
       }),
+      mode,
     );
   }
 
@@ -502,7 +568,12 @@ export class FeishuCotAdapter {
           ? publicToolCallStartEvents(event)
           : toolCallStartEvents(event);
       if (events.length === 0) return;
-      const accepted = this.acceptOpeningActivityForState(key, state, events);
+      const accepted = this.acceptOpeningActivityForState(
+        key,
+        state,
+        events,
+        mode === 'public_progress' ? 'public_progress' : 'standard',
+      );
       if (accepted) {
         state.rememberOpenCall(event.id, FEISHU_COT_OPEN_TOOL_CALLS_MAX);
       }
@@ -564,7 +635,12 @@ export class FeishuCotAdapter {
       );
       return;
     }
-    this.acceptOpeningActivityForState(key, state, events);
+    this.acceptOpeningActivityForState(
+      key,
+      state,
+      events,
+      state.active?.mode ?? this.resolvedOpenMode(state),
+    );
   }
 
   /**
@@ -591,6 +667,7 @@ export class FeishuCotAdapter {
       key,
       state,
       projection.events,
+      'standard',
       projection.coalescible ? mergeAdjacentReasoningDelta : undefined,
     );
     const parts = state.active?.reasoningParts;
@@ -649,7 +726,7 @@ export class FeishuCotAdapter {
   }): void {
     if (this.closed) return;
     this.leaderFence.onRouteReleased(input, this.states, (key, state) =>
-      this.advanceAnchor(key, state, null),
+      this.quarantineState(key, state, 'interrupted', true),
     );
   }
 
@@ -661,6 +738,15 @@ export class FeishuCotAdapter {
     this.leaderFence.onRouteClaimed(input);
   }
 
+  private resolvedOpenMode(state: CotState): 'public_progress' | 'standard' {
+    if (state.identity.kind !== 'leader') return 'standard';
+    const chatId = state.active?.chatId ?? state.anchor?.chatId;
+    return this.teamCotMode(state.identity.teamName, chatId) ===
+      'public_progress'
+      ? 'public_progress'
+      : 'standard';
+  }
+
   private stateFor(event: {
     role: string;
     teamName: string | null;
@@ -669,14 +755,28 @@ export class FeishuCotAdapter {
     if (this.closed) return null;
     const identity = cotRecipientOf(event);
     if (identity === null) return null;
-    const mode: FeishuTeamCotMode =
-      identity.kind === 'leader'
-        ? this.teamCotMode(identity.teamName)
-        : 'standard';
-    if (mode === 'off') return null;
     const key = cotRecipientKey(identity);
     const state = this.states.get(key);
-    return state === undefined ? null : { key, state, mode };
+    if (state === undefined) return null;
+    const chatId = state.active?.chatId ?? state.anchor?.chatId;
+    const liveMode: FeishuTeamCotMode =
+      identity.kind === 'leader'
+        ? this.teamCotMode(identity.teamName, chatId)
+        : 'standard';
+    if (liveMode === 'off') return null;
+    // Sticky public floor on an already-open card: a card opened in
+    // `public_progress` can never accept `standard` events, and a `standard`
+    // card is never reused if policy switched to `public_progress`.
+    if (state.active !== null && state.active.mode !== liveMode) {
+      this.quarantineState(
+        key,
+        state,
+        'completed',
+        state.active.mode === 'public_progress',
+      );
+      if (state.anchor === null) return null;
+    }
+    return { key, state, mode: liveMode };
   }
 
   /**
@@ -751,26 +851,19 @@ export class FeishuCotAdapter {
     key: string,
     state: CotState,
     events: FeishuCotEventInput[],
+    mode: 'public_progress' | 'standard',
     mergeAdjacent?: CotAdjacentMerge,
   ): boolean {
     const presentation = state.active;
     if (presentation === null) {
       const anchor = state.anchor;
       if (anchor === null) return false;
-      const created: CotPresentation = {
+      const created = createCotPresentation({
         id: randomUUID(),
-        chatId: anchor.chatId,
-        originMessageId: anchor.messageId,
-        phase: 'creating',
-        cotId: null,
-        messageId: null,
-        outbox: new CotOutbox(),
-        reasoningParts: new Map(),
-        lastAppendStartedAt: null,
-        terminalIntent: null,
-        flushQueued: false,
-        closed: false,
-      };
+        anchor,
+        mode,
+        generation: state.generation,
+      });
       if (
         !this.writer.admit(state, created, [
           runStartedEvent(created.id),

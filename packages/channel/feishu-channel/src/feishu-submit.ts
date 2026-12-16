@@ -404,11 +404,27 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export type FeishuExpectedRoute =
+  | { readonly kind: 'bound'; readonly teamName: string }
+  | { readonly kind: 'provision'; readonly spaceId: string }
+  | { readonly kind: 'dispatcher' };
+
 export interface FeishuInboundDelivery {
   /** Committed Team currently bound to `target` (exact or inherited), or `null` if unbound. */
   boundTeamName(target: FeishuTarget): string | null;
   /** Whether `target` currently resolves to a committed Team binding (exact or inherited). */
   isBoundTarget(target: FeishuTarget): boolean;
+  /** Snapshot the expected routing outcome (`bound`, `provision`, or `dispatcher`) before async work. */
+  expectedRoute(
+    target: FeishuTarget,
+    canProvision: boolean,
+  ): FeishuExpectedRoute;
+  /** Whether committed routing still matches `expected` (including a shared provisioning run installing its Team). */
+  matchesExpectedRoute(
+    target: FeishuTarget,
+    canProvision: boolean,
+    expected: FeishuExpectedRoute,
+  ): boolean;
   /**
    * Tell routing that an accepted message sits in `target`, so a topic route
    * that has no reply root yet can take one from it.
@@ -434,8 +450,8 @@ export interface FeishuInboundDelivery {
      * this, instead of that announcement going unsent.
      */
     messageId: string;
-    /** When set, abort command execution if committed routing no longer matches this Team (or null). */
-    expectedTeamName?: string | null;
+    /** When set, abort command execution if committed routing no longer matches this expected route. */
+    expectedRoute?: FeishuExpectedRoute;
   }): Promise<FeishuSlashCommandReply>;
   /**
    * Route one built submission and answer with what Core said.
@@ -453,9 +469,11 @@ export interface FeishuInboundDelivery {
     target: FeishuTarget;
     canProvision: boolean;
     submission: FeishuChatSubmission;
-    /** When set, abort delivery if committed routing no longer matches this Team (or null). */
-    expectedTeamName?: string | null;
+    /** When set, abort delivery if committed routing no longer matches this expected route. */
+    expectedRoute?: FeishuExpectedRoute;
     /** When false, never fall back to Dispatcher on pre-admission Team rejection. */
     allowDispatcherFallback?: boolean;
+    /** Re-checked after stale-route cleanup before any Dispatcher fallback. */
+    canFallbackToDispatcher?: () => Promise<boolean>;
   }): Promise<FeishuSubmitOutcome>;
 }

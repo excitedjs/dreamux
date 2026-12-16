@@ -43,6 +43,11 @@ export interface CotCardWriterOptions {
   readonly log: DreamuxLogger;
   readonly cotClient: FeishuCotClient | undefined;
   readonly signal: AbortSignal;
+  /** Delivery-stage authorization/mode guard checked immediately before create and append. */
+  readonly canDeliver: (
+    state: CotState,
+    presentation: CotPresentation,
+  ) => boolean;
   /** Tell the adapter one queued task finished, so it can reap idle state. */
   readonly onSettled: (key: string, state: CotState) => void;
 }
@@ -179,6 +184,15 @@ export class CotCardWriter {
     state: CotState,
     presentation: CotPresentation,
   ): Promise<void> {
+    if (
+      presentation.closed ||
+      presentation.quarantined ||
+      !this.opts.canDeliver(state, presentation)
+    ) {
+      presentation.quarantined = true;
+      this.abandon(state, presentation, 'quarantined_before_create');
+      return;
+    }
     const io = this.openIo(state, presentation);
     if (io === undefined) {
       this.abandon(state, presentation, 'cot_unavailable');
@@ -216,6 +230,39 @@ export class CotCardWriter {
     if (io === undefined || cotId === null || messageId === null) return;
     while (!presentation.closed) {
       if (
+        !presentation.quarantined &&
+        !this.opts.canDeliver(state, presentation)
+      ) {
+        presentation.quarantined = true;
+        presentation.outbox.clear();
+        if (presentation.terminalIntent === null) {
+          presentation.terminalIntent = 'interrupted';
+        }
+      }
+      if (presentation.quarantined) {
+        presentation.outbox.clear();
+        if (presentation.terminalIntent === null) {
+          presentation.closed = true;
+          return;
+        }
+        await this.waitForAppendSlot(presentation);
+        presentation.outbox.clear();
+        const terminal = runTerminalEvent(
+          presentation.id,
+          presentation.terminalIntent,
+        );
+        presentation.lastAppendStartedAt = Date.now();
+        try {
+          await io.append({ cotId, messageId, events: [terminal] });
+        } catch {
+          this.abandon(state, presentation, 'append_failed');
+          await io.completeWithError({ cotId, messageId });
+          return;
+        }
+        presentation.closed = true;
+        return;
+      }
+      if (
         !presentation.outbox.hasEvents() &&
         presentation.terminalIntent === null
       ) {
@@ -227,6 +274,17 @@ export class CotCardWriter {
       // so even twice-escaped it is far inside the 50-event / 64KiB bounds —
       // and a lone terminal always fits too.
       await this.waitForAppendSlot(presentation);
+      if (
+        presentation.quarantined ||
+        !this.opts.canDeliver(state, presentation)
+      ) {
+        presentation.quarantined = true;
+        presentation.outbox.clear();
+        if (presentation.terminalIntent === null) {
+          presentation.terminalIntent = 'interrupted';
+        }
+        continue;
+      }
       const batch = presentation.outbox.takeAppendBatch(cotId, messageId);
       let finishing = false;
       if (

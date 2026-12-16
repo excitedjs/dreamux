@@ -62,13 +62,15 @@ Current meanings and types:
 
 For exactly classified human group messages, effective `require_mention`
 (a whole-group binding's `require_mention` override when the target resolves to
-that whole-group binding, else `group.require_mention`) runs first, and
+that whole-group binding or to an exact topic owned by the same Team, else
+`group.require_mention`) runs first, and
 `group.policy: block` drops all human messages regardless of binding overrides.
 A chat listed in `group.allow_chats` or a target resolved through a whole-group
-binding carrying `trust_group: true` is trusted under either `allowlist` or
-`follow-user`: after the mention/block checks, its human members deliver without
-consulting `dm_policy`, `allow_users`, or pairing. Whole-group binding overrides
-never bleed onto exact topic bindings in the same chat. An unlisted `allowlist`
+binding (or same-Team exact topic under it) carrying `trust_group: true` is
+trusted under either `allowlist` or `follow-user`: after the mention/block
+checks, its human members deliver without consulting `dm_policy`,
+`allow_users`, or pairing. Whole-group binding overrides never bleed onto
+another Team's exact topic bindings in the same chat. An unlisted `allowlist`
 chat without binding trust drops. An unlisted `follow-user` chat without binding
 trust uses the existing `dm_policy` / `allow_users` / pairing path.
 Binding-level `trust_group` and `require_mention` live in the channel's routing

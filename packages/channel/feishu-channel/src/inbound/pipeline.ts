@@ -49,16 +49,21 @@ import type { GateInbound, GroupGateOverrides } from '../access/gate.js';
 import type { FeishuAccess } from '../access/index.js';
 import { buildPairingApprovalCard } from '../cards/pairing.js';
 import {
-  CHANNEL_REMINDER,
   UNMENTIONED_GROUP_CHANNEL_REMINDER,
   describeSubmitOutcome,
+  type FeishuExpectedRoute,
   type FeishuInboundDelivery,
   type FeishuSubmitOutcome,
   type SubmitOutcomeMessages,
 } from '../feishu-submit.js';
 import { messageTarget, type FeishuTarget } from '../routing/target.js';
-import { buildBatchedSubmission, buildSubmission } from './submission.js';
+import {
+  buildBatchedSubmission,
+  buildSubmission,
+  buildVerifiedMentionSubmission,
+} from './submission.js';
 import type {
+  DrainedUnmentionedMessages,
   FeishuUnmentionedGroupBatcher,
   UnmentionedBatch,
   UnmentionedFlushHandle,
@@ -455,7 +460,10 @@ export async function deliverUnmentionedBatch(
     const outcome = await h.delivery.deliver({
       target: batch.target,
       canProvision: false,
-      expectedTeamName: batch.expectedTeamName,
+      expectedRoute:
+        batch.expectedTeamName === null
+          ? { kind: 'dispatcher' }
+          : { kind: 'bound', teamName: batch.expectedTeamName },
       allowDispatcherFallback: false,
       submission: built.submission,
     });
@@ -470,20 +478,50 @@ export async function deliverUnmentionedBatch(
   }
 }
 
-function logGroupDrop(
+async function isGroupStillValid(
   h: FeishuInboundHandle,
   event: FeishuInboundEvent,
-  reason: string,
-): void {
-  log(h).info(
-    {
-      chat_id: event.chatId,
-      sender_id: event.senderId,
-      message_id: event.messageId,
-      reason,
-    },
-    'feishu inbound dropped',
-  );
+  inbound: GateInbound,
+  target: FeishuTarget,
+  canProvision: boolean,
+  expectedRoute: FeishuExpectedRoute | undefined,
+): Promise<boolean> {
+  if (inbound.chat_type !== 'group') return true;
+  if (
+    !(await isCurrentlyAuthorized(h, inbound, target)) ||
+    (expectedRoute !== undefined &&
+      !h.delivery.matchesExpectedRoute(target, canProvision, expectedRoute))
+  ) {
+    log(h).info(
+      {
+        chat_id: event.chatId,
+        sender_id: event.senderId,
+        message_id: event.messageId,
+        reason: 'authorization_changed_before_delivery',
+      },
+      'feishu inbound dropped',
+    );
+    return false;
+  }
+  return true;
+}
+
+async function restoreDrainedIfEligible(
+  h: FeishuInboundHandle,
+  target: FeishuTarget,
+  drained: DrainedUnmentionedMessages | null,
+): Promise<void> {
+  if (drained === null || drained.events.length === 0) return;
+  if (target.kind === 'topic' && !h.delivery.isBoundTarget(target)) return;
+  if (h.delivery.boundTeamName(target) !== drained.expectedTeamName) return;
+  const eligible = await filterAuthorizedUnmentioned(h, drained.events, target);
+  if (eligible.length === 0) return;
+  if (h.delivery.boundTeamName(target) !== drained.expectedTeamName) return;
+  h.unmentionedBatcher.restore(target, {
+    expectedTeamName: drained.expectedTeamName,
+    events: eligible,
+    omittedCount: drained.omittedCount,
+  });
 }
 
 async function deliverAcceptedMessage(
@@ -494,23 +532,34 @@ async function deliverAcceptedMessage(
   inboundTarget: FeishuTarget,
 ): Promise<void> {
   const work = createFeishuInboundWork(h.lifecycle);
+  const isUnmentionedGroupMessage =
+    command === null && inbound.chat_type === 'group' && !inbound.bot_mentioned;
+  const releasePendingEnqueue = isUnmentionedGroupMessage
+    ? h.unmentionedBatcher.beginPendingEnqueue(inboundTarget)
+    : null;
+  let drainedToRestore: DrainedUnmentionedMessages | null = null;
+  let restoreTarget: FeishuTarget = inboundTarget;
   try {
     work.assertSessionActive();
-    const isUnmentionedGroupMessage =
+    let drained: DrainedUnmentionedMessages | null = null;
+    if (
       command === null &&
       inbound.chat_type === 'group' &&
-      !inbound.bot_mentioned;
-    // Drain any still-buffered unmentioned bucket synchronously before
-    // `projectInbound` (which may await `getChatMode`) so a pending timer
-    // cannot fire ahead of an arriving @-mention; any already-fired flush is
-    // awaited below so neither turn is lost or reordered.
-    const drained =
-      command === null && inbound.chat_type === 'group' && inbound.bot_mentioned
-        ? h.unmentionedBatcher.drain(inboundTarget)
-        : null;
+      inbound.bot_mentioned
+    ) {
+      const earlierEnqueues =
+        h.unmentionedBatcher.snapshotPendingEnqueues(inboundTarget);
+      if (earlierEnqueues !== null) {
+        await runFeishuInboundWork(work, () => earlierEnqueues);
+        work.assertSessionActive();
+      }
+      drained = h.unmentionedBatcher.drain(inboundTarget);
+      drainedToRestore = drained;
+    }
     const route = await runFeishuInboundWork(work, () =>
       h.targetRouter.projectInbound(acceptedEvent, work.signal),
     );
+    restoreTarget = route.target;
     work.assertSessionActive();
     if (
       isUnmentionedGroupMessage &&
@@ -530,16 +579,21 @@ async function deliverAcceptedMessage(
       return;
     }
     if (
-      inbound.chat_type === 'group' &&
-      !(await isCurrentlyAuthorized(h, inbound, route.target))
+      !(await isGroupStillValid(
+        h,
+        acceptedEvent,
+        inbound,
+        route.target,
+        route.canProvision,
+        undefined,
+      ))
     ) {
-      logGroupDrop(h, acceptedEvent, 'authorization_changed_before_delivery');
       return;
     }
     work.assertSessionActive();
-    const expectedTeamName =
+    const expectedRoute: FeishuExpectedRoute | undefined =
       inbound.chat_type === 'group'
-        ? h.delivery.boundTeamName(route.target)
+        ? h.delivery.expectedRoute(route.target, route.canProvision)
         : undefined;
     await h.delivery.learnTopicRoot({
       target: route.target,
@@ -547,54 +601,52 @@ async function deliverAcceptedMessage(
       rootId: acceptedEvent.rootId,
     });
     work.assertSessionActive();
-    if (inbound.chat_type === 'group') {
-      if (
-        !(await isCurrentlyAuthorized(h, inbound, route.target)) ||
-        h.delivery.boundTeamName(route.target) !== expectedTeamName
-      ) {
-        logGroupDrop(h, acceptedEvent, 'authorization_changed_before_delivery');
-        return;
-      }
-      work.assertSessionActive();
+    if (
+      !(await isGroupStillValid(
+        h,
+        acceptedEvent,
+        inbound,
+        route.target,
+        route.canProvision,
+        expectedRoute,
+      ))
+    ) {
+      return;
     }
+    work.assertSessionActive();
     if (command !== null) {
       const reply = await h.delivery.command({
         command,
         target: route.target,
         canProvision: route.canProvision,
         messageId: acceptedEvent.messageId,
-        ...(expectedTeamName !== undefined ? { expectedTeamName } : {}),
+        ...(expectedRoute !== undefined ? { expectedRoute } : {}),
       });
       work.assertSessionActive();
-      switch (reply.kind) {
-        case 'text':
-          await h.outbound.sendText({
+      if (reply.kind === 'text') {
+        await h.outbound.sendText({
+          chatId: acceptedEvent.chatId,
+          text: reply.text,
+          messageId: acceptedEvent.messageId,
+          sender: CHANNEL_SENDER,
+        });
+      } else if (reply.kind === 'card') {
+        await h.outbound.sendCard({
+          target: {
             chatId: acceptedEvent.chatId,
-            text: reply.text,
-            messageId: acceptedEvent.messageId,
-            sender: CHANNEL_SENDER,
-          });
-          break;
-        case 'card':
-          await h.outbound.sendCard({
-            target: {
-              chatId: acceptedEvent.chatId,
-              replyToMessageId: acceptedEvent.messageId,
-            },
-            sender: CHANNEL_SENDER,
-            card: reply.card,
-            signal: work.signal,
-          });
-          break;
-        case 'silent':
-          break;
+            replyToMessageId: acceptedEvent.messageId,
+          },
+          sender: CHANNEL_SENDER,
+          card: reply.card,
+          signal: work.signal,
+        });
       }
       return;
     }
     if (isUnmentionedGroupMessage) {
       h.unmentionedBatcher.enqueue(
         route.target,
-        expectedTeamName ?? null,
+        h.delivery.boundTeamName(route.target),
         acceptedEvent,
       );
       return;
@@ -605,47 +657,53 @@ async function deliverAcceptedMessage(
       );
       work.assertSessionActive();
       if (
-        !(await isCurrentlyAuthorized(h, inbound, route.target)) ||
-        h.delivery.boundTeamName(route.target) !== expectedTeamName
+        !(await isGroupStillValid(
+          h,
+          acceptedEvent,
+          inbound,
+          route.target,
+          route.canProvision,
+          expectedRoute,
+        ))
       ) {
-        logGroupDrop(h, acceptedEvent, 'authorization_changed_before_delivery');
         return;
       }
       work.assertSessionActive();
     }
-    const validDrained =
-      drained !== null && drained.expectedTeamName === expectedTeamName
-        ? {
-            expectedTeamName: drained.expectedTeamName,
-            events: await filterAuthorizedUnmentioned(
-              h,
-              drained.events,
-              route.target,
-            ),
-            omittedCount: drained.omittedCount,
-          }
-        : null;
-    const built = await buildSubmission(
+    const built = await buildVerifiedMentionSubmission({
       h,
       acceptedEvent,
       work,
-      route.target,
-      CHANNEL_REMINDER,
-      validDrained,
-    );
-    work.assertSessionActive();
+      target: route.target,
+      isGroup: inbound.chat_type === 'group',
+      drained,
+      currentTeam: h.delivery.boundTeamName(route.target),
+      filterAuthorized: (events) =>
+        filterAuthorizedUnmentioned(h, events, route.target),
+    });
     if (
-      inbound.chat_type === 'group' &&
-      (!(await isCurrentlyAuthorized(h, inbound, route.target)) ||
-        h.delivery.boundTeamName(route.target) !== expectedTeamName)
+      !(await isGroupStillValid(
+        h,
+        acceptedEvent,
+        inbound,
+        route.target,
+        route.canProvision,
+        expectedRoute,
+      ))
     ) {
-      logGroupDrop(h, acceptedEvent, 'authorization_changed_before_delivery');
       return;
     }
+    drainedToRestore = null;
     const outcome = await h.delivery.deliver({
       target: route.target,
       canProvision: route.canProvision,
-      ...(expectedTeamName !== undefined ? { expectedTeamName } : {}),
+      ...(expectedRoute !== undefined ? { expectedRoute } : {}),
+      ...(inbound.chat_type === 'group'
+        ? {
+            canFallbackToDispatcher: () =>
+              isCurrentlyAuthorized(h, inbound, route.target),
+          }
+        : {}),
       submission: built.submission,
     });
 
@@ -667,6 +725,12 @@ async function deliverAcceptedMessage(
   } catch (error) {
     if (!isFeishuOperationError(error, 'aborted')) throw error;
   } finally {
+    releasePendingEnqueue?.();
+    if (drainedToRestore !== null && h.lifecycle.isLive()) {
+      await restoreDrainedIfEligible(h, restoreTarget, drainedToRestore).catch(
+        () => undefined,
+      );
+    }
     work.dispose();
   }
 }

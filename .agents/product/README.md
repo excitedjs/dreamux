@@ -185,9 +185,10 @@ the same change that touches it.
   including preventing a topic bind from shadowing another Team's parent-group
   binding). Overrides live on the whole-group binding row in the channel's
   routing document rather than mutating operator-maintained `access.json`:
-  binding alone never implies trust, whole-group overrides apply only when the
-  target resolves to the whole-group binding (never bleeding onto an exact topic
-  binding), rebinding to a different Team without passing those parameters
+  binding alone never implies trust, whole-group overrides apply when the
+  target resolves to the whole-group binding or to an exact topic owned by the
+  **same Team** (never bleeding onto another Team's exact topic binding),
+  rebinding to a different Team without passing those parameters
   resets both to defaults rather than inheriting the previous Team's settings,
   same-Team rebinds preserve them when omitted, and unbinding or dissolving the
   Team removes them. When effective `require_mention` is `false`, unmentioned

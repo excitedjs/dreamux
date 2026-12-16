@@ -30,8 +30,9 @@ never on `@excitedjs/dreamux` core.
   `bind_channel` definitions accept optional whole-group `trust_group` and
   `require_mention` overrides (refused on topic-only binds and refused when
   loosening under `group.policy: "block"`), stored on the binding row itself
-  and applied only to targets matching the whole-group binding (never onto
-  exact topic bindings), so rebinding to a different Team without passing them
+  and applied to targets matching the whole-group binding or exact topics owned
+  by the same Team (never onto another Team's exact topic bindings), so
+  rebinding to a different Team without passing them
   resets both to defaults rather than inheriting the previous Team's settings,
   and unbinding or Team dissolution removes them without touching `access.json`.
   The document tools need no second definition for the same reason: none of them

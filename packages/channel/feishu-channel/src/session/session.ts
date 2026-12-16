@@ -192,7 +192,7 @@ export class FeishuChannelSession {
       cotClient: this.bot.cot,
       lifecycle: this.lifecycle,
       cotReasoning: opts.cotReasoning === true,
-      teamCotMode: (teamName) => this.teamCotMode(teamName),
+      teamCotMode: (teamName, chatId) => this.teamCotMode(teamName, chatId),
     });
     this.commands = new FeishuCoreCommands();
     const submitter = new FeishuTeamSubmitter({
@@ -502,7 +502,7 @@ export class FeishuChannelSession {
    * called — every other field is a stable collaborator, so this costs one
    * cheap object literal, not a lookup.
    */
-  private teamCotMode(teamName: string): FeishuTeamCotMode {
+  private teamCotMode(teamName: string, chatId?: string): FeishuTeamCotMode {
     const explicit = this.routing.cotPreference(teamName);
     if (explicit === false) return 'off';
     if (explicit === true) return 'public_progress';
@@ -511,6 +511,12 @@ export class FeishuChannelSession {
       return 'off';
     }
     if (this.routing.hasTrustedGroupBindingForTeam(teamName)) {
+      return 'public_progress';
+    }
+    if (
+      chatId !== undefined &&
+      this.routing.groupAccessForChat(chatId).trustGroup === true
+    ) {
       return 'public_progress';
     }
     return 'standard';
@@ -534,11 +540,21 @@ export class FeishuChannelSession {
       getTeamCotStatus,
       setTeamCotEnabled: async (teamName, enabled) => {
         const before = await getTeamCotStatus(teamName);
+        const beforeMode = this.teamCotMode(teamName);
         await this.routing.setCotPreference(teamName, enabled);
+        const afterMode = this.teamCotMode(teamName);
         if (!enabled) {
-          this.cot.onTeamCotDisabled(teamName);
+          this.cot.onCotPolicyChanged({ teamName, retireAnchor: true });
+        } else if (beforeMode !== afterMode) {
+          this.cot.onCotPolicyChanged({ teamName });
         }
-        return { enabled, changed: before.enabled !== enabled };
+        return {
+          enabled,
+          changed: before.enabled !== enabled || beforeMode !== afterMode,
+          ...(before.enabled === enabled && beforeMode !== afterMode
+            ? { modeChangedOnly: true }
+            : {}),
+        };
       },
     };
   }

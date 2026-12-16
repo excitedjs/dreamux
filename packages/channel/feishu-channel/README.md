@@ -155,8 +155,9 @@ binding itself) may also set optional binding-scoped `trust_group` and
 `require_mention` (`true` / `false` / `null` to inherit) on the binding row in
 `feishu-routing.<slug>.<digest>.json` without mutating `access.json`. Both are
 refused on topic-only binds and refused when loosening under
-`group.policy: "block"`, apply only to targets resolved through the whole-group
-binding (never bleeding onto exact topic bindings), reset to defaults when
+`group.policy: "block"`, apply to targets resolved through the whole-group
+binding or exact topics owned by the same Team (never bleeding onto another
+Team's exact topic bindings), reset to defaults when
 binding a different Team without passing them, and disappear when unbound or
 when the Team dissolves. TeamLeader topic binds and `unbind_channel` stay
 owner-restricted (`requireOwner`), and TeamLeader whole-group binds with access

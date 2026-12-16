@@ -423,6 +423,27 @@ describe('Feishu slash command dispatch', () => {
       text: 'COT cards for Team "alpha" are already off.',
     });
 
+    setTeamCotEnabled.mockResolvedValueOnce({
+      enabled: true,
+      changed: true,
+      modeChangedOnly: true,
+    });
+    await expect(
+      dispatch(
+        'cot',
+        {
+          plan: boundPlan,
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl,
+        },
+        'on',
+      ),
+    ).resolves.toEqual({
+      kind: 'text',
+      text: 'COT cards for Team "alpha" are now on (public progress mode).',
+    });
+
     await expect(
       dispatch(
         'cot',

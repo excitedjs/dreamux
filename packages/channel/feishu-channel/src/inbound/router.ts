@@ -12,6 +12,7 @@ import {
 import {
   errorMessage,
   type FeishuChatSubmission,
+  type FeishuExpectedRoute,
   type FeishuInboundDelivery,
   type FeishuSubmitOutcome,
 } from '../feishu-submit.js';
@@ -44,6 +45,44 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
 
   isBoundTarget(target: FeishuTarget): boolean {
     return this.boundTeamName(target) !== null;
+  }
+
+  expectedRoute(
+    target: FeishuTarget,
+    canProvision: boolean,
+  ): FeishuExpectedRoute {
+    const plan = this.opts.routing.plan(target, canProvision);
+    if (plan.kind === 'bound') {
+      return { kind: 'bound', teamName: plan.teamName };
+    }
+    if (plan.kind === 'provision') {
+      return { kind: 'provision', spaceId: plan.space.space_id };
+    }
+    return { kind: 'dispatcher' };
+  }
+
+  matchesExpectedRoute(
+    target: FeishuTarget,
+    canProvision: boolean,
+    expected: FeishuExpectedRoute,
+  ): boolean {
+    const plan = this.opts.routing.plan(target, canProvision);
+    switch (expected.kind) {
+      case 'bound':
+        return plan.kind === 'bound' && plan.teamName === expected.teamName;
+      case 'dispatcher':
+        return plan.kind === 'dispatcher';
+      case 'provision':
+        if (plan.kind === 'provision') {
+          return plan.space.space_id === expected.spaceId;
+        }
+        if (plan.kind === 'bound' && plan.matched.kind === 'topic') {
+          return (
+            this.opts.routing.bindingFor(target)?.space_id === expected.spaceId
+          );
+        }
+        return false;
+    }
   }
 
   /**
@@ -82,15 +121,19 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
     target: FeishuTarget;
     canProvision: boolean;
     messageId: string;
-    expectedTeamName?: string | null;
+    expectedRoute?: FeishuExpectedRoute;
   }): Promise<FeishuSlashCommandReply> {
-    const plan = this.opts.routing.plan(input.target, input.canProvision);
-    if (input.expectedTeamName !== undefined) {
-      const currentTeam = plan.kind === 'bound' ? plan.teamName : null;
-      if (currentTeam !== input.expectedTeamName) {
-        return { kind: 'silent' };
-      }
+    if (
+      input.expectedRoute !== undefined &&
+      !this.matchesExpectedRoute(
+        input.target,
+        input.canProvision,
+        input.expectedRoute,
+      )
+    ) {
+      return { kind: 'silent' };
     }
+    const plan = this.opts.routing.plan(input.target, input.canProvision);
     return dispatchFeishuSlashCommand(input.command, {
       plan,
       target: input.target,
@@ -127,16 +170,21 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
     target: FeishuTarget;
     canProvision: boolean;
     submission: FeishuChatSubmission;
-    expectedTeamName?: string | null;
+    expectedRoute?: FeishuExpectedRoute;
     allowDispatcherFallback?: boolean;
+    canFallbackToDispatcher?: () => Promise<boolean>;
   }): Promise<FeishuSubmitOutcome> {
-    const plan = this.opts.routing.plan(input.target, input.canProvision);
-    if (input.expectedTeamName !== undefined) {
-      const currentTeam = plan.kind === 'bound' ? plan.teamName : null;
-      if (currentTeam !== input.expectedTeamName) {
-        return { status: 'stopped' };
-      }
+    if (
+      input.expectedRoute !== undefined &&
+      !this.matchesExpectedRoute(
+        input.target,
+        input.canProvision,
+        input.expectedRoute,
+      )
+    ) {
+      return { status: 'stopped' };
     }
+    const plan = this.opts.routing.plan(input.target, input.canProvision);
     const { submission } = input;
     if (plan.kind === 'dispatcher') {
       return this.opts.submitter.submit(null, submission, null);
@@ -161,6 +209,20 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
     );
     if (input.allowDispatcherFallback === false) {
       return outcome;
+    }
+    if (input.expectedRoute !== undefined) {
+      // Never fall back to Dispatcher if another Team now owns the route,
+      // and never let removed binding-level trust authorize Dispatcher fallback.
+      const postPlan = this.opts.routing.plan(input.target, false);
+      if (postPlan.kind !== 'dispatcher') {
+        return outcome;
+      }
+      if (
+        input.canFallbackToDispatcher !== undefined &&
+        !(await input.canFallbackToDispatcher())
+      ) {
+        return outcome;
+      }
     }
     return this.opts.submitter.submit(null, submission, null);
   }

@@ -300,11 +300,65 @@ describe('FeishuUnmentionedGroupBatcher', () => {
     expect(rendered.text).toContain('<omitted count="1" />');
     expect(rendered.text).toContain('…[truncated]');
     expect(rendered.text.endsWith('</message>')).toBe(true);
+    // XML-safe truncation must never cut inside an `&amp;` entity before the marker.
+    const beforeMarker = rendered.text.split('\n…[truncated]')[0]!;
+    expect(beforeMarker).not.toMatch(/&[^;]*$/);
+    expect(beforeMarker).not.toMatch(/<[^>]*$/);
+
+    // Very small budget below omitted-prefix cost accurately reports keptCount === 0.
+    const tiny = renderCappedBatchBlocks([oversized, oversized], 0, 15);
+    expect(tiny.text.length).toBeLessThanOrEqual(15);
+    expect(tiny.keptCount).toBe(0);
 
     // Tight budget where two blocks individually fit but prefix + separator would overflow.
     const a = formatBatchedMessageBlock({ message_id: '1' }, 'x'.repeat(20));
     const b = formatBatchedMessageBlock({ message_id: '2' }, 'y'.repeat(20));
     const tight = renderCappedBatchBlocks([a, b], 0, a.length + b.length);
     expect(tight.text.length).toBeLessThanOrEqual(a.length + b.length);
+  });
+
+  it('invalidates every chained in-flight flush on clearChat, not only the newest tail', async () => {
+    const handles: UnmentionedFlushHandle[] = [];
+    const executed: string[] = [];
+    let releaseA!: () => void;
+    const batcher = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 0,
+      onFlush: (batch, handle) => {
+        handles.push(handle);
+        const id = batch.events[0]!.messageId;
+        if (id === 'om_a') {
+          return new Promise<void>((resolve) => {
+            releaseA = () => {
+              if (handle.isValid()) executed.push(id);
+              resolve();
+            };
+          });
+        }
+        if (handle.isValid()) executed.push(id);
+        return Promise.resolve();
+      },
+    });
+    const target = chatTarget('oc_chain', 'group');
+
+    // Fire flight A and keep it blocked.
+    batcher.enqueue(target, 'team-a', msg('om_a', 'first', 'oc_chain'));
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(handles).toHaveLength(1);
+    expect(handles[0]!.isValid()).toBe(true);
+
+    // Enqueue and fire flight B while A is still blocked -> B chains behind A.
+    batcher.enqueue(target, 'team-a', msg('om_b', 'second', 'oc_chain'));
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(batcher.trackedCounts().inFlight).toBe(2);
+
+    // clearChat must invalidate BOTH A (older head) and B (queued tail).
+    batcher.clearChat('oc_chain');
+    expect(handles[0]!.isValid()).toBe(false);
+
+    releaseA();
+    await batcher.waitForInFlight(target);
+    expect(executed).toEqual([]);
+    expect(batcher.trackedCounts().inFlight).toBe(0);
+    batcher.close();
   });
 });
