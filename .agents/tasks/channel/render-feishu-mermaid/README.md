@@ -48,4 +48,5 @@ missing blank lines around rendered diagrams and testing both reply modes.
 
 ## Delivery
 
+- Pull request: [#511](https://github.com/excitedjs/dreamux/pull/511).
 - Knowledge closeout: [Affected owners and coverage](verification.md#knowledge-closeout).
