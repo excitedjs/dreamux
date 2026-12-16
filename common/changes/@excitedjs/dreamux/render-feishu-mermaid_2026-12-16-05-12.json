@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Document inline Mermaid flowcharts, system font requirements and fill-width Feishu replies in the maintenance guide.",
+      "type": "patch",
+      "packageName": "@excitedjs/dreamux"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux",
+  "email": "053700@gmail.com"
+}

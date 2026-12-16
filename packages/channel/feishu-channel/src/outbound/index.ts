@@ -30,7 +30,6 @@ import { basename } from 'node:path';
 import {
   FeishuPartialSendError,
   localMarkdownImages,
-  replaceLocalMarkdownImages,
   type FeishuTextMessageType,
 } from '@excitedjs/feishu-transport';
 
@@ -48,6 +47,7 @@ import type {
 } from '@excitedjs/feishu-transport';
 
 import type { FeishuBot } from '../bot.js';
+import { applyImageEdits, flowchartEdits } from './flowcharts.js';
 import {
   isFeishuOperationError,
   runFeishuBoundedOperation,
@@ -236,7 +236,8 @@ export class FeishuOutbound {
   }
 
   /**
-   * Upload local images/artifacts, then send Markdown and ordered files.
+   * Prepare flowcharts, local images and artifacts before sending the
+   * Markdown and ordered files.
    * Where the whole call lands is
    * `resolveTarget`'s decision; see there for what an omitted `messageId`
    * means.
@@ -262,13 +263,31 @@ export class FeishuOutbound {
     const messages: FeishuSentMessage[] = [];
     let failedPart = 'text';
     try {
+      const isReply = input.sender.kind === 'agent';
+      // Both scans must see the author's text. A rendered paragraph can
+      // absorb indented code, and a rewritten link can expose a fence.
       const images = localMarkdownImages(input.text);
-      const keys: string[] = [];
+      const edits = isReply
+        ? await flowchartEdits(input.text, async (png) => {
+            try {
+              return await this.opts.bot.uploadImage(png);
+            } catch (err) {
+              throw new PublicInvokeFailure(
+                `Feishu flowchart upload failed: ${errorMessage(err)}`,
+              );
+            }
+          })
+        : [];
       for (const image of images) {
         try {
-          keys.push(
-            await this.opts.bot.uploadImage(await readFile(image.path)),
+          const key = await this.opts.bot.uploadImage(
+            await readFile(image.path),
           );
+          edits.push({
+            start: image.start,
+            end: image.end,
+            text: image.prefix + key + image.suffix,
+          });
         } catch (err) {
           throw new PublicInvokeFailure(
             `Feishu image ${image.path} read/upload failed: ${errorMessage(err)}`,
@@ -291,13 +310,18 @@ export class FeishuOutbound {
           );
         }
       }
-      const text = replaceLocalMarkdownImages(input.text, images, keys);
+      const text = applyImageEdits(input.text, edits);
       const result = await this.opts.bot.send(
         target,
         text,
         input.messageType === undefined
           ? undefined
-          : { messageType: input.messageType },
+          : {
+              messageType: input.messageType,
+              ...(input.messageType === 'interactive' && isReply
+                ? { cardWidth: 'fill' }
+                : {}),
+            },
       );
       messages.push(...result.messages);
       if (messages.length > 0) {

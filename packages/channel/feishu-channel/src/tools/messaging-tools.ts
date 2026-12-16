@@ -76,6 +76,7 @@ export const replyDef: FeishuToolDef<ReplyInput> = {
         ...nonEmptyString,
         description:
           "Markdown message body, using this channel's configured card_mode. " +
+          'For flowcharts, use a standalone fenced mermaid block (flowchart or graph) to display an inline image. Use a text fence to show the source. ' +
           'Use ![alt](/absolute/path) or ![alt](<C:/absolute/path>) on Windows to upload a local image inline. ' +
           'To @-mention someone, write the tag where you want it, for example ' +
           '<at user_id="ou_example">Example</at>. Keep secrets, tokens, ' +

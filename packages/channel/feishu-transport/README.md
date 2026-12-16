@@ -126,11 +126,15 @@ node common/scripts/install-run-rush.js test
 
 ## Outbound Markdown and Uploads
 
-`send(target, markdown, { messageType?: 'interactive' | 'post', signal? })`
-selects the platform envelope per call; omission retains Card JSON 2.0 with
+`send(target, markdown, { messageType?: 'interactive' | 'post', cardWidth?: 'fill', signal? })`
+selects the platform envelope per call. Omission retains Card JSON 2.0 with
 one Markdown element. Native posts use one `md` node. Both measure the same
 28 KiB serialized-content budget and preserve ordered splitting/receipts.
-`sendCard` always sends interactive content. Width is unchanged.
+`cardWidth: 'fill'` sets `config.width_mode` on each generated interactive
+card and is included in split-budget measurement. Omission leaves width to
+the platform. Native posts have no card width. `sendCard` always sends
+interactive content and is unaffected by this option. The Channel converts flowcharts
+before calling the transport.
 
 `localMarkdownImages` and `replaceLocalMarkdownImages` use marked's actual
 tokens and source positions to replace local destinations while retaining code,

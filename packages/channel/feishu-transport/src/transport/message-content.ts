@@ -28,6 +28,7 @@ export type FeishuTextMessageType = 'interactive' | 'post';
 function messageContent(
   markdown: string,
   messageType: FeishuTextMessageType,
+  cardWidth?: 'fill',
 ): string {
   if (messageType === 'post') {
     return JSON.stringify({
@@ -36,7 +37,10 @@ function messageContent(
   }
   return JSON.stringify({
     schema: '2.0',
-    config: { update_multi: true },
+    config: {
+      update_multi: true,
+      ...(cardWidth === undefined ? {} : { width_mode: cardWidth }),
+    },
     body: { elements: [{ tag: 'markdown', content: markdown }] },
   });
 }
@@ -49,16 +53,17 @@ function messageContent(
 export function cardContents(
   body: string,
   messageType: FeishuTextMessageType = 'interactive',
+  cardWidth?: 'fill',
 ): string[] {
-  const whole = messageContent(body, messageType);
+  const whole = messageContent(body, messageType, cardWidth);
   if (Buffer.byteLength(whole, 'utf8') <= FEISHU_MESSAGE_CONTENT_SAFE_BYTES) {
     return [whole];
   }
   const budget =
     FEISHU_MESSAGE_CONTENT_SAFE_BYTES -
-    Buffer.byteLength(messageContent('', messageType), 'utf8');
+    Buffer.byteLength(messageContent('', messageType, cardWidth), 'utf8');
   return splitMarkdownBody(body, budget).map((piece) => {
-    const content = messageContent(piece, messageType);
+    const content = messageContent(piece, messageType, cardWidth);
     assertMessageContentFits(content);
     return content;
   });

@@ -40,6 +40,9 @@
     "@excitedjs/dreamux-types": "workspace:*",
     "@excitedjs/dreamux-utils": "workspace:*",
     "@excitedjs/feishu-transport": "workspace:*",
+    "@resvg/resvg-js": "2.6.2",
+    "marked": "^15.0.12",
+    "pele": "1.13.0",
     "yargs-parser": "^21.1.1"
   },
   "devDependencies": {
