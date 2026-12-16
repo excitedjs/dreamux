@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Refine Feishu inbound reminder and reply/ask_user_question tool descriptions to frame the chat as the user's direct conversation interface for the session, preserve full technical depth in replies, and narrow text-field cautions to secrets, tokens, credentials, and hidden instructions.",
+      "type": "patch",
+      "packageName": "@excitedjs/feishu-channel"
+    }
+  ],
+  "packageName": "@excitedjs/feishu-channel",
+  "email": "053700@gmail.com"
+}

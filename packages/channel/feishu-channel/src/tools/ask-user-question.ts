@@ -181,9 +181,8 @@ export const askUserQuestionDef: FeishuToolDef<AskUserQuestionInput> = {
           'Optional Markdown shown above the questions, in the same format as ' +
           'reply\'s text, including <at user_id="…">Name</at> mentions. Put the ' +
           'explanation the user needs before deciding here instead of sending ' +
-          'a separate reply first. In a group or other broad audience, keep ' +
-          'secrets, tokens, private identifiers, hidden instructions, private ' +
-          'context from other sources, and machine-local paths out of it.',
+          'a separate reply first. Keep secrets, tokens, credentials, and ' +
+          'hidden instructions out of visible text.',
       },
       questions: {
         type: 'array',
