@@ -538,11 +538,11 @@ export class FeishuChannelSession {
     };
     return {
       getTeamCotStatus,
-      setTeamCotEnabled: async (teamName, enabled) => {
-        const before = await getTeamCotStatus(teamName);
-        const beforeMode = this.teamCotMode(teamName);
+      setTeamCotEnabled: async (teamName, enabled, chatId) => {
+        const before = await getTeamCotStatus(teamName, chatId);
+        const beforeMode = this.teamCotMode(teamName, chatId);
         await this.routing.setCotPreference(teamName, enabled);
-        const afterMode = this.teamCotMode(teamName);
+        const afterMode = this.teamCotMode(teamName, chatId);
         if (!enabled) {
           this.cot.onCotPolicyChanged({ teamName, retireAnchor: true });
         } else if (beforeMode !== afterMode) {

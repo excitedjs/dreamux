@@ -19,10 +19,11 @@ export interface FeishuCotStatus {
 }
 
 export interface FeishuCotControl {
-  getTeamCotStatus(teamName: string): Promise<FeishuCotStatus>;
+  getTeamCotStatus(teamName: string, chatId?: string): Promise<FeishuCotStatus>;
   setTeamCotEnabled(
     teamName: string,
     enabled: boolean,
+    chatId?: string,
   ): Promise<{
     enabled: boolean;
     changed: boolean;
@@ -142,7 +143,10 @@ const COMMANDS: Readonly<Record<FeishuSlashCommandName, CommandDefinition>> = {
       }
       const teamName = context.plan.teamName;
       if (context.args.length === 0) {
-        const status = await context.cotControl.getTeamCotStatus(teamName);
+        const status = await context.cotControl.getTeamCotStatus(
+          teamName,
+          context.target.chatId,
+        );
         if (!status.enabled && status.source === 'default_no_mention') {
           return {
             kind: 'text',
@@ -165,6 +169,7 @@ const COMMANDS: Readonly<Record<FeishuSlashCommandName, CommandDefinition>> = {
       const result = await context.cotControl.setTeamCotEnabled(
         teamName,
         desired,
+        context.target.chatId,
       );
       if (desired && result.modeChangedOnly === true) {
         return {

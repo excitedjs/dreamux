@@ -329,6 +329,10 @@ export class FeishuRouting {
     previousTeamName: string | null;
     previousServingTeamName: string | null;
     rootMessageId: string | null;
+    groupAccessTransition?: {
+      previous: GroupGateOverrides;
+      next: GroupGateOverrides;
+    };
   }> {
     if (input.groupAccess !== undefined && input.target.kind !== 'group') {
       throw new PublicInvokeFailure(
@@ -339,7 +343,13 @@ export class FeishuRouting {
       teamName: string | null;
       servingTeamName: string | null;
     } = { teamName: null, servingTeamName: null };
-    const committed: { rootMessageId: string | null } = {
+    const committed: {
+      rootMessageId: string | null;
+      groupAccessTransition?: {
+        previous: GroupGateOverrides;
+        next: GroupGateOverrides;
+      };
+    } = {
       rootMessageId: null,
     };
     await updateRoutingDocument(this.store, this.opts.stateDir, (document) => {
@@ -390,6 +400,15 @@ export class FeishuRouting {
             'Ask the Dispatcher to move it.',
         );
       }
+      const prevAccess: GroupGateOverrides =
+        input.target.kind === 'group' && existing !== undefined
+          ? {
+              ...(existing.trust_group === true ? { trustGroup: true } : {}),
+              ...(existing.require_mention !== undefined
+                ? { requireMention: existing.require_mention }
+                : {}),
+            }
+          : {};
       if (existing !== undefined) {
         displaced.teamName = existing.team_name;
         const rootMessageId = input.rootMessageId ?? existing.root_message_id;
@@ -398,6 +417,17 @@ export class FeishuRouting {
           sameTeam ? existing : undefined,
           input.groupAccess,
         );
+        if (
+          input.target.kind === 'group' &&
+          ((prevAccess.trustGroup === true) !==
+            (nextAccess.trustGroup === true) ||
+            prevAccess.requireMention !== nextAccess.requireMention)
+        ) {
+          committed.groupAccessTransition = {
+            previous: prevAccess,
+            next: nextAccess,
+          };
+        }
         committed.rootMessageId = rootMessageId;
         const nextTrust = nextAccess.trustGroup === true ? true : undefined;
         const nextMention = nextAccess.requireMention;
@@ -426,6 +456,16 @@ export class FeishuRouting {
         undefined,
         input.groupAccess,
       );
+      if (
+        input.target.kind === 'group' &&
+        (nextAccess.trustGroup === true ||
+          nextAccess.requireMention !== undefined)
+      ) {
+        committed.groupAccessTransition = {
+          previous: prevAccess,
+          next: nextAccess,
+        };
+      }
       committed.rootMessageId = input.rootMessageId;
       document.bindings.push({
         target: toRecord(input.target),
@@ -446,6 +486,9 @@ export class FeishuRouting {
       previousTeamName: displaced.teamName,
       previousServingTeamName: displaced.servingTeamName,
       rootMessageId: committed.rootMessageId,
+      ...(committed.groupAccessTransition !== undefined
+        ? { groupAccessTransition: committed.groupAccessTransition }
+        : {}),
     };
   }
 

@@ -361,4 +361,71 @@ describe('FeishuUnmentionedGroupBatcher', () => {
     expect(batcher.trackedCounts().inFlight).toBe(0);
     batcher.close();
   });
+
+  it('merges overlapping failed-mention restores in chronological arrival order and keeps newest on overflow', () => {
+    const flushes: UnmentionedBatch[] = [];
+    const batcher = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 0,
+      maxMessages: 2,
+      onFlush: (b) => {
+        flushes.push(b);
+      },
+    });
+    const target = chatTarget('oc_restore_order', 'group');
+
+    // Older U1 drained by M1, then newer U2 drained by M2.
+    batcher.enqueue(
+      target,
+      'team-a',
+      msg('om_u1', 'older-1', 'oc_restore_order'),
+    );
+    const d1 = batcher.drain(target)!;
+    batcher.enqueue(
+      target,
+      'team-a',
+      msg('om_u2', 'newer-2', 'oc_restore_order'),
+    );
+    const d2 = batcher.drain(target)!;
+
+    // M1 restores D1 first, then M2 restores D2 later -> chronological order MUST remain [om_u1, om_u2].
+    batcher.restore(target, d1);
+    batcher.restore(target, d2);
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(flushes).toHaveLength(1);
+    expect(flushes[0]!.events.map((e) => e.messageId)).toEqual([
+      'om_u1',
+      'om_u2',
+    ]);
+
+    // With maxMessages=1, reverse-order restore still drops oldest (om_u3) and keeps newest (om_u4).
+    const capFlushes: UnmentionedBatch[] = [];
+    const capBatcher = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 0,
+      maxMessages: 1,
+      onFlush: (b) => {
+        capFlushes.push(b);
+      },
+    });
+    capBatcher.enqueue(
+      target,
+      'team-a',
+      msg('om_u3', 'older-3', 'oc_restore_order'),
+    );
+    const d3 = capBatcher.drain(target)!;
+    capBatcher.enqueue(
+      target,
+      'team-a',
+      msg('om_u4', 'newer-4', 'oc_restore_order'),
+    );
+    const d4 = capBatcher.drain(target)!;
+    capBatcher.restore(target, d3);
+    capBatcher.restore(target, d4);
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(capFlushes).toHaveLength(1);
+    expect(capFlushes[0]!.events.map((e) => e.messageId)).toEqual(['om_u4']);
+    expect(capFlushes[0]!.omittedCount).toBe(1);
+
+    batcher.close();
+    capBatcher.close();
+  });
 });

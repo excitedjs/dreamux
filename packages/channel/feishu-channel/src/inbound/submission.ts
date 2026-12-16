@@ -177,10 +177,12 @@ export async function buildVerifiedMentionSubmission(input: {
   isGroup: boolean;
   drained: DrainedUnmentionedMessages | null;
   currentTeam: string | null;
+  routeEpoch: () => number;
   filterAuthorized: (
     events: readonly FeishuInboundEvent[],
   ) => Promise<FeishuInboundEvent[]>;
-}): Promise<BuiltFeishuSubmission> {
+  isMentionStillValid: () => Promise<boolean>;
+}): Promise<BuiltFeishuSubmission | null> {
   const { h, acceptedEvent, work, target, drained, currentTeam } = input;
   let validDrained: DrainedUnmentionedMessages | null =
     drained !== null && drained.expectedTeamName === currentTeam
@@ -202,14 +204,19 @@ export async function buildVerifiedMentionSubmission(input: {
     validDrained,
   );
   work.assertSessionActive();
+  let verifiedAtEpoch = input.routeEpoch();
   if (
     input.isGroup &&
     validDrained !== null &&
     validDrained.events.length > 0
   ) {
+    verifiedAtEpoch = input.routeEpoch();
     const still = await input.filterAuthorized(validDrained.events);
     work.assertSessionActive();
-    if (still.length !== validDrained.events.length) {
+    if (
+      still.length !== validDrained.events.length ||
+      input.routeEpoch() !== verifiedAtEpoch
+    ) {
       validDrained =
         still.length > 0 ? { ...validDrained, events: still } : null;
       built = await buildSubmission(
@@ -221,23 +228,49 @@ export async function buildVerifiedMentionSubmission(input: {
         validDrained,
       );
       work.assertSessionActive();
-      if (
-        validDrained !== null &&
-        validDrained.events.length > 0 &&
-        (await input.filterAuthorized(validDrained.events)).length !==
-          validDrained.events.length
-      ) {
-        built = await buildSubmission(
-          h,
-          acceptedEvent,
-          work,
-          target,
-          CHANNEL_REMINDER,
-          null,
-        );
+      if (validDrained !== null && validDrained.events.length > 0) {
+        verifiedAtEpoch = input.routeEpoch();
+        const rechecked = await input.filterAuthorized(validDrained.events);
         work.assertSessionActive();
+        if (
+          rechecked.length !== validDrained.events.length ||
+          input.routeEpoch() !== verifiedAtEpoch
+        ) {
+          validDrained = null;
+          built = await buildSubmission(
+            h,
+            acceptedEvent,
+            work,
+            target,
+            CHANNEL_REMINDER,
+            null,
+          );
+          work.assertSessionActive();
+          verifiedAtEpoch = input.routeEpoch();
+        }
       }
     }
+  }
+  if (!(await input.isMentionStillValid())) return null;
+  // Synchronous epoch check right after the final mention auth await: if a
+  // same-Team trust/access policy change landed during that await, strip the
+  // stale drained prefix rather than delivering unverified drained content.
+  if (
+    input.isGroup &&
+    validDrained !== null &&
+    validDrained.events.length > 0 &&
+    input.routeEpoch() !== verifiedAtEpoch
+  ) {
+    built = await buildSubmission(
+      h,
+      acceptedEvent,
+      work,
+      target,
+      CHANNEL_REMINDER,
+      null,
+    );
+    work.assertSessionActive();
+    if (!(await input.isMentionStillValid())) return null;
   }
   return built;
 }

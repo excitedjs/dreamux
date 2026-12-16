@@ -176,10 +176,6 @@ export class FeishuBindingOperations {
         `Team ${JSON.stringify(input.teamName)} has no readable TeamLeader identity; its creation did not complete.`,
       );
     }
-    const previousGroupAccess =
-      target.kind === 'group'
-        ? this.opts.routing.groupAccessForChat(target.chatId)
-        : undefined;
     const binding = await this.opts.routing.bind({
       target,
       teamName: input.teamName,
@@ -198,7 +194,8 @@ export class FeishuBindingOperations {
     });
     const committedOverrides =
       target.kind === 'group'
-        ? this.opts.routing.groupAccessForChat(target.chatId)
+        ? (binding.groupAccessTransition?.next ??
+          this.opts.routing.groupAccessForChat(target.chatId))
         : {};
     const groupAccessSnapshot =
       input.groupAccess !== undefined && this.opts.access !== undefined
@@ -213,12 +210,6 @@ export class FeishuBindingOperations {
       this.opts.access?.groupRequireMentionIfLoaded() ??
       true;
     if (target.kind === 'group') {
-      const trustChanged =
-        (previousGroupAccess?.trustGroup === true) !==
-        (committedOverrides.trustGroup === true);
-      const mentionChanged =
-        previousGroupAccess?.requireMention !==
-        committedOverrides.requireMention;
       if (
         !effectiveRequireMention &&
         this.opts.routing.cotPreference(input.teamName) === undefined
@@ -228,10 +219,11 @@ export class FeishuBindingOperations {
           retireAnchor: true,
         });
       }
-      if (trustChanged || mentionChanged) {
+      if (binding.groupAccessTransition !== undefined) {
         this.opts.cot.onCotPolicyChanged({
           chatId: target.chatId,
-          retireAnchor: previousGroupAccess?.trustGroup === true,
+          retireAnchor:
+            binding.groupAccessTransition.previous.trustGroup === true,
         });
       }
     }

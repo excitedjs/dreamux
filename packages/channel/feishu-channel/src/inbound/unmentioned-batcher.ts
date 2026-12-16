@@ -39,10 +39,17 @@ export interface UnmentionedFlushHandle {
   isValid(): boolean;
 }
 
+export interface SequencedUnmentionedEvent {
+  readonly seq: number;
+  readonly event: FeishuInboundEvent;
+}
+
 export interface DrainedUnmentionedMessages {
   readonly expectedTeamName: string | null;
   readonly events: readonly FeishuInboundEvent[];
   readonly omittedCount: number;
+  /** Monotonic arrival sequence per event so concurrent restores stay chronological. */
+  readonly entries?: readonly SequencedUnmentionedEvent[];
 }
 
 export interface FeishuUnmentionedGroupBatcherOptions {
@@ -61,7 +68,7 @@ export interface FeishuUnmentionedGroupBatcherOptions {
 interface PendingBucket {
   target: FeishuTarget;
   expectedTeamName: string | null;
-  events: FeishuInboundEvent[];
+  entries: SequencedUnmentionedEvent[];
   totalChars: number;
   omittedCount: number;
   firstQueuedAt: number;
@@ -203,6 +210,8 @@ export class FeishuUnmentionedGroupBatcher {
   private readonly allInFlight = new Set<ActiveFlight>();
   private readonly pendingEnqueues = new Map<string, Set<Promise<void>>>();
   private readonly lastFlushedAt = new Map<string, LastFlushRecord>();
+  private nextSeq = 0;
+  private policyEpoch = 0;
   private closed = false;
 
   constructor(opts: FeishuUnmentionedGroupBatcherOptions) {
@@ -235,7 +244,7 @@ export class FeishuUnmentionedGroupBatcher {
       bucket = {
         target,
         expectedTeamName,
-        events: [],
+        entries: [],
         totalChars: 0,
         omittedCount: 0,
         firstQueuedAt: currentNow,
@@ -246,18 +255,18 @@ export class FeishuUnmentionedGroupBatcher {
       bucket.target = target;
     }
 
-    bucket.events.push(event);
+    bucket.entries.push({ seq: ++this.nextSeq, event });
     bucket.totalChars += estimateEventChars(event);
 
     while (
-      bucket.events.length > this.maxMessages ||
-      (bucket.events.length > 1 && bucket.totalChars > this.maxChars)
+      bucket.entries.length > this.maxMessages ||
+      (bucket.entries.length > 1 && bucket.totalChars > this.maxChars)
     ) {
-      const dropped = bucket.events.shift();
+      const dropped = bucket.entries.shift();
       if (dropped === undefined) break;
       bucket.totalChars = Math.max(
         0,
-        bucket.totalChars - estimateEventChars(dropped),
+        bucket.totalChars - estimateEventChars(dropped.event),
       );
       bucket.omittedCount += 1;
     }
@@ -277,9 +286,10 @@ export class FeishuUnmentionedGroupBatcher {
   }
 
   /**
-   * Restore previously drained unmentioned messages back to the front of
-   * `target`'s bucket when the carrying `@-mention` failed before delivery
-   * while the route and those drained senders remained valid.
+   * Restore previously drained unmentioned messages into `target`'s bucket
+   * merged in strict arrival-sequence order when the carrying `@-mention`
+   * failed before delivery while the route and those drained senders remained
+   * valid.
    */
   restore(target: FeishuTarget, drained: DrainedUnmentionedMessages): void {
     if (this.closed || drained.events.length === 0) return;
@@ -293,37 +303,45 @@ export class FeishuUnmentionedGroupBatcher {
     ) {
       return;
     }
-    const mergedEvents =
+    const allowedSet = new Set(drained.events);
+    const restoredEntries: SequencedUnmentionedEvent[] =
+      drained.entries !== undefined
+        ? drained.entries.filter((entry) => allowedSet.has(entry.event))
+        : drained.events.map((event) => ({ seq: ++this.nextSeq, event }));
+    if (restoredEntries.length === 0) return;
+    const mergedEntries =
       existing !== undefined
-        ? [...drained.events, ...existing.events]
-        : [...drained.events];
+        ? [...restoredEntries, ...existing.entries].sort(
+            (a, b) => a.seq - b.seq,
+          )
+        : [...restoredEntries].sort((a, b) => a.seq - b.seq);
     let omittedCount =
       drained.omittedCount +
       (existing !== undefined ? existing.omittedCount : 0);
-    let totalChars = mergedEvents.reduce(
-      (sum, event) => sum + estimateEventChars(event),
+    let totalChars = mergedEntries.reduce(
+      (sum, entry) => sum + estimateEventChars(entry.event),
       0,
     );
     while (
-      mergedEvents.length > this.maxMessages ||
-      (mergedEvents.length > 1 && totalChars > this.maxChars)
+      mergedEntries.length > this.maxMessages ||
+      (mergedEntries.length > 1 && totalChars > this.maxChars)
     ) {
-      const dropped = mergedEvents.shift();
+      const dropped = mergedEntries.shift();
       if (dropped === undefined) break;
-      totalChars = Math.max(0, totalChars - estimateEventChars(dropped));
+      totalChars = Math.max(0, totalChars - estimateEventChars(dropped.event));
       omittedCount += 1;
     }
     const bucket: PendingBucket = existing ?? {
       target,
       expectedTeamName: drained.expectedTeamName,
-      events: [],
+      entries: [],
       totalChars: 0,
       omittedCount: 0,
       firstQueuedAt: currentNow,
       timer: null,
     };
     bucket.target = target;
-    bucket.events = mergedEvents;
+    bucket.entries = mergedEntries;
     bucket.totalChars = totalChars;
     bucket.omittedCount = omittedCount;
     this.buckets.set(key, bucket);
@@ -389,9 +407,15 @@ export class FeishuUnmentionedGroupBatcher {
     this.recordFlush(key, bucket.target.chatId, this.now());
     return {
       expectedTeamName: bucket.expectedTeamName,
-      events: bucket.events,
+      events: bucket.entries.map((entry) => entry.event),
+      entries: bucket.entries,
       omittedCount: bucket.omittedCount,
     };
+  }
+
+  /** Monotonic epoch advanced synchronously on every `clearChat` route/access change. */
+  routeEpoch(): number {
+    return this.policyEpoch;
   }
 
   /**
@@ -411,6 +435,7 @@ export class FeishuUnmentionedGroupBatcher {
 
   /** Drop buffered batches, invalidate EVERY active in-flight flush, and clear cooldown state for a chat whose routing changed. */
   clearChat(chatId: string): void {
+    this.policyEpoch += 1;
     for (const [key, bucket] of [...this.buckets]) {
       if (bucket.target.chatId !== chatId) continue;
       if (bucket.timer !== null) clearTimeout(bucket.timer);
@@ -484,7 +509,7 @@ export class FeishuUnmentionedGroupBatcher {
     const batch: UnmentionedBatch = {
       target: bucket.target,
       expectedTeamName: bucket.expectedTeamName,
-      events: bucket.events,
+      events: bucket.entries.map((entry) => entry.event),
       omittedCount: bucket.omittedCount,
     };
     const previous = this.inFlightTails.get(key);

@@ -520,6 +520,7 @@ async function restoreDrainedIfEligible(
   h.unmentionedBatcher.restore(target, {
     expectedTeamName: drained.expectedTeamName,
     events: eligible,
+    ...(drained.entries !== undefined ? { entries: drained.entries } : {}),
     omittedCount: drained.omittedCount,
   });
 }
@@ -678,21 +679,20 @@ async function deliverAcceptedMessage(
       isGroup: inbound.chat_type === 'group',
       drained,
       currentTeam: h.delivery.boundTeamName(route.target),
+      routeEpoch: () => h.unmentionedBatcher.routeEpoch(),
       filterAuthorized: (events) =>
         filterAuthorizedUnmentioned(h, events, route.target),
+      isMentionStillValid: () =>
+        isGroupStillValid(
+          h,
+          acceptedEvent,
+          inbound,
+          route.target,
+          route.canProvision,
+          expectedRoute,
+        ),
     });
-    if (
-      !(await isGroupStillValid(
-        h,
-        acceptedEvent,
-        inbound,
-        route.target,
-        route.canProvision,
-        expectedRoute,
-      ))
-    ) {
-      return;
-    }
+    if (built === null) return;
     drainedToRestore = null;
     const outcome = await h.delivery.deliver({
       target: route.target,

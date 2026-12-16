@@ -65,6 +65,17 @@ const silentLog: DreamuxLogger = {
   child: () => silentLog,
 };
 
+function deferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 const tempDirs: string[] = [];
 
 beforeEach(() => {
@@ -1273,10 +1284,12 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       require_mention: false,
     });
     let releaseLookup!: (name: string) => void;
+    const lookupStarted = deferred();
     let lookupCount = 0;
     h.bot.resolveUserName = () => {
       lookupCount += 1;
       if (lookupCount === 1) {
+        lookupStarted.resolve();
         return new Promise((resolve) => {
           releaseLookup = resolve;
         });
@@ -1301,9 +1314,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     await h.session.lifecycle.drain();
     // Fire timer -> batch starts and suspends inside resolveUserName.
     vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
-    for (let i = 0; i < 30 && lookupCount === 0; i += 1) {
-      await Promise.resolve();
-    }
+    await lookupStarted.promise;
     expect(lookupCount).toBe(1);
 
     // @-mention arrives while batch is in flight!
@@ -1427,6 +1438,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     ).access;
     const origDecide = accessObj.decide.bind(accessObj);
     let decideCalls = 0;
+    const secondDecideReached = deferred();
     let releaseFinalDecide!: () => void;
     const decideSpy = vi
       .spyOn(accessObj, 'decide')
@@ -1434,6 +1446,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
         decideCalls += 1;
         const result = await origDecide(inbound, overrides);
         if (decideCalls === 2) {
+          secondDecideReached.resolve();
           // Suspend right after the 2nd (final) decide inside deliverUnmentionedBatch.
           await new Promise<void>((resolve) => {
             releaseFinalDecide = resolve;
@@ -1443,9 +1456,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       });
     const submitsBeforeRace = h.submits.length;
     vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
-    for (let i = 0; i < 40 && decideCalls < 2; i += 1) {
-      await Promise.resolve();
-    }
+    await secondDecideReached.promise;
     expect(decideCalls).toBe(2);
     // Rebind to team-b without options while batch is paused at final decide -> invalidates in-flight flush.
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
@@ -1611,7 +1622,16 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       allow_users: ['ou_operator'],
       group: { policy: 'follow-user', allow_chats: [], require_mention: true },
     };
-    const h = await createHarness({ access });
+    const m1Submitted = deferred();
+    const h = await createHarness({
+      access,
+      onTeamSubmit: async (_teamName, payload) => {
+        if (payload['source_id'] === 'om_prov_m1') {
+          m1Submitted.resolve();
+        }
+        return undefined;
+      },
+    });
     h.bot.setChatMode('oc_same_owner', 'topic');
 
     // 1. Same-Team parent + exact topic: parent trust_group=true + require_mention=false applies to exact topic too.
@@ -1727,10 +1747,12 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       repo: null,
     });
     let releaseM2Lookup!: (name: string) => void;
+    const m2PausedSignal = deferred();
     let m2Paused = false;
     h.bot.resolveUserName = async (openId) => {
       if (openId === 'ou_operator' && !m2Paused) {
         m2Paused = true;
+        m2PausedSignal.resolve();
         return new Promise((resolve) => {
           releaseM2Lookup = resolve;
         });
@@ -1755,10 +1777,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       createTime: '2',
       raw: {},
     });
-    for (let i = 0; i < 40 && !m2Paused; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(m2Paused).toBe(true);
+    await m2PausedSignal.promise;
 
     // M1 arrives with known senderName, runs team.create, commits topic route, and submits!
     await h.bot.inject({
@@ -1777,15 +1796,8 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       createTime: '1',
       raw: {},
     });
-    // Wait for M1 to commit the topic binding and submit (do NOT drain lifecycle while M2 is paused).
-    for (
-      let i = 0;
-      i < 60 && h.submits.length < submitsBeforeProv + 1;
-      i += 1
-    ) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(h.submits).toHaveLength(submitsBeforeProv + 1);
+    // Wait deterministically for M1 to commit the topic binding and reach team.submit.
+    await m1Submitted.promise;
     // Release M2 after M1 has already committed the new topic binding.
     releaseM2Lookup('Op');
     await m2Promise;
@@ -1837,10 +1849,12 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       mentioned: false,
     });
     let releaseFormat!: (name: string) => void;
+    const formatPausedSignal = deferred();
     let formatPaused = false;
     h.bot.resolveUserName = () => {
       if (!formatPaused) {
         formatPaused = true;
+        formatPausedSignal.resolve();
         return new Promise((resolve) => {
           releaseFormat = resolve;
         });
@@ -1862,10 +1876,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       createTime: '2',
       raw: {},
     });
-    for (let i = 0; i < 40 && !formatPaused; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(formatPaused).toBe(true);
+    await formatPausedSignal.promise;
     // Revoke trust_group on the SAME Team while formatting is in flight.
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_drain_reauth',
@@ -1882,6 +1893,88 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     expect(h.submits[0]!.text).toContain('operator question');
     expect(h.submits[0]!.text).not.toContain('SYNTH_REVOKED_STRANGER_CONTENT');
 
+    // 1b. Final isGroupStillValid TOCTOU: pause the final mention decide AFTER buildVerifiedMentionSubmission,
+    // revoke trust_group on the same Team -> synchronous routeEpoch check strips stale drained prefix before deliver!
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_final_epoch',
+      team_name: 'team-a',
+      trust_group: true,
+      require_mention: false,
+    });
+    await h.sendGroup({
+      chatId: 'oc_final_epoch',
+      senderId: 'ou_stranger',
+      messageId: 'om_epoch_u',
+      text: 'SYNTH_EPOCH_REVOKED_STRANGER',
+      mentioned: false,
+    });
+    const accessForEpoch = (
+      h.session as unknown as {
+        access: {
+          decide: (
+            inbound: Record<string, unknown>,
+            overrides?: unknown,
+          ) => Promise<{ action: string }>;
+        };
+      }
+    ).access;
+    const origEpochDecide = accessForEpoch.decide.bind(accessForEpoch);
+    let operatorDecideCount = 0;
+    const finalOpDecideReached = deferred();
+    let releaseFinalOpDecide!: () => void;
+    const epochDecideSpy = vi
+      .spyOn(accessForEpoch, 'decide')
+      .mockImplementation(async (inb, overrides) => {
+        const res = await origEpochDecide(inb, overrides);
+        if (
+          inb['chat_id'] === 'oc_final_epoch' &&
+          inb['sender_id'] === 'ou_operator' &&
+          inb['bot_mentioned'] === true
+        ) {
+          operatorDecideCount += 1;
+          // 1: pre-learnTopicRoot, 2: post-learnTopicRoot, 3: post-waitForInFlight, 4: final isGroupStillValid!
+          if (operatorDecideCount === 4) {
+            finalOpDecideReached.resolve();
+            await new Promise<void>((resolve) => {
+              releaseFinalOpDecide = resolve;
+            });
+          }
+        }
+        return res;
+      });
+    const epochMention = h.bot.inject({
+      messageId: 'om_epoch_m',
+      chatId: 'oc_final_epoch',
+      chatType: 'group',
+      senderId: 'ou_operator',
+      senderType: 'user',
+      senderName: 'Op',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 epoch mention' }),
+      text: '@_user_1 epoch mention',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '2',
+      raw: {},
+    });
+    await finalOpDecideReached.promise;
+    // Revoke trust_group on the SAME Team while final isGroupStillValid is paused!
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_final_epoch',
+      team_name: 'team-a',
+      trust_group: false,
+    });
+    releaseFinalOpDecide();
+    await epochMention;
+    await h.session.lifecycle.drain();
+    epochDecideSpy.mockRestore();
+
+    expect(h.submits.at(-1)?.sourceId).toBe('om_epoch_m');
+    expect(h.submits.at(-1)?.text).toContain('epoch mention');
+    expect(h.submits.at(-1)?.text).not.toContain(
+      'SYNTH_EPOCH_REVOKED_STRANGER',
+    );
+
     // 2. Drained operator message restored when carrying stranger mention fails (trust revoked mid-mention).
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_restore',
@@ -1897,10 +1990,12 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       mentioned: false,
     });
     let releaseStrangerLookup!: (name: string) => void;
+    const strangerPausedSignal = deferred();
     let strangerPaused = false;
     h.bot.resolveUserName = () => {
       if (!strangerPaused) {
         strangerPaused = true;
+        strangerPausedSignal.resolve();
         return new Promise((resolve) => {
           releaseStrangerLookup = resolve;
         });
@@ -1922,10 +2017,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       createTime: '3',
       raw: {},
     });
-    for (let i = 0; i < 40 && !strangerPaused; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(strangerPaused).toBe(true);
+    await strangerPausedSignal.promise;
     // Revoke trust_group while keeping require_mention=false on team-a -> stranger mention fails, operator U stays eligible!
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_restore',
@@ -1955,10 +2047,12 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       require_mention: false,
     });
     let releaseUChatMode!: (mode: 'topic' | 'group' | undefined) => void;
+    const uModeBlockedSignal = deferred();
     let uModeBlocked = false;
     h.bot.getChatMode = () => {
       if (!uModeBlocked) {
         uModeBlocked = true;
+        uModeBlockedSignal.resolve();
         return new Promise((resolve) => {
           releaseUChatMode = resolve;
         });
@@ -1981,10 +2075,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       createTime: '1',
       raw: {},
     });
-    for (let i = 0; i < 40 && !uModeBlocked; i += 1) {
-      await Promise.resolve();
-    }
-    expect(uModeBlocked).toBe(true);
+    await uModeBlockedSignal.promise;
     const submitsBeforeOrder = h.submits.length;
     const mAfterU = h.bot.inject({
       messageId: 'om_m_later',
@@ -2022,10 +2113,10 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       team_name: 'team-a',
     });
     let releaseReject!: () => void;
-    let rejectEntered = false;
+    const rejectEnteredSignal = deferred();
     rejectHook = async (teamName) => {
       if (teamName === 'team-a') {
-        rejectEntered = true;
+        rejectEnteredSignal.resolve();
         await new Promise<void>((resolve) => {
           releaseReject = resolve;
         });
@@ -2049,10 +2140,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       createTime: '4',
       raw: {},
     });
-    for (let i = 0; i < 40 && !rejectEntered; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(rejectEntered).toBe(true);
+    await rejectEnteredSignal.promise;
     // Rebind oc_reject_rebind to team-b while team-a submit is pending!
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_reject_rebind',
@@ -2103,12 +2191,14 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     // /cot on BEFORE releasing createCot -> ZERO queued raw markers may be sent!
     const origCreate = h.cot.createCot.bind(h.cot);
     let releaseCreate!: () => void;
+    const createPausedSignal = deferred();
     let createPaused = false;
     const createSpy = vi
       .spyOn(h.cot, 'createCot')
       .mockImplementation(async (req) => {
         if (!createPaused) {
           createPaused = true;
+          createPausedSignal.resolve();
           await new Promise<void>((resolve) => {
             releaseCreate = resolve;
           });
@@ -2127,10 +2217,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       text: 'start work',
       mentioned: true,
     });
-    for (let i = 0; i < 40 && !createPaused; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(createPaused).toBe(true);
+    await createPausedSignal.promise;
 
     const teamARecipient = {
       teammateName: 'leader-a',
@@ -2225,12 +2312,14 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     // Stall the next appendCot while Search is queued in outbox, then run /cot off -> Search is discarded before flush!
     const origAppend = h.cot.appendCot.bind(h.cot);
     let releaseAppend!: () => void;
+    const appendPausedSignal = deferred();
     let appendPaused = false;
     const appendSpy = vi
       .spyOn(h.cot, 'appendCot')
       .mockImplementation(async (req) => {
         if (!appendPaused) {
           appendPaused = true;
+          appendPausedSignal.resolve();
           await new Promise<void>((resolve) => {
             releaseAppend = resolve;
           });
@@ -2245,10 +2334,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
         occurredAt: Date.now(),
       }),
     );
-    for (let i = 0; i < 40 && !appendPaused; i += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(appendPaused).toBe(true);
+    await appendPausedSignal.promise;
     h.emitCore(
       activity(teamARecipient, {
         kind: 'tool.call',
@@ -2392,6 +2478,18 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_REASONING_LEAK');
     expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_ASSISTANT_LEAK');
     expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_FILE_PATH');
+
+    // /cot on inside this chat (already forced into public_progress by parent trust_group) must report "already on" (not modeChangedOnly).
+    await h.sendGroup({
+      chatId: 'oc_pub_mix',
+      threadId: 'omt_c',
+      senderId: 'ou_operator',
+      text: '/cot on',
+      mentioned: true,
+    });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'COT cards for Team "team-c" are already on.',
+    );
 
     // 4. A -> B handover in the same chat: A's queued outbox is quarantined/interrupted; B gets its own fresh card.
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
