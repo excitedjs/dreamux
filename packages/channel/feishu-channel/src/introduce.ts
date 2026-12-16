@@ -58,6 +58,7 @@ export type IntroduceDenyReason =
   | 'non_group'
   | 'empty_sender_id'
   | 'group_blocked'
+  | 'invalid_group_policy'
   | 'chat_not_allowlisted'
   | 'sender_not_followed';
 
@@ -88,6 +89,9 @@ export function introduceDenyReason(
   // empty `allow_chats` tripped `chat_not_allowlisted`. Once `follow-user` stops
   // checking `allow_chats`, the block case needs its own guard.)
   if (policy === 'block') return 'group_blocked';
+  if (policy !== 'allowlist' && policy !== 'follow-user') {
+    return 'invalid_group_policy';
+  }
   // Under `allowlist` the group is the unit of trust, so the chat must be named.
   // Under `follow-user` /introduce does not require a listed chat, but ordinary
   // trusted-chat delivery still does not grant sender-scoped mutation rights.

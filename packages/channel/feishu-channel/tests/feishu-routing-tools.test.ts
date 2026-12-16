@@ -119,16 +119,44 @@ describe('bind_channel — Dispatcher vs TeamLeader are disjoint definitions', (
     expect(dispatcherProps.required).toContain('team_name');
   });
 
-  it('the TeamLeader definition derives the Team from the caller without requireOwner (may rebind another Team’s chat)', async () => {
+  it('the TeamLeader definition derives the Team from the caller without requireOwner for whole-group binds, but preserves requireOwner for topic binds and forbids other-Team topics when setting groupAccess', async () => {
     const session = fakeSession();
-    const input = leaderBindChannelDef.parse({ chat_id: 'oc_own' });
-    await leaderBindChannelDef.handle(ctx(teamLeader, session), input);
+    const wholeGroup = leaderBindChannelDef.parse({ chat_id: 'oc_own' });
+    await leaderBindChannelDef.handle(ctx(teamLeader, session), wholeGroup);
+
+    const topicBind = leaderBindChannelDef.parse({
+      chat_id: 'oc_own',
+      thread_id: 'omt_1',
+    });
+    await leaderBindChannelDef.handle(ctx(teamLeader, session), topicBind);
+
+    const groupWithAccess = leaderBindChannelDef.parse({
+      chat_id: 'oc_access',
+      trust_group: true,
+    });
+    await leaderBindChannelDef.handle(
+      ctx(teamLeader, session),
+      groupWithAccess,
+    );
 
     expect(session.binds).toEqual([
       {
         target: { kind: 'group', chatId: 'oc_own' },
         teamName: 'my-team',
         display: null,
+      },
+      {
+        target: { kind: 'topic', chatId: 'oc_own', threadId: 'omt_1' },
+        teamName: 'my-team',
+        display: null,
+        requireOwner: 'my-team',
+      },
+      {
+        target: { kind: 'group', chatId: 'oc_access' },
+        teamName: 'my-team',
+        display: null,
+        forbidOtherTeamTopicsInChat: true,
+        groupAccess: { trustGroup: true },
       },
     ]);
   });

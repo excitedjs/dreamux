@@ -42,7 +42,7 @@ import {
   recordBotAdded,
   type ChatBotsState,
 } from '../chat-bots-store.js';
-import { FeishuCotAdapter } from '../cot/adapter.js';
+import { FeishuCotAdapter, type FeishuTeamCotMode } from '../cot/adapter.js';
 import { FeishuCoreCommands } from '../feishu-core-commands.js';
 import { FeishuDocumentComments } from '../feishu-document-comments.js';
 import {
@@ -192,7 +192,7 @@ export class FeishuChannelSession {
       cotClient: this.bot.cot,
       lifecycle: this.lifecycle,
       cotReasoning: opts.cotReasoning === true,
-      isTeamCotEnabled: (teamName) => this.isTeamCotEnabled(teamName),
+      teamCotMode: (teamName) => this.teamCotMode(teamName),
     });
     this.commands = new FeishuCoreCommands();
     const submitter = new FeishuTeamSubmitter({
@@ -204,12 +204,12 @@ export class FeishuChannelSession {
       ...(opts.unmentionedCooldownMs !== undefined
         ? { cooldownMs: opts.unmentionedCooldownMs }
         : {}),
-      onFlush: (batch) => {
+      onFlush: (batch, handle) => {
         if (!this.lifecycle.isLive()) return;
         const last = batch.events[batch.events.length - 1];
-        this.runDetachedInbound(
+        return this.runDetachedInbound(
           this.resolveIdentityThen(() =>
-            deliverUnmentionedBatch(this.inboundHandle(), batch),
+            deliverUnmentionedBatch(this.inboundHandle(), batch, handle),
           ),
           {
             chat_id: batch.target.chatId,
@@ -265,7 +265,10 @@ export class FeishuChannelSession {
       log: opts.log,
       bot: this.bot,
       access: this.access,
-      groupAccessForChat: (chatId) => this.routing.groupAccessForChat(chatId),
+      groupAccessForTarget: (target) =>
+        this.routing.groupAccessForTarget(target),
+      hasExactTopicBindingsInChat: (chatId) =>
+        this.routing.hasExactTopicBindingsInChat(chatId),
       extensions: this.extensions,
       askUser: this.askUser,
       targetRouter: this.targetRouter,
@@ -478,8 +481,8 @@ export class FeishuChannelSession {
   private runDetachedInbound(
     work: Promise<void>,
     scope: Record<string, unknown>,
-  ): void {
-    void this.lifecycle.track(work).catch((error: unknown) => {
+  ): Promise<void> {
+    return this.lifecycle.track(work).catch((error: unknown) => {
       this.opts.log.error(
         {
           dispatcher_id: this.opts.dispatcherId,
@@ -499,16 +502,18 @@ export class FeishuChannelSession {
    * called — every other field is a stable collaborator, so this costs one
    * cheap object literal, not a lookup.
    */
-  private isTeamCotEnabled(teamName: string): boolean {
+  private teamCotMode(teamName: string): FeishuTeamCotMode {
     const explicit = this.routing.cotPreference(teamName);
-    if (explicit !== undefined) return explicit;
+    if (explicit === false) return 'off';
+    if (explicit === true) return 'public_progress';
     const globalMention = this.access.groupRequireMentionIfLoaded();
-    for (const cid of this.routing.boundChatIdsForTeam(teamName)) {
-      const effective =
-        this.routing.groupAccessForChat(cid).requireMention ?? globalMention;
-      if (!effective) return false;
+    if (this.routing.hasNoMentionBindingForTeam(teamName, globalMention)) {
+      return 'off';
     }
-    return true;
+    if (this.routing.hasTrustedGroupBindingForTeam(teamName)) {
+      return 'public_progress';
+    }
+    return 'standard';
   }
 
   private buildCotControl(): FeishuCotControl {
@@ -520,12 +525,8 @@ export class FeishuChannelSession {
         return { enabled: explicit, source: 'explicit' };
       }
       const globalMention = await this.access.groupRequireMention();
-      for (const cid of this.routing.boundChatIdsForTeam(teamName)) {
-        const effective =
-          this.routing.groupAccessForChat(cid).requireMention ?? globalMention;
-        if (!effective) {
-          return { enabled: false, source: 'default_no_mention' };
-        }
+      if (this.routing.hasNoMentionBindingForTeam(teamName, globalMention)) {
+        return { enabled: false, source: 'default_no_mention' };
       }
       return { enabled: true, source: 'default' };
     };
@@ -549,7 +550,8 @@ export class FeishuChannelSession {
       attachmentCacheDir: this.opts.attachmentCacheDir,
       bot: this.bot,
       access: this.access,
-      groupAccessForChat: (chatId) => this.routing.groupAccessForChat(chatId),
+      groupAccessForTarget: (target) =>
+        this.routing.groupAccessForTarget(target),
       unmentionedBatcher: this.unmentionedBatcher,
       chatBotsStore: this._chatBotsStore,
       botDisplayName: this.bot.botDisplayName ?? 'Dreamux bot',

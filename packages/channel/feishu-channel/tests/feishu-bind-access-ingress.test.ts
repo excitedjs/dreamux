@@ -34,17 +34,24 @@ import {
   CHANNEL_REMINDER,
   UNMENTIONED_GROUP_CHANNEL_REMINDER,
 } from '../src/feishu-submit.js';
-import { DEFAULT_UNMENTIONED_DEBOUNCE_MS } from '../src/inbound/unmentioned-batcher.js';
+import {
+  DEFAULT_UNMENTIONED_DEBOUNCE_MS,
+  DEFAULT_UNMENTIONED_MAX_CHARS,
+} from '../src/inbound/unmentioned-batcher.js';
 import { FeishuChannelSession } from '../src/session/session.js';
 import { createFeishuSessionMcp } from '../src/tools/session-mcp.js';
 import { createFakeFeishuBot } from './helpers/fake-feishu-bot.js';
 import {
   cotTerminal,
-  cotTexts,
   createFakeCotClient,
   type FakeCotClient,
 } from './helpers/fake-feishu-cot.js';
-import { activity, message, teamState } from './helpers/feishu-cot-fixtures.js';
+import {
+  activity,
+  input,
+  message,
+  teamState,
+} from './helpers/feishu-cot-fixtures.js';
 import { teamSummary } from './helpers/team-status.js';
 
 vi.mock('../src/bot.js', () => ({ createFeishuBot: vi.fn() }));
@@ -714,7 +721,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       'COT cards for Team "team-a" are now on.',
     );
 
-    // Team A emits COT cards (and respects cotReasoning: false); Team B stays silent; Dispatcher still emits COT.
+    // Team A emits allowlisted public-progress COT cards; Team B stays silent; Dispatcher still emits COT.
     await h.sendGroup({
       chatId: 'oc_a',
       senderId: 'ou_operator',
@@ -737,7 +744,39 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
         occurredAt: Date.now(),
       }),
     );
-    h.emitCore(message(teamARecipient, 'public update from team-a'));
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'tool.call',
+        id: 'tc-1',
+        toolName: 'Read',
+        action: 'read',
+        status: 'started',
+        summary: 'SYNTH_INTERNAL_PATH_ONLY',
+        invocation: null,
+        arguments: null,
+        items: [],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'tool.call',
+        id: 'tc-1',
+        toolName: 'Read',
+        action: 'read',
+        status: 'completed',
+        summary: 'SYNTH_INTERNAL_PATH_ONLY',
+        invocation: null,
+        arguments: null,
+        items: [],
+        result: 'SYNTH_TOOL_OUTPUT_ONLY',
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(message(teamARecipient, 'SYNTH_INTERNAL_ASSISTANT_TEXT'));
     await h.sendGroup({
       chatId: 'oc_b',
       senderId: 'ou_operator',
@@ -756,8 +795,13 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
 
     const aCards = h.cot.cards.filter((c) => c.chatId === 'oc_a');
     expect(aCards).toHaveLength(1);
-    expect(cotTexts(aCards[0]!)).toContain('public update from team-a');
-    expect(cotTexts(aCards[0]!).join(' ')).not.toContain('private reasoning');
+    const aSerialized = JSON.stringify(aCards[0]!.events);
+    expect(aSerialized).toContain('"toolCallName":"Read"');
+    expect(aSerialized).toContain('"text":"Completed"');
+    expect(aSerialized).not.toContain('private reasoning');
+    expect(aSerialized).not.toContain('SYNTH_INTERNAL_PATH_ONLY');
+    expect(aSerialized).not.toContain('SYNTH_TOOL_OUTPUT_ONLY');
+    expect(aSerialized).not.toContain('SYNTH_INTERNAL_ASSISTANT_TEXT');
     expect(h.cot.cards.filter((c) => c.chatId === 'oc_b')).toHaveLength(1); // no new card for team-b
     expect(h.cot.cards.filter((c) => c.chatId === 'oc_unbound')).toHaveLength(
       1,
@@ -874,7 +918,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       openChatId: 'oc_topic_parent',
       openMessageId: cardSent!.messageIds[0]!,
       actionValue: {
-        dreamux_action: 'ask_user_select',
+        dreamux_action: 'ask_user_pick',
         request_id: requestId,
         q_idx: '0',
         opt_idx: '0',
@@ -1013,6 +1057,9 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     expect(h.submits[0]!.attrs['batched_messages']).toBe('1');
     expect(h.submits[0]!.text).toContain('<omitted count="1" />');
     expect(h.submits[0]!.text).not.toContain('om_amp1');
+    expect(h.submits[0]!.text.length).toBeLessThanOrEqual(
+      DEFAULT_UNMENTIONED_MAX_CHARS,
+    );
 
     // 4. Mixed multi-group Team: team-c bound to BOTH a require_mention:false group AND an ordinary group
     // has COT uniformly OFF across both groups (no unfinishable receipt card opened).
@@ -1038,6 +1085,511 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     expect(
       h.cot.cards.filter((c) => c.chatId === 'oc_mix_normal'),
     ).toHaveLength(0);
+    await h.closeSession();
+  });
+
+  it('preserves topic ownership and isolates another Team’s exact topics from parent-group overrides and COT defaults', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+    };
+    const h = await createHarness({ access });
+    h.bot.setChatMode('oc_mixed', 'topic');
+
+    // Team A owns exact topic omt_a; Team B cannot steal omt_a via TeamLeader bind_channel.
+    expect(
+      (
+        await h.invokeMcp(LEADER_A, 'bind_channel', {
+          chat_id: 'oc_mixed',
+          thread_id: 'omt_a',
+        })
+      ).ok,
+    ).toBe(true);
+    const stealExact = await h.invokeMcp(LEADER_B, 'bind_channel', {
+      chat_id: 'oc_mixed',
+      thread_id: 'omt_a',
+    });
+    expect(stealExact).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('already routed to another Team'),
+    });
+
+    // TeamLeader B cannot set whole-group groupAccess while Team A owns an exact topic in oc_mixed.
+    const conflictAccess = await h.invokeMcp(LEADER_B, 'bind_channel', {
+      chat_id: 'oc_mixed',
+      trust_group: true,
+      require_mention: false,
+    });
+    expect(conflictAccess).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('topic bindings owned by another Team'),
+    });
+
+    // Team A owns whole-group oc_parent_own; TeamLeader B cannot shadow an inherited topic in it.
+    expect(
+      (
+        await h.invokeMcp(LEADER_A, 'bind_channel', {
+          chat_id: 'oc_parent_own',
+        })
+      ).ok,
+    ).toBe(true);
+    const shadowInherited = await h.invokeMcp(LEADER_B, 'bind_channel', {
+      chat_id: 'oc_parent_own',
+      thread_id: 'omt_shadow',
+    });
+    expect(shadowInherited).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('already routed to another Team'),
+    });
+
+    // Even when Dispatcher binds parent oc_mixed to Team B with trust_group=true + require_mention=false,
+    // Team A's exact topic omt_a stays completely isolated (access, mention, card click, and COT).
+    expect(
+      (
+        await h.invokeMcp(DISPATCHER, 'bind_channel', {
+          chat_id: 'oc_mixed',
+          team_name: 'team-b',
+          trust_group: true,
+          require_mention: false,
+        })
+      ).ok,
+    ).toBe(true);
+
+    // Stranger in Team A's exact topic is dropped (parent trust_group does not bleed).
+    await h.sendGroup({
+      chatId: 'oc_mixed',
+      threadId: 'omt_a',
+      senderId: 'ou_stranger',
+      text: 'stranger in exact topic',
+      mentioned: true,
+    });
+    // Unmentioned operator in Team A's exact topic is dropped (parent require_mention=false does not bleed).
+    await h.sendGroup({
+      chatId: 'oc_mixed',
+      threadId: 'omt_a',
+      senderId: 'ou_operator',
+      text: 'unmentioned in exact topic',
+      mentioned: false,
+    });
+    await h.flushTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(h.submits).toHaveLength(0);
+
+    // Team A's COT stays ON (not flipped off by Team B's parent require_mention=false).
+    await h.sendGroup({
+      chatId: 'oc_mixed',
+      threadId: 'omt_a',
+      senderId: 'ou_operator',
+      messageId: 'om_topic_a_1',
+      text: 'hello team a in exact topic',
+      mentioned: true,
+    });
+    await h.flushTime(1_000);
+    expect(h.submits).toHaveLength(1);
+    expect(h.submits[0]!.teamName).toBe('team-a');
+    expect(h.cot.cards.filter((c) => c.chatId === 'oc_mixed')).toHaveLength(1);
+
+    // Stranger clicking a card located inside Team A's exact topic is refused.
+    h.bot.readMessage = async ({ messageId }) => ({
+      items: [
+        {
+          messageId,
+          chatId: 'oc_mixed',
+          threadId: 'omt_a',
+          senderId: 'ou_bot',
+          senderType: 'app',
+          messageType: 'interactive',
+          content: '{}',
+          deleted: false,
+          malformed: false,
+          mentions: [],
+          createTime: '1',
+          raw: {},
+        },
+      ],
+    });
+    const askRes = await h.invokeMcp(LEADER_A, 'ask_user_question', {
+      chat_id: 'oc_mixed',
+      message_id: 'om_topic_a_1',
+      questions: [
+        {
+          header: 'Pick',
+          question: 'Confirm?',
+          options: [
+            { label: 'Yes', description: 'Yes' },
+            { label: 'No', description: 'No' },
+          ],
+        },
+      ],
+    });
+    expect(askRes.ok).toBe(true);
+    const requestId =
+      askRes.ok && typeof askRes.value === 'object' && askRes.value !== null
+        ? String((askRes.value as Record<string, unknown>)['request_id'])
+        : '';
+    const clickRefused = await h.bot.injectCardAction({
+      operatorOpenId: 'ou_stranger',
+      openChatId: 'oc_mixed',
+      openMessageId: 'om_card_in_topic_a',
+      actionValue: {
+        dreamux_action: 'ask_user_pick',
+        request_id: requestId,
+        q_idx: '0',
+        opt_idx: '0',
+      },
+      raw: {},
+    });
+    expect(JSON.stringify(clickRefused)).toContain('你没有权限操作这张卡片');
+    await h.closeSession();
+  });
+
+  it('serializes in-flight unmentioned flushes with arriving @-mentions (no lost messages, no racing double-submit) and re-checks route/auth across learnTopicRoot and strict /bind flags', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+    };
+    const h = await createHarness({ access, unmentionedCooldownMs: 0 });
+
+    // 1. In-flight unmentioned batch paused during enrichment while @-mention arrives:
+    // batch completes first (no lost messages!) and @-mention submits second (in order!).
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_inflight',
+      team_name: 'team-a',
+      trust_group: true,
+      require_mention: false,
+    });
+    let releaseLookup!: (name: string) => void;
+    let lookupCount = 0;
+    h.bot.resolveUserName = () => {
+      lookupCount += 1;
+      if (lookupCount === 1) {
+        return new Promise((resolve) => {
+          releaseLookup = resolve;
+        });
+      }
+      return Promise.resolve('User');
+    };
+    await h.bot.inject({
+      messageId: 'om_u1',
+      chatId: 'oc_inflight',
+      chatType: 'group',
+      senderId: 'ou_stranger',
+      senderType: 'user',
+      senderName: '',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: 'unmentioned context line' }),
+      text: 'unmentioned context line',
+      resources: [],
+      mentions: [],
+      createTime: '1',
+      raw: {},
+    });
+    await h.session.lifecycle.drain();
+    // Fire timer -> batch starts and suspends inside resolveUserName.
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    for (let i = 0; i < 30 && lookupCount === 0; i += 1) {
+      await Promise.resolve();
+    }
+    expect(lookupCount).toBe(1);
+
+    // @-mention arrives while batch is in flight!
+    await h.bot.inject({
+      messageId: 'om_m1',
+      chatId: 'oc_inflight',
+      chatType: 'group',
+      senderId: 'ou_stranger',
+      senderType: 'user',
+      senderName: 'Member',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 please answer now' }),
+      text: '@_user_1 please answer now',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '2',
+      raw: {},
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    // Neither has submitted out of order while batch is still in flight.
+    expect(h.submits).toHaveLength(0);
+
+    // Release batch enrichment -> batch submits FIRST, @-mention submits SECOND.
+    releaseLookup('Alice');
+    await h.session.lifecycle.drain();
+    expect(h.submits).toHaveLength(2);
+    expect(h.submits[0]!.sourceId).toBe('om_u1');
+    expect(h.submits[0]!.text).toContain('unmentioned context line');
+    expect(h.submits[1]!.sourceId).toBe('om_m1');
+    expect(h.submits[1]!.text).toContain('please answer now');
+    delete h.bot.resolveUserName;
+
+    // 2. Re-check route & authorization AFTER learnTopicRoot (fillTopicRoot) on an unrooted exact topic:
+    // while fillTopicRoot awaits a queued rebind from team-a to team-b, /dissolve must NOT dissolve team-b.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_root_race',
+      thread_id: 'omt_root',
+      team_name: 'team-a',
+    });
+    const origFill = h.session.routing.fillTopicRoot.bind(h.session.routing);
+    let releaseRoot!: () => void;
+    vi.spyOn(h.session.routing, 'fillTopicRoot').mockImplementationOnce(
+      async (target, rootId) => {
+        await new Promise<void>((resolve) => {
+          releaseRoot = resolve;
+        });
+        await origFill(target, rootId);
+      },
+    );
+    await h.bot.inject({
+      messageId: 'om_root_dissolve',
+      chatId: 'oc_root_race',
+      chatType: 'group',
+      threadId: 'omt_root',
+      senderId: 'ou_operator',
+      senderType: 'user',
+      senderName: 'Op',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: '@_user_1 /dissolve' }),
+      text: '@_user_1 /dissolve',
+      resources: [],
+      mentions: [h.botMention()],
+      createTime: '3',
+      raw: {},
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    // Rebind the topic from team-a to team-b before fillTopicRoot finishes.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_root_race',
+      thread_id: 'omt_root',
+      team_name: 'team-b',
+    });
+    releaseRoot();
+    await h.session.lifecycle.drain();
+    expect(h.dissolvedTeams).toEqual([]);
+
+    // 3. E2E strict /bind flag rejection: /bind team-a --trust_group=false does NOT mutate or emit a bind card.
+    const cardsBefore = h.bot.sentCards.length;
+    await h.sendGroup({
+      chatId: 'oc_inflight',
+      senderId: 'ou_operator',
+      text: '/bind team-a --trust_group=false',
+      mentioned: true,
+    });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'Unsupported options for /bind. Usage: /bind <team_name>',
+    );
+    expect(h.bot.sentCards).toHaveLength(cardsBefore);
+    expect(h.session.routing.groupAccessForChat('oc_inflight')).toEqual({
+      trustGroup: true,
+      requireMention: false,
+    });
+
+    // 4. Route change occurring while batch is suspended on its FINAL authorization check:
+    // the synchronous guard right after final decide aborts before deliver (nothing reaches team-b or Dispatcher).
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_final_decide',
+      team_name: 'team-a',
+      trust_group: true,
+      require_mention: false,
+    });
+    await h.sendGroup({
+      chatId: 'oc_final_decide',
+      senderId: 'ou_stranger',
+      messageId: 'om_fd_1',
+      text: 'buffered before final decide race',
+      mentioned: false,
+    });
+    const accessObj = (
+      h.session as unknown as {
+        access: {
+          decide: (
+            inbound: unknown,
+            overrides?: unknown,
+          ) => Promise<{ action: string }>;
+        };
+      }
+    ).access;
+    const origDecide = accessObj.decide.bind(accessObj);
+    let decideCalls = 0;
+    let releaseFinalDecide!: () => void;
+    const decideSpy = vi
+      .spyOn(accessObj, 'decide')
+      .mockImplementation(async (inbound, overrides) => {
+        decideCalls += 1;
+        const result = await origDecide(inbound, overrides);
+        if (decideCalls === 2) {
+          // Suspend right after the 2nd (final) decide inside deliverUnmentionedBatch.
+          await new Promise<void>((resolve) => {
+            releaseFinalDecide = resolve;
+          });
+        }
+        return result;
+      });
+    const submitsBeforeRace = h.submits.length;
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    for (let i = 0; i < 40 && decideCalls < 2; i += 1) {
+      await Promise.resolve();
+    }
+    expect(decideCalls).toBe(2);
+    // Rebind to team-b without options while batch is paused at final decide -> invalidates in-flight flush.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_final_decide',
+      team_name: 'team-b',
+    });
+    releaseFinalDecide();
+    await h.session.lifecycle.drain();
+    decideSpy.mockRestore();
+    expect(h.submits).toHaveLength(submitsBeforeRace);
+    await h.closeSession();
+  });
+
+  it('enforces allowlisted public progress projection for /cot on even when global cotReasoning is enabled', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+    };
+    // Explicitly enable global cotReasoning: true to prove /cot on NEVER exposes private reasoning or raw payloads.
+    const h = await createHarness({ access, cotReasoning: true });
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_pub_cot',
+      team_name: 'team-a',
+      trust_group: true,
+      require_mention: false,
+    });
+    await h.sendGroup({
+      chatId: 'oc_pub_cot',
+      senderId: 'ou_operator',
+      text: '/cot on',
+      mentioned: true,
+    });
+    await h.sendGroup({
+      chatId: 'oc_pub_cot',
+      senderId: 'ou_operator',
+      messageId: 'om_pub_1',
+      text: 'run diagnostic',
+      mentioned: true,
+    });
+
+    const recipient = {
+      teammateName: 'leader-a',
+      role: 'team_leader' as const,
+      teamName: 'team-a',
+    };
+    h.emitCore(
+      input(
+        recipient,
+        'SYNTH_PRIVATE_INPUT_MARKER',
+        'dispatcher',
+        'src-private-input',
+      ),
+    );
+    h.emitCore(
+      input(recipient, 'SYNTH_CALLBACK_BODY_HIDDEN', 'teammate', 'src-cb', {
+        kind: 'teammate_completion',
+        producer: 'worker-1',
+      }),
+    );
+    h.emitCore(
+      activity(recipient, {
+        kind: 'assistant.reasoning',
+        id: 'reason-1',
+        partIndex: 0,
+        text: 'SYNTH_PRIVATE_REASONING_MARKER',
+        status: 'completed',
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(message(recipient, 'SYNTH_INTERNAL_ASSISTANT_MARKER'));
+    h.emitCore(
+      activity(recipient, {
+        kind: 'tool.call',
+        id: 'tool-1',
+        toolName: 'Bash',
+        action: 'run',
+        status: 'started',
+        summary: 'SYNTH_TOOL_SUMMARY_SECRET',
+        invocation: 'SYNTH_TOOL_INVOCATION_SECRET',
+        arguments: { token: 'SYNTH_SECRET_CRED_MARKER' },
+        items: ['SYNTH_TOOL_ITEM_MARKER'],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(
+      activity(recipient, {
+        kind: 'tool.call',
+        id: 'tool-1',
+        toolName: 'Bash',
+        action: 'run',
+        status: 'completed',
+        summary: 'SYNTH_TOOL_SUMMARY_SECRET',
+        invocation: 'SYNTH_TOOL_INVOCATION_SECRET',
+        arguments: { token: 'SYNTH_SECRET_CRED_MARKER' },
+        items: ['SYNTH_TOOL_ITEM_MARKER'],
+        result: 'SYNTH_TOOL_RESULT_MARKER',
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(
+      activity(recipient, {
+        kind: 'token.usage',
+        id: 'usage-1',
+        inputTokens: 1200,
+        outputTokens: 300,
+        context: { usedTokens: 1500, windowTokens: 10000 },
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(
+      activity(recipient, {
+        kind: 'turn.ended',
+        status: 'failed',
+        reason: 'SYNTH_RAW_END_REASON_MARKER',
+        occurredAt: Date.now(),
+      }),
+    );
+    await h.flushTime(1_000);
+
+    const cards = h.cot.cards.filter((c) => c.chatId === 'oc_pub_cot');
+    expect(cards).toHaveLength(1);
+    const serialized = JSON.stringify(cards[0]!.events);
+    // Positive allowlisted public progress assertions:
+    expect(serialized).toContain('TEAMMATE CALLBACK · worker-1');
+    expect(serialized).toContain('"toolCallName":"Bash"');
+    expect(serialized).toContain('"text":"Completed"');
+    expect(serialized).toContain('Token usage:');
+    expect(serialized).toContain('"eventType":"RUN_ERROR"');
+    // Negative assertions — ZERO private/raw markers may leak:
+    for (const marker of [
+      'SYNTH_PRIVATE_INPUT_MARKER',
+      'SYNTH_CALLBACK_BODY_HIDDEN',
+      'SYNTH_PRIVATE_REASONING_MARKER',
+      'SYNTH_INTERNAL_ASSISTANT_MARKER',
+      'SYNTH_TOOL_SUMMARY_SECRET',
+      'SYNTH_TOOL_INVOCATION_SECRET',
+      'SYNTH_SECRET_CRED_MARKER',
+      'SYNTH_TOOL_ITEM_MARKER',
+      'SYNTH_TOOL_RESULT_MARKER',
+      'SYNTH_RAW_END_REASON_MARKER',
+    ]) {
+      expect(serialized).not.toContain(marker);
+    }
+
+    // Final reply remains completely unaffected.
+    const replyRes = await h.invokeMcp(LEADER_A, 'reply', {
+      chat_id: 'oc_pub_cot',
+      text: 'final public answer',
+    });
+    expect(replyRes.ok).toBe(true);
     await h.closeSession();
   });
 });

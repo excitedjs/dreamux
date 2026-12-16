@@ -77,13 +77,20 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
   }
 
   /** Execute a recognized command after route projection, without submission. */
-  command(input: {
+  async command(input: {
     command: FeishuSlashCommandInvocation;
     target: FeishuTarget;
     canProvision: boolean;
     messageId: string;
+    expectedTeamName?: string | null;
   }): Promise<FeishuSlashCommandReply> {
     const plan = this.opts.routing.plan(input.target, input.canProvision);
+    if (input.expectedTeamName !== undefined) {
+      const currentTeam = plan.kind === 'bound' ? plan.teamName : null;
+      if (currentTeam !== input.expectedTeamName) {
+        return { kind: 'silent' };
+      }
+    }
     return dispatchFeishuSlashCommand(input.command, {
       plan,
       target: input.target,

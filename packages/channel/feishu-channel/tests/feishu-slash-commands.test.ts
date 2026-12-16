@@ -230,6 +230,90 @@ describe('Feishu slash command dispatch', () => {
     expect(bindChannel).not.toHaveBeenCalled();
   });
 
+  it('rejects unsupported flags and extra positional args on /bind and /cot without mutating state', async () => {
+    const bindChannel =
+      vi.fn<DispatchContext['bindingOperations']['bindChannel']>();
+    const setTeamCotEnabled =
+      vi.fn<NonNullable<DispatchContext['cotControl']>['setTeamCotEnabled']>();
+    const getTeamCotStatus =
+      vi.fn<NonNullable<DispatchContext['cotControl']>['getTeamCotStatus']>();
+    const boundPlan = {
+      kind: 'bound' as const,
+      teamName: 'alpha',
+      matched: chatTarget('oc_a', 'group'),
+    };
+
+    for (const trailing of [
+      'alpha --trust_group=false',
+      'alpha --require_mention=true',
+      '--trust_group=true alpha',
+      'alpha -f',
+    ]) {
+      const reply = await dispatch(
+        'bind',
+        {
+          plan: boundPlan,
+          bindings: [],
+          invoke: async () => ({}),
+          bindChannel,
+        },
+        trailing,
+      );
+      expect(reply).toEqual({
+        kind: 'text',
+        text: 'Unsupported options for /bind. Usage: /bind <team_name>',
+      });
+    }
+    const extraBindReply = await dispatch(
+      'bind',
+      {
+        plan: boundPlan,
+        bindings: [],
+        invoke: async () => ({}),
+        bindChannel,
+      },
+      'alpha extra',
+    );
+    expect(extraBindReply).toEqual({
+      kind: 'text',
+      text: 'Usage: /bind <team_name>',
+    });
+    expect(bindChannel).not.toHaveBeenCalled();
+
+    for (const trailing of ['on --force', '--verbose', 'off -q']) {
+      const reply = await dispatch(
+        'cot',
+        {
+          plan: boundPlan,
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl: { getTeamCotStatus, setTeamCotEnabled },
+        },
+        trailing,
+      );
+      expect(reply).toEqual({
+        kind: 'text',
+        text: 'Unsupported options for /cot. Usage: /cot [on|off]',
+      });
+    }
+    const extraCotReply = await dispatch(
+      'cot',
+      {
+        plan: boundPlan,
+        bindings: [],
+        invoke: async () => ({}),
+        cotControl: { getTeamCotStatus, setTeamCotEnabled },
+      },
+      'on extra',
+    );
+    expect(extraCotReply).toEqual({
+      kind: 'text',
+      text: 'Usage: /cot [on|off]',
+    });
+    expect(setTeamCotEnabled).not.toHaveBeenCalled();
+    expect(getTeamCotStatus).not.toHaveBeenCalled();
+  });
+
   it('lists every command with its English usage and summary', async () => {
     const reply = await dispatch('help', {
       plan: { kind: 'dispatcher', reason: 'no_binding' },

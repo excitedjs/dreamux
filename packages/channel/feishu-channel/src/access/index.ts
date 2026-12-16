@@ -198,9 +198,12 @@ export class FeishuAccess {
     overrides?: GroupGateOverrides,
   ) {
     const state = await this.loadState();
+    const policyAllowsTrust =
+      state.group.policy === 'allowlist' ||
+      state.group.policy === 'follow-user';
     const chatTrusted =
       state.group.allow_chats.includes(input.chatId) ||
-      overrides?.trustGroup === true;
+      (policyAllowsTrust && overrides?.trustGroup === true);
     return {
       observeBots: chatTrusted,
       introduceDenyReason: introduceDenyReason(state, {

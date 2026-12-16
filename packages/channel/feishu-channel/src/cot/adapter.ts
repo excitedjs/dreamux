@@ -55,6 +55,9 @@ import {
   FEISHU_COT_OPENING_LABELS,
   inputDisplayContent,
   mergeAdjacentReasoningDelta,
+  publicInputDisplayContent,
+  publicToolCallResultEvents,
+  publicToolCallStartEvents,
   runStartedEvent,
   textMessageEvents,
   tokenUsageSummary,
@@ -93,6 +96,18 @@ import { CotCardWriter } from './writer.js';
 const FEISHU_COT_OPEN_TOOL_CALLS_MAX = 512;
 const FEISHU_COT_CLOSE_DRAIN_MS = 5_000;
 
+/**
+ * Per-Team COT display mode:
+ * - `off`: suppress COT cards completely for this Team.
+ * - `public_progress`: allowlisted public progress projection only (status,
+ *   public tool action/name labels with Completed/Failed, compaction/interrupt/
+ *   token-usage summaries, and automated notice labels). Never emits private
+ *   reasoning, raw tool payloads/summaries/errors, raw assistant text, raw
+ *   input content, or raw turn-end reasons.
+ * - `standard`: existing full COT rendering for ordinary private Teams.
+ */
+export type FeishuTeamCotMode = 'off' | 'public_progress' | 'standard';
+
 export interface FeishuCotAdapterOptions {
   readonly dispatcherId: string;
   readonly channelId: string | undefined;
@@ -102,12 +117,12 @@ export interface FeishuCotAdapterOptions {
   /** Whether native reasoning reaches the card. Off when the config omits it. */
   readonly cotReasoning: boolean;
   /**
-   * Optional per-Team display toggle. Defaults to enabled for all Teams when
-   * omitted. Affects TeamLeader COT cards only; Dispatcher is unaffected.
-   * Evaluated uniformly per Team (not per chat) so anchor opening and activity
+   * Optional per-Team display mode resolver. Defaults to `'standard'` for all
+   * Teams when omitted. Affects TeamLeader COT cards only; Dispatcher is
+   * unaffected. Evaluated uniformly per Team so anchor opening and activity
    * finishing never disagree when a Team serves multiple chats.
    */
-  readonly isTeamCotEnabled?: (teamName: string) => boolean;
+  readonly teamCotMode?: (teamName: string) => FeishuTeamCotMode;
 }
 
 /** One optimistic anchor transition, scoped to the generation it created. */
@@ -212,7 +227,7 @@ export class FeishuCotAdapter {
     this.guardLive(
       'binding fallback anchor failed; notification unchanged',
       () => {
-        if (!this.teamCotEnabled(teamName)) return;
+        if (this.teamCotMode(teamName) === 'off') return;
         const identity = inboundRecipient(teamName);
         const prepared = prepareVisibleAnchor(anchor);
         if (identity === null || prepared === null) return;
@@ -311,8 +326,8 @@ export class FeishuCotAdapter {
     }
   }
 
-  private teamCotEnabled(teamName: string): boolean {
-    return this.opts.isTeamCotEnabled?.(teamName) ?? true;
+  private teamCotMode(teamName: string): FeishuTeamCotMode {
+    return this.opts.teamCotMode?.(teamName) ?? 'standard';
   }
 
   private beginInboundSubmissionUnguarded(input: {
@@ -321,7 +336,7 @@ export class FeishuCotAdapter {
     readonly sourceId: string;
   }): FeishuCotInboundSubmission | null {
     if (this.closed) return null;
-    if (input.teamName !== null && !this.teamCotEnabled(input.teamName)) {
+    if (input.teamName !== null && this.teamCotMode(input.teamName) === 'off') {
       return null;
     }
     const anchor = prepareVisibleAnchor(input.anchor);
@@ -370,12 +385,17 @@ export class FeishuCotAdapter {
     const found = this.stateFor(event);
     if (found === null) return;
     if (this.inboundCorrelations.consume(event.sourceId)) return;
+    const content =
+      found.mode === 'public_progress'
+        ? publicInputDisplayContent(event)
+        : inputDisplayContent(event);
+    if (content === null) return;
     this.acceptDisplayText(
       found.key,
       found.state,
       'user',
       randomUUID(),
-      inputDisplayContent(event),
+      content,
       'input',
     );
   }
@@ -423,6 +443,7 @@ export class FeishuCotAdapter {
         );
         return;
       case 'assistant.message':
+        if (found.mode === 'public_progress') return;
         this.acceptDisplayText(
           found.key,
           found.state,
@@ -433,10 +454,16 @@ export class FeishuCotAdapter {
         );
         return;
       case 'assistant.reasoning':
+        if (found.mode === 'public_progress') return;
         this.acceptReasoningActivity(found.key, found.state, event.activity);
         return;
       case 'tool.call':
-        this.acceptToolCallActivity(found.key, found.state, event.activity);
+        this.acceptToolCallActivity(
+          found.key,
+          found.state,
+          event.activity,
+          found.mode,
+        );
         return;
       case 'token.usage':
         this.acceptDisplayText(
@@ -449,7 +476,7 @@ export class FeishuCotAdapter {
         );
         return;
       case 'turn.ended':
-        this.finishCard(found.key, found.state, event.activity);
+        this.finishCard(found.key, found.state, event.activity, found.mode);
         return;
       default: {
         // Compile-time exhaustiveness: every projected activity kind needs a
@@ -466,10 +493,14 @@ export class FeishuCotAdapter {
     key: string,
     state: CotState,
     event: CotToolCallActivity,
+    mode: FeishuTeamCotMode,
   ): void {
     if (state.anchor === null) return;
     if (event.status === 'started') {
-      const events = toolCallStartEvents(event);
+      const events =
+        mode === 'public_progress'
+          ? publicToolCallStartEvents(event)
+          : toolCallStartEvents(event);
       if (events.length === 0) return;
       const accepted = this.acceptOpeningActivityForState(key, state, events);
       if (accepted) {
@@ -492,7 +523,10 @@ export class FeishuCotAdapter {
       state.openCalls.delete(event.id);
       return;
     }
-    const events = toolCallResultEvents(event);
+    const events =
+      mode === 'public_progress'
+        ? publicToolCallResultEvents(event)
+        : toolCallResultEvents(event);
     state.openCalls.delete(event.id);
     if (events.length === 0) return;
     if (
@@ -584,9 +618,10 @@ export class FeishuCotAdapter {
     key: string,
     state: CotState,
     end: Extract<RuntimeActivity, { kind: 'turn.ended' }>,
+    mode: FeishuTeamCotMode,
   ): void {
     if (state.active === null) return;
-    if (end.reason !== null) {
+    if (mode !== 'public_progress' && end.reason !== null) {
       this.acceptDisplayText(
         key,
         state,
@@ -630,16 +665,18 @@ export class FeishuCotAdapter {
     role: string;
     teamName: string | null;
     teammateName: string;
-  }): { key: string; state: CotState } | null {
+  }): { key: string; state: CotState; mode: FeishuTeamCotMode } | null {
     if (this.closed) return null;
     const identity = cotRecipientOf(event);
     if (identity === null) return null;
-    if (identity.kind === 'leader' && !this.teamCotEnabled(identity.teamName)) {
-      return null;
-    }
+    const mode: FeishuTeamCotMode =
+      identity.kind === 'leader'
+        ? this.teamCotMode(identity.teamName)
+        : 'standard';
+    if (mode === 'off') return null;
     const key = cotRecipientKey(identity);
     const state = this.states.get(key);
-    return state === undefined ? null : { key, state };
+    return state === undefined ? null : { key, state, mode };
   }
 
   /**

@@ -1202,12 +1202,18 @@ kind, with disjoint schemas:
 
 - the Dispatcher's take a `team_name` and may move or release any route;
 - the TeamLeader's have no team field at all — its Team is the one Core baked
-  into the lease. On `bind_channel`, a TeamLeader may bind itself onto a
-  conversation even if another Team was previously routed there (reporting
-  `previous_team_name`, releasing the previous Team's COT fence, and resetting
-  omitted whole-group `trust_group` / `require_mention` overrides to defaults
-  rather than inheriting the previous Team's settings). On `unbind_channel`,
-  a TeamLeader still reaches only routes it owns (`requireOwner`).
+  into the lease. On whole-group `bind_channel` (no `thread_id`), a TeamLeader
+  may bind itself onto a chat even if another Team was previously routed there
+  (reporting `previous_team_name`, releasing the previous Team's COT fence, and
+  resetting omitted whole-group `trust_group` / `require_mention` overrides to
+  defaults rather than inheriting the previous Team's settings), except that
+  setting whole-group access options is refused when another Team owns an exact
+  topic in that chat. On topic `bind_channel` (`thread_id` supplied) and on
+  `unbind_channel`, a TeamLeader still reaches only routes that are unbound or
+  owned by its own Team (`requireOwner`, which also prevents a topic bind from
+  shadowing another Team's parent-group binding). Whole-group overrides apply
+  only when an inbound target resolves to the whole-group binding itself, never
+  onto an exact topic binding.
 
 A TeamLeader therefore cannot bind or unbind another Team by name, because the
 `team_name` argument does not exist on its catalog. On `unbind_channel`, a

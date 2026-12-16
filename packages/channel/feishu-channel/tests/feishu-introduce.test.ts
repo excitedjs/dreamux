@@ -267,6 +267,30 @@ describe('introduceDenyReason — stable diagnostic codes (issue #77)', () => {
     ).toBe('group_blocked');
   });
 
+  it('fails closed with invalid_group_policy for an unrecognized group.policy', () => {
+    const access = state({
+      allow_users: ['user-a'],
+      group: {
+        policy: 'allowlistt' as DispatcherAccessState['group']['policy'],
+        allow_chats: ['chat-a'],
+      },
+    });
+    expect(
+      introduceDenyReason(access, {
+        chatType: 'group',
+        chatId: 'chat-other',
+        senderId: 'user-a',
+      }),
+    ).toBe('invalid_group_policy');
+    expect(
+      canRunIntroduce(access, {
+        chatType: 'group',
+        chatId: 'chat-a',
+        senderId: 'user-a',
+      }),
+    ).toBe(false);
+  });
+
   it('reports chat_not_allowlisted under allowlist when the chat is not named', () => {
     const access = state({
       allow_users: ['user-a'],

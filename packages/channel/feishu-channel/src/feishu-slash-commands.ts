@@ -39,6 +39,8 @@ export interface FeishuSlashCommandInvocation {
    * is already a string. A row that wants a named flag adds a typed field.
    */
   readonly args: readonly string[];
+  /** Named option flags parsed from the command line, present only when non-empty. */
+  readonly flags?: readonly string[];
 }
 
 const PARSER_CONFIG = {
@@ -60,6 +62,7 @@ export type FeishuSlashCommandReply =
 
 interface CommandContext {
   readonly args: readonly string[];
+  readonly flags?: readonly string[];
   readonly target: FeishuTarget;
   /** The message this command was parsed from. */
   readonly messageId: string;
@@ -82,10 +85,16 @@ const COMMANDS: Readonly<Record<FeishuSlashCommandName, CommandDefinition>> = {
     usage: '/bind <team_name>',
     summary: 'Route this group to a Team.',
     async execute(context) {
-      const [teamName] = context.args;
-      if (teamName === undefined) {
+      if ((context.flags?.length ?? 0) > 0) {
+        return {
+          kind: 'text',
+          text: `Unsupported options for /bind. Usage: ${COMMANDS.bind.usage}`,
+        };
+      }
+      if (context.args.length !== 1) {
         return { kind: 'text', text: `Usage: ${COMMANDS.bind.usage}` };
       }
+      const teamName = context.args[0]!;
       // Every way this bind can be refused — a direct chat, a missing or
       // closed Team, the chat a Collaboration Space is registered on — is
       // stated by the layer that owns the fact and arrives here as a thrown
@@ -112,6 +121,12 @@ const COMMANDS: Readonly<Record<FeishuSlashCommandName, CommandDefinition>> = {
     usage: '/cot [on|off]',
     summary: 'Show or toggle COT progress cards for this Team.',
     async execute(context) {
+      if ((context.flags?.length ?? 0) > 0) {
+        return {
+          kind: 'text',
+          text: `Unsupported options for /cot. Usage: ${COMMANDS.cot.usage}`,
+        };
+      }
       if (context.plan.kind !== 'bound') {
         return { kind: 'text', text: 'This conversation has no bound Team.' };
       }
@@ -251,24 +266,25 @@ export function detectFeishuSlashCommand(input: {
       (lower.length === token.length || /^\s/u.test(lower.slice(token.length)))
     );
   });
-  return name === undefined
-    ? null
-    : {
-        name,
-        args: parser(text.slice(name.length + 1), PARSER_CONFIG)._.map(
-          (value) => String(value),
-        ),
-      };
+  if (name === undefined) return null;
+  const parsed = parser(text.slice(name.length + 1), PARSER_CONFIG);
+  const flags = Object.keys(parsed).filter((key) => key !== '_');
+  return {
+    name,
+    args: parsed._.map((value) => String(value)),
+    ...(flags.length > 0 ? { flags } : {}),
+  };
 }
 
 export async function dispatchFeishuSlashCommand(
   invocation: FeishuSlashCommandInvocation,
-  context: Omit<CommandContext, 'args'>,
+  context: Omit<CommandContext, 'args' | 'flags'>,
 ): Promise<FeishuSlashCommandReply> {
   try {
     return await COMMANDS[invocation.name].execute({
       ...context,
       args: invocation.args,
+      ...(invocation.flags !== undefined ? { flags: invocation.flags } : {}),
     });
   } catch (error) {
     return {

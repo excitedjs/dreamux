@@ -434,6 +434,8 @@ export interface FeishuInboundDelivery {
      * this, instead of that announcement going unsent.
      */
     messageId: string;
+    /** When set, abort command execution if committed routing no longer matches this Team (or null). */
+    expectedTeamName?: string | null;
   }): Promise<FeishuSlashCommandReply>;
   /**
    * Route one built submission and answer with what Core said.

@@ -131,6 +131,7 @@ export class FeishuBindingOperations {
     announceIn?: FeishuTarget;
     announceMessageId?: string;
     requireOwner?: string;
+    forbidOtherTeamTopicsInChat?: boolean;
     groupAccess?: FeishuGroupAccessPatch;
   }): Promise<{
     team_name: string;
@@ -183,6 +184,9 @@ export class FeishuBindingOperations {
       rootMessageId: null,
       ...(input.requireOwner !== undefined
         ? { requireOwner: input.requireOwner }
+        : {}),
+      ...(input.forbidOtherTeamTopicsInChat === true
+        ? { forbidOtherTeamTopicsInChat: true }
         : {}),
       ...(input.groupAccess !== undefined
         ? { groupAccess: input.groupAccess }

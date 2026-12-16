@@ -61,23 +61,27 @@ Current meanings and types:
   `prompt_message_id`.
 
 For exactly classified human group messages, effective `require_mention`
-(a whole-group binding's `require_mention` override when present, else
-`group.require_mention`) runs first, and `group.policy: block` drops all human
-messages regardless of binding overrides. A chat listed in `group.allow_chats`
-or carrying binding-level `trust_group: true` is trusted under either
-`allowlist` or `follow-user`: after the mention/block checks, its human members
-deliver without consulting `dm_policy`, `allow_users`, or pairing. An unlisted
-`allowlist` chat without binding trust drops. An unlisted `follow-user` chat
-without binding trust uses the existing `dm_policy` / `allow_users` / pairing
-path. Binding-level `trust_group` and `require_mention` live in the channel's
-routing document and never modify `access.json`. A click on a card the bot sent
-(an ask-user answer, an extension's card action) is decided by the same rules as
-a human message that mentions the bot, so `require_mention` does not refuse it;
+(a whole-group binding's `require_mention` override when the target resolves to
+that whole-group binding, else `group.require_mention`) runs first, and
+`group.policy: block` drops all human messages regardless of binding overrides.
+A chat listed in `group.allow_chats` or a target resolved through a whole-group
+binding carrying `trust_group: true` is trusted under either `allowlist` or
+`follow-user`: after the mention/block checks, its human members deliver without
+consulting `dm_policy`, `allow_users`, or pairing. Whole-group binding overrides
+never bleed onto exact topic bindings in the same chat. An unlisted `allowlist`
+chat without binding trust drops. An unlisted `follow-user` chat without binding
+trust uses the existing `dm_policy` / `allow_users` / pairing path.
+Binding-level `trust_group` and `require_mention` live in the channel's routing
+document and never modify `access.json`. A click on a card the bot sent (an
+ask-user answer, an extension's card action) is decided by the same rules as a
+human message that mentions the bot, so `require_mention` does not refuse it;
 pairing approval is the exception and is checked against the App Owner instead.
 Passive known-bot observation applies to chats trusted via `group.allow_chats`
-or binding-level `trust_group: true`. `/introduce` remains sender-scoped and
-requires exact sender ID membership in `allow_users`; this check is not
-human-only, so a manually listed bot/app sender ID may pass authorization.
+or binding-level `trust_group: true` (when `group.policy` is `allowlist` or
+`follow-user`). `/introduce` remains sender-scoped, fails closed on unrecognized
+`group.policy`, and requires exact sender ID membership in `allow_users`; this
+check is not human-only, so a manually listed bot/app sender ID may pass
+authorization.
 
 ## Safe Current Access Editing
 

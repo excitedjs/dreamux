@@ -198,13 +198,18 @@ function leaseTeamName(ctx: FeishuToolContext): string {
 async function runBind(
   ctx: FeishuToolContext,
   input: BindInput,
-  requireOwner?: string,
+  options?: { requireOwner?: string; forbidOtherTeamTopicsInChat?: boolean },
 ): Promise<FeishuToolResult> {
   const result = await ctx.session.bindings.bindChannel({
     target: bindTarget(input),
     teamName: input.teamName,
     display: input.display,
-    ...(requireOwner !== undefined ? { requireOwner } : {}),
+    ...(options?.requireOwner !== undefined
+      ? { requireOwner: options.requireOwner }
+      : {}),
+    ...(options?.forbidOtherTeamTopicsInChat === true
+      ? { forbidOtherTeamTopicsInChat: true }
+      : {}),
     ...(input.groupAccess !== undefined
       ? { groupAccess: input.groupAccess }
       : {}),
@@ -291,10 +296,12 @@ export const leaderBindChannelDef: FeishuToolDef<
   title: 'Bind a Feishu conversation to your Team',
   description:
     'Route a Feishu group or topic to your own Team, so messages there ' +
-    'reach you directly. Rebinding a conversation previously routed to ' +
-    'another Team moves it to your Team and reports the previous Team; ' +
-    'omitted trust_group and require_mention reset to defaults rather than ' +
-    'inheriting the previous Team’s settings.',
+    'reach you directly. Whole-group binds may rebind a chat previously ' +
+    'routed to another Team (omitted trust_group and require_mention reset ' +
+    'to defaults rather than inheriting the previous Team’s settings). ' +
+    'Topic binds only claim topics that are unbound or already owned by ' +
+    'your Team, and whole-group access options are refused when another Team ' +
+    'owns an exact topic in the chat.',
   callers: ['team_leader'],
   inputSchema: closedObjectSchema(
     {
@@ -318,7 +325,15 @@ export const leaderBindChannelDef: FeishuToolDef<
   },
   async handle(ctx, input) {
     const teamName = leaseTeamName(ctx);
-    return runBind(ctx, { ...input, teamName });
+    return runBind(
+      ctx,
+      { ...input, teamName },
+      input.threadId !== null
+        ? { requireOwner: teamName }
+        : input.groupAccess !== undefined
+          ? { forbidOtherTeamTopicsInChat: true }
+          : undefined,
+    );
   },
 };
 

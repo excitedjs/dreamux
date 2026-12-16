@@ -30,9 +30,13 @@ export const DEFAULT_UNMENTIONED_MAX_CHARS = 24_000;
 export interface UnmentionedBatch {
   readonly target: FeishuTarget;
   readonly expectedTeamName: string | null;
-  readonly generation: number;
   readonly events: readonly FeishuInboundEvent[];
   readonly omittedCount: number;
+}
+
+export interface UnmentionedFlushHandle {
+  /** False once invalidated by a route change (`clearChat`) or batcher `close()`. */
+  isValid(): boolean;
 }
 
 export interface DrainedUnmentionedMessages {
@@ -48,7 +52,10 @@ export interface FeishuUnmentionedGroupBatcherOptions {
   readonly maxMessages?: number;
   readonly maxChars?: number;
   readonly now?: () => number;
-  readonly onFlush: (batch: UnmentionedBatch) => void;
+  readonly onFlush: (
+    batch: UnmentionedBatch,
+    handle: UnmentionedFlushHandle,
+  ) => Promise<void> | void;
 }
 
 interface PendingBucket {
@@ -59,6 +66,17 @@ interface PendingBucket {
   omittedCount: number;
   firstQueuedAt: number;
   timer: ReturnType<typeof setTimeout> | null;
+}
+
+interface ActiveFlight {
+  readonly target: FeishuTarget;
+  promise: Promise<void>;
+  invalidated: boolean;
+}
+
+interface LastFlushRecord {
+  readonly at: number;
+  readonly chatId: string;
 }
 
 export function formatBatchedMessageBlock(
@@ -75,10 +93,31 @@ export function formatBatchedMessageBlock(
   return `${open}\n${body}\n</message>`;
 }
 
+function truncateUtf16Safe(value: string, maxLen: number): string {
+  if (maxLen <= 0) return '';
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function renderedLength(blocks: readonly string[], omitted: number): number {
+  const prefixLen = omitted > 0 ? `<omitted count="${omitted}" />`.length : 0;
+  const count = blocks.length + (omitted > 0 ? 1 : 0);
+  const separators = count > 1 ? count - 1 : 0;
+  let total = prefixLen + separators;
+  for (const block of blocks) total += block.length;
+  return total;
+}
+
 /**
  * Enforce the rendered character budget after XML escaping and enrichment so
  * escaped payloads (e.g. `&` -> `&amp;`) cannot exceed `maxChars`. Keeps the
- * most recent message(s) and prepends `<omitted count="N" />` when needed.
+ * most recent message(s), accounts for `<omitted count="N" />` and newline
+ * separators, and truncates a single oversized block safely if needed.
  */
 export function renderCappedBatchBlocks(
   blocks: readonly string[],
@@ -87,16 +126,39 @@ export function renderCappedBatchBlocks(
 ): { text: string; keptCount: number } {
   const kept = [...blocks];
   let omitted = initialOmitted;
-  let total = kept.reduce((sum, b) => sum + b.length, 0);
-  while (kept.length > 1 && total > maxChars) {
-    const dropped = kept.shift();
-    if (dropped === undefined) break;
-    total -= dropped.length;
+  while (kept.length > 1 && renderedLength(kept, omitted) > maxChars) {
+    kept.shift();
     omitted += 1;
   }
-  const output =
-    omitted > 0 ? [`<omitted count="${omitted}" />`, ...kept] : kept;
-  return { text: output.join('\n'), keptCount: kept.length };
+  const prefix = omitted > 0 ? `<omitted count="${omitted}" />\n` : '';
+  if (kept.length === 1) {
+    const remaining = maxChars - prefix.length;
+    if (kept[0]!.length > remaining) {
+      const closing = '\n</message>';
+      const marker = '\n…[truncated]';
+      const suffix = kept[0]!.endsWith(closing)
+        ? `${marker}${closing}`
+        : marker;
+      if (remaining > suffix.length) {
+        kept[0] =
+          truncateUtf16Safe(kept[0]!, remaining - suffix.length) + suffix;
+      } else if (remaining > 0) {
+        kept[0] = truncateUtf16Safe(kept[0]!, remaining);
+      } else {
+        kept[0] = '';
+      }
+    }
+  }
+  const text =
+    prefix !== ''
+      ? kept.length > 0 && kept[0] !== ''
+        ? `${prefix}${kept.join('\n')}`
+        : prefix.trimEnd()
+      : kept.join('\n');
+  return {
+    text: text.length > maxChars ? truncateUtf16Safe(text, maxChars) : text,
+    keptCount: kept.length,
+  };
 }
 
 function escapeXmlAttr(value: string): string {
@@ -118,10 +180,13 @@ export class FeishuUnmentionedGroupBatcher {
   private readonly maxMessages: number;
   private readonly maxChars: number;
   private readonly now: () => number;
-  private readonly onFlush: (batch: UnmentionedBatch) => void;
+  private readonly onFlush: (
+    batch: UnmentionedBatch,
+    handle: UnmentionedFlushHandle,
+  ) => Promise<void> | void;
   private readonly buckets = new Map<string, PendingBucket>();
-  private readonly lastFlushedAt = new Map<string, number>();
-  private readonly generations = new Map<string, number>();
+  private readonly inFlight = new Map<string, ActiveFlight>();
+  private readonly lastFlushedAt = new Map<string, LastFlushRecord>();
   private closed = false;
 
   constructor(opts: FeishuUnmentionedGroupBatcherOptions) {
@@ -143,11 +208,11 @@ export class FeishuUnmentionedGroupBatcher {
     if (this.closed) return;
     const key = targetKey(target);
     const currentNow = this.now();
+    this.pruneExpiredFlushes(currentNow);
     let bucket = this.buckets.get(key);
     if (bucket !== undefined && bucket.expectedTeamName !== expectedTeamName) {
       if (bucket.timer !== null) clearTimeout(bucket.timer);
       this.buckets.delete(key);
-      this.bumpGeneration(key);
       bucket = undefined;
     }
     if (bucket === undefined) {
@@ -186,7 +251,7 @@ export class FeishuUnmentionedGroupBatcher {
     const targetAt = Math.min(debounceAt, maxWaitAt);
     const lastFlush = this.lastFlushedAt.get(key);
     const cooldownUntil =
-      lastFlush !== undefined ? lastFlush + this.cooldownMs : 0;
+      lastFlush !== undefined ? lastFlush.at + this.cooldownMs : 0;
     const delay = Math.max(0, Math.max(targetAt, cooldownUntil) - currentNow);
 
     if (bucket.timer !== null) clearTimeout(bucket.timer);
@@ -196,18 +261,17 @@ export class FeishuUnmentionedGroupBatcher {
   }
 
   /**
-   * Synchronously cancel any pending unmentioned batch for `target`, bump its
-   * generation (superseding any in-flight flush), and return its buffered
-   * messages so an arriving `@-mentioned` message absorbs them in one turn.
+   * Synchronously cancel any pending unmentioned bucket for `target` and return
+   * its buffered messages so an arriving `@-mentioned` message absorbs them in
+   * one turn. Writes nothing when no pending bucket exists.
    */
   drain(target: FeishuTarget): DrainedUnmentionedMessages | null {
     const key = targetKey(target);
-    this.bumpGeneration(key);
     const bucket = this.buckets.get(key);
     if (bucket === undefined) return null;
     if (bucket.timer !== null) clearTimeout(bucket.timer);
     this.buckets.delete(key);
-    this.lastFlushedAt.set(key, this.now());
+    this.recordFlush(key, bucket.target.chatId, this.now());
     return {
       expectedTeamName: bucket.expectedTeamName,
       events: bucket.events,
@@ -215,42 +279,80 @@ export class FeishuUnmentionedGroupBatcher {
     };
   }
 
-  /** Drop buffered unmentioned batches and supersede in-flight flushes for a chat whose routing changed. */
+  /**
+   * Wait for any already-fired unmentioned batch for `target` to finish
+   * settling before an arriving `@-mentioned` message submits, preserving
+   * chronological order without dropping accepted messages or racing turns.
+   */
+  async waitForInFlight(target: FeishuTarget): Promise<void> {
+    const flight = this.inFlight.get(targetKey(target));
+    if (flight !== undefined) {
+      await flight.promise;
+    }
+  }
+
+  /** Drop buffered batches, invalidate in-flight flushes, and clear cooldown state for a chat whose routing changed. */
   clearChat(chatId: string): void {
     for (const [key, bucket] of [...this.buckets]) {
       if (bucket.target.chatId !== chatId) continue;
       if (bucket.timer !== null) clearTimeout(bucket.timer);
       this.buckets.delete(key);
-      this.bumpGeneration(key);
     }
-    for (const key of [...this.generations.keys()]) {
-      if (key === chatId || key.startsWith(`${chatId}:`)) {
-        this.bumpGeneration(key);
+    for (const flight of this.inFlight.values()) {
+      if (flight.target.chatId === chatId) {
+        flight.invalidated = true;
+      }
+    }
+    for (const [key, record] of [...this.lastFlushedAt]) {
+      if (record.chatId === chatId) {
+        this.lastFlushedAt.delete(key);
       }
     }
   }
 
-  /** Whether a fired batch has not been superseded by a newer `@-mention` or route change. */
-  isCurrentGeneration(target: FeishuTarget, generation: number): boolean {
-    if (this.closed) return false;
-    return (this.generations.get(targetKey(target)) ?? 0) === generation;
-  }
-
-  /** Cancel all pending timers and drop unsent buffers during teardown. */
+  /** Cancel all pending timers, invalidate in-flight flushes, and drop unsent buffers during teardown. */
   close(): void {
     this.closed = true;
     for (const bucket of this.buckets.values()) {
       if (bucket.timer !== null) clearTimeout(bucket.timer);
     }
+    for (const flight of this.inFlight.values()) {
+      flight.invalidated = true;
+    }
     this.buckets.clear();
+    this.inFlight.clear();
     this.lastFlushedAt.clear();
-    this.generations.clear();
   }
 
-  private bumpGeneration(key: string): number {
-    const next = (this.generations.get(key) ?? 0) + 1;
-    this.generations.set(key, next);
-    return next;
+  /** Number of tracked map entries across buckets, in-flight flushes, and cooldowns (for tests). */
+  trackedCounts(): {
+    buckets: number;
+    inFlight: number;
+    lastFlushedAt: number;
+  } {
+    return {
+      buckets: this.buckets.size,
+      inFlight: this.inFlight.size,
+      lastFlushedAt: this.lastFlushedAt.size,
+    };
+  }
+
+  private recordFlush(key: string, chatId: string, now: number): void {
+    this.pruneExpiredFlushes(now);
+    if (this.cooldownMs <= 0) return;
+    this.lastFlushedAt.set(key, { at: now, chatId });
+  }
+
+  private pruneExpiredFlushes(now: number): void {
+    if (this.cooldownMs <= 0) {
+      this.lastFlushedAt.clear();
+      return;
+    }
+    for (const [key, record] of this.lastFlushedAt) {
+      if (record.at + this.cooldownMs <= now) {
+        this.lastFlushedAt.delete(key);
+      }
+    }
   }
 
   private fire(key: string): void {
@@ -259,15 +361,53 @@ export class FeishuUnmentionedGroupBatcher {
     if (bucket === undefined) return;
     if (bucket.timer !== null) clearTimeout(bucket.timer);
     this.buckets.delete(key);
-    this.lastFlushedAt.set(key, this.now());
-    const generation = this.generations.get(key) ?? 0;
-    this.generations.set(key, generation);
-    this.onFlush({
+    this.recordFlush(key, bucket.target.chatId, this.now());
+    const batch: UnmentionedBatch = {
       target: bucket.target,
       expectedTeamName: bucket.expectedTeamName,
-      generation,
       events: bucket.events,
       omittedCount: bucket.omittedCount,
-    });
+    };
+    const previous = this.inFlight.get(key)?.promise;
+    const flight: ActiveFlight = {
+      target: bucket.target,
+      promise: Promise.resolve(),
+      invalidated: false,
+    };
+    const handle: UnmentionedFlushHandle = {
+      isValid: () => !this.closed && !flight.invalidated,
+    };
+    if (previous === undefined) {
+      let syncResult: Promise<void> | void;
+      try {
+        syncResult = this.onFlush(batch, handle);
+      } catch {
+        return;
+      }
+      if (syncResult === undefined) return;
+      const settled = Promise.resolve(syncResult)
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.inFlight.get(key) === flight) {
+            this.inFlight.delete(key);
+          }
+        });
+      flight.promise = settled;
+      this.inFlight.set(key, flight);
+      return;
+    }
+    const settled = previous
+      .then(() => {
+        if (!handle.isValid()) return;
+        return this.onFlush(batch, handle);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.inFlight.get(key) === flight) {
+          this.inFlight.delete(key);
+        }
+      });
+    flight.promise = settled;
+    this.inFlight.set(key, flight);
   }
 }

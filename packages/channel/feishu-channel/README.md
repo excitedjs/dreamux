@@ -155,13 +155,19 @@ binding itself) may also set optional binding-scoped `trust_group` and
 `require_mention` (`true` / `false` / `null` to inherit) on the binding row in
 `feishu-routing.<slug>.<digest>.json` without mutating `access.json`. Both are
 refused on topic-only binds and refused when loosening under
-`group.policy: "block"`, reset to defaults when binding a different Team without
-passing them, and disappear when unbound or when the Team dissolves. Unmentioned
-human group messages under effective `require_mention: false` are aggregated
-per conversation (`unmentioned_cooldown_ms` default `60000` ms) with an
-unmentioned-group reminder; unbound topics continue to require `@-mention`.
-`/cot [on|off]` toggles COT progress cards per bound Team (default off when
-effective `require_mention` is `false`, on otherwise).
+`group.policy: "block"`, apply only to targets resolved through the whole-group
+binding (never bleeding onto exact topic bindings), reset to defaults when
+binding a different Team without passing them, and disappear when unbound or
+when the Team dissolves. TeamLeader topic binds and `unbind_channel` stay
+owner-restricted (`requireOwner`), and TeamLeader whole-group binds with access
+options are refused when another Team owns an exact topic in the chat.
+Unmentioned human group messages under effective `require_mention: false` are
+aggregated per conversation (`unmentioned_cooldown_ms` default `60000` ms,
+hard 24,000-char rendered cap) with an unmentioned-group reminder; unbound
+topics continue to require `@-mention`. `/cot [on|off]` toggles COT progress
+cards per bound Team (default off when effective `require_mention` is `false`,
+on otherwise; `/cot on` and whole-group trusted Teams render allowlisted public
+progress only and never emit private reasoning or raw tool payloads).
 
 ## Feishu chat information permission
 

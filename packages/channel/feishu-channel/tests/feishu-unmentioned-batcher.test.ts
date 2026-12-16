@@ -5,9 +5,13 @@ import type { FeishuInboundEvent } from '@excitedjs/feishu-transport';
 import {
   DEFAULT_UNMENTIONED_COOLDOWN_MS,
   DEFAULT_UNMENTIONED_DEBOUNCE_MS,
+  DEFAULT_UNMENTIONED_MAX_CHARS,
   DEFAULT_UNMENTIONED_MAX_WAIT_MS,
   FeishuUnmentionedGroupBatcher,
+  formatBatchedMessageBlock,
+  renderCappedBatchBlocks,
   type UnmentionedBatch,
+  type UnmentionedFlushHandle,
 } from '../src/inbound/unmentioned-batcher.js';
 import { chatTarget, topicTarget } from '../src/routing/target.js';
 
@@ -47,7 +51,9 @@ describe('FeishuUnmentionedGroupBatcher', () => {
   it('merges rapid bursts within the 5s debounce window into one flush', () => {
     const flushes: UnmentionedBatch[] = [];
     const batcher = new FeishuUnmentionedGroupBatcher({
-      onFlush: (b) => flushes.push(b),
+      onFlush: (b) => {
+        flushes.push(b);
+      },
     });
     const target = chatTarget('oc_group', 'group');
 
@@ -70,7 +76,9 @@ describe('FeishuUnmentionedGroupBatcher', () => {
   it('flushes at the 15s max-wait ceiling even under steady chatter', () => {
     const flushes: UnmentionedBatch[] = [];
     const batcher = new FeishuUnmentionedGroupBatcher({
-      onFlush: (b) => flushes.push(b),
+      onFlush: (b) => {
+        flushes.push(b);
+      },
     });
     const target = chatTarget('oc_group', 'group');
 
@@ -88,7 +96,9 @@ describe('FeishuUnmentionedGroupBatcher', () => {
   it('enforces the 60s default cooldown and respects a custom cooldown override', () => {
     const flushes: UnmentionedBatch[] = [];
     const batcher = new FeishuUnmentionedGroupBatcher({
-      onFlush: (b) => flushes.push(b),
+      onFlush: (b) => {
+        flushes.push(b);
+      },
     });
     const target = chatTarget('oc_group', 'group');
 
@@ -111,7 +121,9 @@ describe('FeishuUnmentionedGroupBatcher', () => {
     const fastFlushes: UnmentionedBatch[] = [];
     const fast = new FeishuUnmentionedGroupBatcher({
       cooldownMs: 0,
-      onFlush: (b) => fastFlushes.push(b),
+      onFlush: (b) => {
+        fastFlushes.push(b);
+      },
     });
     fast.enqueue(target, 'team-a', msg('om_a', 'a'));
     vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
@@ -126,7 +138,9 @@ describe('FeishuUnmentionedGroupBatcher', () => {
     const batcher = new FeishuUnmentionedGroupBatcher({
       maxMessages: 3,
       maxChars: 80,
-      onFlush: (b) => flushes.push(b),
+      onFlush: (b) => {
+        flushes.push(b);
+      },
     });
     const target = chatTarget('oc_group', 'group');
 
@@ -147,7 +161,9 @@ describe('FeishuUnmentionedGroupBatcher', () => {
     const charBatcher = new FeishuUnmentionedGroupBatcher({
       maxMessages: 20,
       maxChars: 50,
-      onFlush: (b) => charFlushes.push(b),
+      onFlush: (b) => {
+        charFlushes.push(b);
+      },
     });
     charBatcher.enqueue(target, 'team-a', msg('om_c1', 'a'.repeat(30)));
     charBatcher.enqueue(target, 'team-a', msg('om_c2', 'b'.repeat(30)));
@@ -162,7 +178,9 @@ describe('FeishuUnmentionedGroupBatcher', () => {
   it('isolates separate groups and separate topics within the same group', () => {
     const flushes: UnmentionedBatch[] = [];
     const batcher = new FeishuUnmentionedGroupBatcher({
-      onFlush: (b) => flushes.push(b),
+      onFlush: (b) => {
+        flushes.push(b);
+      },
     });
 
     batcher.enqueue(
@@ -187,7 +205,9 @@ describe('FeishuUnmentionedGroupBatcher', () => {
   it('drain cancels pending timer and returns buffered messages synchronously; close drops everything', () => {
     const flushes: UnmentionedBatch[] = [];
     const batcher = new FeishuUnmentionedGroupBatcher({
-      onFlush: (b) => flushes.push(b),
+      onFlush: (b) => {
+        flushes.push(b);
+      },
     });
     const target = chatTarget('oc_group', 'group');
 
@@ -204,5 +224,87 @@ describe('FeishuUnmentionedGroupBatcher', () => {
     batcher.close();
     vi.advanceTimersByTime(DEFAULT_UNMENTIONED_COOLDOWN_MS);
     expect(flushes).toHaveLength(0);
+  });
+
+  it('keeps maps clean on ordinary drain, prunes expired cooldowns, and invalidates in-flight flushes on clearChat', async () => {
+    const handles: UnmentionedFlushHandle[] = [];
+    let releaseFlush!: () => void;
+    const batcher = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 10_000,
+      onFlush: (_batch, handle) => {
+        handles.push(handle);
+        return new Promise<void>((resolve) => {
+          releaseFlush = resolve;
+        });
+      },
+    });
+
+    // Ordinary @-mention drain with no pending bucket writes zero map entries.
+    expect(batcher.drain(topicTarget('oc_ordinary', 'omt_1'))).toBeNull();
+    expect(batcher.drain(topicTarget('oc_ordinary', 'omt_2'))).toBeNull();
+    expect(batcher.trackedCounts()).toEqual({
+      buckets: 0,
+      inFlight: 0,
+      lastFlushedAt: 0,
+    });
+
+    // Enqueue and fire a topic batch in oc_a, plus a buffered batch in oc_b.
+    const topicA = topicTarget('oc_a', 'omt_a');
+    const groupB = chatTarget('oc_b', 'group');
+    batcher.enqueue(topicA, 'team-a', msg('om_a1', 'hello a', 'oc_a', 'omt_a'));
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(handles).toHaveLength(1);
+    expect(handles[0]!.isValid()).toBe(true);
+    expect(batcher.trackedCounts().inFlight).toBe(1);
+
+    batcher.enqueue(groupB, 'team-b', msg('om_b1', 'hello b', 'oc_b'));
+
+    // clearChat('oc_a') matches target.chatId (not raw prefix!) and invalidates in-flight flush + cooldown for oc_a only.
+    batcher.clearChat('oc_a');
+    expect(handles[0]!.isValid()).toBe(false);
+    expect(batcher.trackedCounts().lastFlushedAt).toBe(0);
+    expect(batcher.trackedCounts().buckets).toBe(1);
+
+    releaseFlush();
+    await batcher.waitForInFlight(topicA);
+    expect(batcher.trackedCounts().inFlight).toBe(0);
+
+    // Expired lastFlushedAt entries are pruned on subsequent operations.
+    batcher.drain(groupB);
+    expect(batcher.trackedCounts().lastFlushedAt).toBe(1);
+    vi.advanceTimersByTime(10_000);
+    batcher.enqueue(
+      chatTarget('oc_c', 'group'),
+      'team-c',
+      msg('om_c', 'c', 'oc_c'),
+    );
+    expect(batcher.trackedCounts().lastFlushedAt).toBe(0);
+    batcher.close();
+  });
+
+  it('enforces maxChars as a hard rendered ceiling including omitted prefix, separators, and oversized single block', () => {
+    const oversized = formatBatchedMessageBlock(
+      { message_id: 'om_big', sender_id: 'ou_1' },
+      '&amp;'.repeat(7_000),
+    );
+    expect(oversized.length).toBeGreaterThan(DEFAULT_UNMENTIONED_MAX_CHARS);
+    const rendered = renderCappedBatchBlocks(
+      [oversized, oversized],
+      0,
+      DEFAULT_UNMENTIONED_MAX_CHARS,
+    );
+    expect(rendered.keptCount).toBe(1);
+    expect(rendered.text.length).toBeLessThanOrEqual(
+      DEFAULT_UNMENTIONED_MAX_CHARS,
+    );
+    expect(rendered.text).toContain('<omitted count="1" />');
+    expect(rendered.text).toContain('…[truncated]');
+    expect(rendered.text.endsWith('</message>')).toBe(true);
+
+    // Tight budget where two blocks individually fit but prefix + separator would overflow.
+    const a = formatBatchedMessageBlock({ message_id: '1' }, 'x'.repeat(20));
+    const b = formatBatchedMessageBlock({ message_id: '2' }, 'y'.repeat(20));
+    const tight = renderCappedBatchBlocks([a, b], 0, a.length + b.length);
+    expect(tight.text.length).toBeLessThanOrEqual(a.length + b.length);
   });
 });

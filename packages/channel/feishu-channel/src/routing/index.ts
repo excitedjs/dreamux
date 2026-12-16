@@ -216,13 +216,55 @@ export class FeishuRouting {
     };
   }
 
-  /** Unique chat ids currently routed to `teamName`. */
-  boundChatIdsForTeam(teamName: string): readonly string[] {
-    const chats = new Set<string>();
+  /**
+   * Binding-level group access overrides that apply to `target`.
+   *
+   * Whole-group `trust_group` and `require_mention` apply only when `target`
+   * resolves to the whole-group binding (the group itself, or a topic without
+   * its own exact row). An exact topic binding stays isolated and never
+   * inherits parent-group overrides.
+   */
+  groupAccessForTarget(target: FeishuTarget): GroupGateOverrides {
+    const plan = this.plan(target, false);
+    if (plan.kind !== 'bound' || plan.matched.kind !== 'group') return {};
+    return this.groupAccessForChat(plan.matched.chatId);
+  }
+
+  /** Whether any exact topic binding exists in `chatId`. */
+  hasExactTopicBindingsInChat(chatId: string): boolean {
+    return this.store.current.bindings.some(
+      (row) => row.target.kind === 'topic' && row.target.chat_id === chatId,
+    );
+  }
+
+  /**
+   * Whether any binding owned by `teamName` currently has effective
+   * `require_mention === false`. Only whole-group rows carry a per-binding
+   * override; exact topic rows always inherit `globalRequireMention`.
+   */
+  hasNoMentionBindingForTeam(
+    teamName: string,
+    globalRequireMention: boolean,
+  ): boolean {
     for (const row of this.store.current.bindings) {
-      if (row.team_name === teamName) chats.add(row.target.chat_id);
+      if (row.team_name !== teamName) continue;
+      const effective =
+        row.target.kind === 'group'
+          ? (row.require_mention ?? globalRequireMention)
+          : globalRequireMention;
+      if (!effective) return true;
     }
-    return [...chats];
+    return false;
+  }
+
+  /** Whether `teamName` owns any whole-group binding with `trust_group: true`. */
+  hasTrustedGroupBindingForTeam(teamName: string): boolean {
+    return this.store.current.bindings.some(
+      (row) =>
+        row.team_name === teamName &&
+        row.target.kind === 'group' &&
+        row.trust_group === true,
+    );
   }
 
   /** Explicit per-Team COT preference (`true`/`false`), or `undefined` when using default. */
@@ -272,6 +314,7 @@ export class FeishuRouting {
     spaceId: string | null;
     rootMessageId: string | null;
     requireOwner?: string;
+    forbidOtherTeamTopicsInChat?: boolean;
     groupAccess?: FeishuGroupAccessPatch;
   }): Promise<{
     previousTeamName: string | null;
@@ -308,19 +351,37 @@ export class FeishuRouting {
             'Bind a chat that is not a Collaboration Space.',
         );
       }
+      if (
+        input.forbidOtherTeamTopicsInChat === true &&
+        input.target.kind === 'group' &&
+        document.bindings.some(
+          (row) =>
+            row.target.kind === 'topic' &&
+            row.target.chat_id === input.target.chatId &&
+            row.team_name !== input.teamName,
+        )
+      ) {
+        throw new PublicInvokeFailure(
+          'This Feishu chat has topic bindings owned by another Team. ' +
+            'Ask the Dispatcher to apply whole-group access options here.',
+        );
+      }
       const existing = document.bindings.find(
         (row) => targetKey(fromRecord(row.target)) === key,
       );
+      if (
+        input.requireOwner !== undefined &&
+        ((existing !== undefined &&
+          existing.team_name !== input.requireOwner) ||
+          (displaced.servingTeamName !== null &&
+            displaced.servingTeamName !== input.requireOwner))
+      ) {
+        throw new PublicInvokeFailure(
+          'This Feishu conversation is already routed to another Team. ' +
+            'Ask the Dispatcher to move it.',
+        );
+      }
       if (existing !== undefined) {
-        if (
-          input.requireOwner !== undefined &&
-          existing.team_name !== input.requireOwner
-        ) {
-          throw new PublicInvokeFailure(
-            'This Feishu conversation is already routed to another Team. ' +
-              'Ask the Dispatcher to move it.',
-          );
-        }
         displaced.teamName = existing.team_name;
         const rootMessageId = input.rootMessageId ?? existing.root_message_id;
         const sameTeam = existing.team_name === input.teamName;
