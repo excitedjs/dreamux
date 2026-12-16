@@ -150,6 +150,19 @@ takes effect when the new server starts.
 may deliver ordinary text in a trusted chat but cannot mutate peer-bot trust;
 the command is diagnosed as `sender_not_followed` and writes no trust.
 
+Whole-group `bind_channel` calls (from either the Dispatcher or a TeamLeader
+binding itself) may also set optional binding-scoped `trust_group` and
+`require_mention` (`true` / `false` / `null` to inherit) on the binding row in
+`feishu-routing.<slug>.<digest>.json` without mutating `access.json`. Both are
+refused on topic-only binds and refused when loosening under
+`group.policy: "block"`, reset to defaults when binding a different Team without
+passing them, and disappear when unbound or when the Team dissolves. Unmentioned
+human group messages under effective `require_mention: false` are aggregated
+per conversation (`unmentioned_cooldown_ms` default `60000` ms) with an
+unmentioned-group reminder; unbound topics continue to require `@-mention`.
+`/cot [on|off]` toggles COT progress cards per bound Team (default off when
+effective `require_mention` is `false`, on otherwise).
+
 ## Feishu chat information permission
 
 Topic identity is Feishu's own `thread_id`: a group message carrying one is a

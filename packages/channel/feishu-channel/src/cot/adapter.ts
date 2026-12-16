@@ -101,6 +101,13 @@ export interface FeishuCotAdapterOptions {
   readonly lifecycle: FeishuLifecycle;
   /** Whether native reasoning reaches the card. Off when the config omits it. */
   readonly cotReasoning: boolean;
+  /**
+   * Optional per-Team display toggle. Defaults to enabled for all Teams when
+   * omitted. Affects TeamLeader COT cards only; Dispatcher is unaffected.
+   * Evaluated uniformly per Team (not per chat) so anchor opening and activity
+   * finishing never disagree when a Team serves multiple chats.
+   */
+  readonly isTeamCotEnabled?: (teamName: string) => boolean;
 }
 
 /** One optimistic anchor transition, scoped to the generation it created. */
@@ -205,6 +212,7 @@ export class FeishuCotAdapter {
     this.guardLive(
       'binding fallback anchor failed; notification unchanged',
       () => {
+        if (!this.teamCotEnabled(teamName)) return;
         const identity = inboundRecipient(teamName);
         const prepared = prepareVisibleAnchor(anchor);
         if (identity === null || prepared === null) return;
@@ -232,6 +240,25 @@ export class FeishuCotAdapter {
     this.guardLive(
       'route claim failed; display only',
       () => this.onRouteClaimedUnguarded(input),
+      undefined,
+    );
+  }
+
+  /** COT cards were disabled for this Team; close any active card cleanly. */
+  onTeamCotDisabled(teamName: string): void {
+    this.guardLive(
+      'team COT disable failed; display only',
+      () => {
+        if (this.closed) return;
+        const key = cotRecipientKey({ kind: 'leader', teamName });
+        const state = this.states.get(key);
+        if (state === undefined) return;
+        state.generation += 1;
+        this.detach(key, state, 'completed');
+        state.anchor = null;
+        state.openCalls.clear();
+        this.reapState(key, state);
+      },
       undefined,
     );
   }
@@ -284,12 +311,19 @@ export class FeishuCotAdapter {
     }
   }
 
+  private teamCotEnabled(teamName: string): boolean {
+    return this.opts.isTeamCotEnabled?.(teamName) ?? true;
+  }
+
   private beginInboundSubmissionUnguarded(input: {
     readonly teamName: string | null;
     readonly anchor: VisibleMessageAnchor;
     readonly sourceId: string;
   }): FeishuCotInboundSubmission | null {
     if (this.closed) return null;
+    if (input.teamName !== null && !this.teamCotEnabled(input.teamName)) {
+      return null;
+    }
     const anchor = prepareVisibleAnchor(input.anchor);
     if (anchor === null) return null;
     const identity = inboundRecipient(input.teamName);
@@ -600,6 +634,9 @@ export class FeishuCotAdapter {
     if (this.closed) return null;
     const identity = cotRecipientOf(event);
     if (identity === null) return null;
+    if (identity.kind === 'leader' && !this.teamCotEnabled(identity.teamName)) {
+      return null;
+    }
     const key = cotRecipientKey(identity);
     const state = this.states.get(key);
     return state === undefined ? null : { key, state };

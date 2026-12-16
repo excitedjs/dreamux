@@ -170,6 +170,40 @@ the same change that touches it.
   the command table itself, so a command the Channel can run is a command
   `/help` names.
   (Task: [add-bind-and-help-slash-commands](/.agents/tasks/channel/add-bind-and-help-slash-commands/README.md).)
+- **Whole-group `bind_channel` supports explicit `trust_group` and
+  `require_mention` overrides, and TeamLeaders may take over bindings without
+  inheriting the previous Team's overrides.** Both Dispatcher `bind_channel` and
+  TeamLeader self-service `bind_channel` accept optional `trust_group`
+  (`boolean`) and `require_mention` (`boolean | null`) on whole-group binds
+  (refused on topic-only binds and refused when loosening under `access.json`
+  `group.policy: "block"`). TeamLeader `bind_channel` still carries no
+  `team_name` argument (binding only its own Team) and may bind itself onto a
+  conversation previously routed to another Team (while `unbind_channel` stays
+  restricted to its own routes). Overrides live on the whole-group binding row
+  in the channel's routing document rather than mutating operator-maintained
+  `access.json`: binding alone never implies trust, rebinding to a different
+  Team without passing those parameters resets both to defaults rather than
+  inheriting the previous Team's settings, same-Team rebinds preserve them when
+  omitted, and unbinding or dissolving the Team removes them. When effective
+  `require_mention` is `false`, unmentioned ordinary human group messages are
+  delivered OpenClaw-style with `UNMENTIONED_GROUP_CHANNEL_REMINDER` and
+  aggregated/throttled per conversation (5s debounce, 15s max-wait, 60s default
+  cooldown configurable globally via `unmentioned_cooldown_ms`, capped at 20
+  messages / 24,000 chars; arriving `@-mentions` drain buffered context into
+  that turn), while unbound topics still drop unmentioned messages so casual
+  topics never auto-provision Teams or flood the Dispatcher. Peer bots,
+  `/introduce`, and group slash commands keep their existing `@-mention` and
+  sender-authorization boundaries.
+  (Task: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md).)
+- **`/cot [on|off]` toggles COT progress cards per bound Team.** Scoped strictly
+  to the addressed conversation's bound Team (never affecting other Teams, the
+  Dispatcher, or final `reply` messages), persisted in the channel's routing
+  document, and cleaned up on Team dissolution. When a Team has no explicit
+  `/cot` override, COT cards default to **off** if its bound group has effective
+  `require_mention === false`, and **on** otherwise; `/cot` reports the current
+  status, and `/cot on` / `/cot off` explicitly overrides the default while
+  continuing to respect channel-level `cot.reasoning` and existing redaction.
+  (Task: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md).)
 - **An interrupted turn says so on its card.** When a turn is interrupted, the
   card gains the line `[Request interrupted by user]` where the agent's next
   words would have gone, and the card's status reads 任务中断 rather than

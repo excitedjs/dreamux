@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Update built-in Feishu maintenance skill references for binding-scoped trust_group and require_mention overrides, unmentioned_cooldown_ms config, and Team-scoped /cot preferences.",
+      "type": "minor",
+      "packageName": "@excitedjs/dreamux"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux",
+  "email": "053700@gmail.com"
+}

@@ -179,6 +179,7 @@ type DispatchFixture = Pick<DispatchContext, 'plan' | 'bindings'> & {
   messageId?: string;
   bindChannel?: DispatchContext['bindingOperations']['bindChannel'];
   resolveChatName?: NonNullable<DispatchContext['bot']['resolveChatName']>;
+  cotControl?: DispatchContext['cotControl'];
 };
 function dispatch(
   command: FeishuSlashCommandName,
@@ -205,6 +206,9 @@ function dispatch(
     commands,
     plan: context.plan,
     bindings: context.bindings,
+    ...(context.cotControl !== undefined
+      ? { cotControl: context.cotControl }
+      : {}),
   });
 }
 
@@ -236,6 +240,7 @@ describe('Feishu slash command dispatch', () => {
     });
     const expected: Record<FeishuSlashCommandName, string> = {
       bind: '- `/bind <team_name>` — Route this group to a Team.',
+      cot: '- `/cot [on|off]` — Show or toggle COT progress cards for this Team.',
       dissolve: "- `/dissolve` — Dissolve this conversation's bound Team.",
       help: '- `/help` — Show this list.',
       stop: '- `/stop` — Interrupt the current turn in this conversation.',
@@ -248,6 +253,104 @@ describe('Feishu slash command dispatch', () => {
     for (const name of Object.keys(expected)) {
       expect(detect({ text: `/${name}` })?.name).toBe(name);
     }
+  });
+
+  it('handles /cot status, on, off, default-off explanation, invalid args, and unbound conversations', async () => {
+    const getTeamCotStatus =
+      vi.fn<NonNullable<DispatchContext['cotControl']>['getTeamCotStatus']>();
+    const setTeamCotEnabled =
+      vi.fn<NonNullable<DispatchContext['cotControl']>['setTeamCotEnabled']>();
+    const cotControl = { getTeamCotStatus, setTeamCotEnabled };
+
+    // Unbound conversation refuses without calling cotControl.
+    await expect(
+      dispatch(
+        'cot',
+        {
+          plan: { kind: 'dispatcher', reason: 'no_binding' },
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl,
+        },
+        'off',
+      ),
+    ).resolves.toEqual({
+      kind: 'text',
+      text: 'This conversation has no bound Team.',
+    });
+    expect(setTeamCotEnabled).not.toHaveBeenCalled();
+
+    const boundPlan = {
+      kind: 'bound' as const,
+      teamName: 'alpha',
+      matched: chatTarget('oc_a', 'group'),
+    };
+    getTeamCotStatus.mockResolvedValueOnce({
+      enabled: false,
+      source: 'default_no_mention',
+    });
+    await expect(
+      dispatch(
+        'cot',
+        {
+          plan: boundPlan,
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl,
+        },
+        '',
+      ),
+    ).resolves.toEqual({
+      kind: 'text',
+      text: 'COT cards for Team "alpha" are currently off (default when require_mention is false; use /cot on to enable).',
+    });
+
+    setTeamCotEnabled.mockResolvedValueOnce({ enabled: false, changed: true });
+    await expect(
+      dispatch(
+        'cot',
+        {
+          plan: boundPlan,
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl,
+        },
+        'OFF',
+      ),
+    ).resolves.toEqual({
+      kind: 'text',
+      text: 'COT cards for Team "alpha" are now off.',
+    });
+
+    setTeamCotEnabled.mockResolvedValueOnce({ enabled: false, changed: false });
+    await expect(
+      dispatch(
+        'cot',
+        {
+          plan: boundPlan,
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl,
+        },
+        'off',
+      ),
+    ).resolves.toEqual({
+      kind: 'text',
+      text: 'COT cards for Team "alpha" are already off.',
+    });
+
+    await expect(
+      dispatch(
+        'cot',
+        {
+          plan: boundPlan,
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl,
+        },
+        'maybe',
+      ),
+    ).resolves.toEqual({ kind: 'text', text: 'Usage: /cot [on|off]' });
   });
 
   it('targets a bound Team for stop and renders idle distinctly', async () => {

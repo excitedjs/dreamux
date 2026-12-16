@@ -119,7 +119,7 @@ describe('bind_channel — Dispatcher vs TeamLeader are disjoint definitions', (
     expect(dispatcherProps.required).toContain('team_name');
   });
 
-  it('the TeamLeader definition derives the Team from the caller and passes it as requireOwner', async () => {
+  it('the TeamLeader definition derives the Team from the caller without requireOwner (may rebind another Team’s chat)', async () => {
     const session = fakeSession();
     const input = leaderBindChannelDef.parse({ chat_id: 'oc_own' });
     await leaderBindChannelDef.handle(ctx(teamLeader, session), input);
@@ -129,7 +129,6 @@ describe('bind_channel — Dispatcher vs TeamLeader are disjoint definitions', (
         target: { kind: 'group', chatId: 'oc_own' },
         teamName: 'my-team',
         display: null,
-        requireOwner: 'my-team',
       },
     ]);
   });
@@ -422,10 +421,112 @@ describe.each([dispatcher, teamLeader])('$kind binding receipts', (caller) => {
       });
       if (result.ok) {
         expect(result.text).not.toContain('Previous binding:');
+        expect(result.text).not.toContain('Group access:');
         expect(result.text).not.toMatch(/^\s*\{/);
       }
     },
   );
+
+  it('forwards optional trust_group and require_mention (true/false/null) on whole-group binds and formats summary', async () => {
+    const session = fakeSession();
+    const spy = vi.spyOn(session.bindings, 'bindChannel').mockResolvedValue({
+      team_name: 'my-team',
+      previous_team_name: null,
+      group_access: {
+        trusted_group: true,
+        require_mention: false,
+        effective_require_mention: false,
+      },
+    });
+    const result = await mcpFor(session).invoke(
+      {
+        name: 'bind_channel',
+        arguments: {
+          chat_id: 'oc_target',
+          ...(caller.kind === 'dispatcher' ? { team_name: 'my-team' } : {}),
+          trust_group: true,
+          require_mention: false,
+        },
+      },
+      context,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: { kind: 'group', chatId: 'oc_target' },
+        teamName: 'my-team',
+        groupAccess: { trustGroup: true, requireMention: false },
+      }),
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        group_access: {
+          trusted_group: true,
+          require_mention: false,
+          effective_require_mention: false,
+        },
+      },
+      text: expect.stringContaining(
+        'Group access: trusted_group=true, require_mention=false.',
+      ),
+    });
+
+    spy.mockResolvedValueOnce({
+      team_name: 'my-team',
+      previous_team_name: 'my-team',
+      group_access: {
+        trusted_group: false,
+        require_mention: 'inherit',
+        effective_require_mention: true,
+      },
+    });
+    const inheritResult = await mcpFor(session).invoke(
+      {
+        name: 'bind_channel',
+        arguments: {
+          chat_id: 'oc_target',
+          ...(caller.kind === 'dispatcher' ? { team_name: 'my-team' } : {}),
+          trust_group: false,
+          require_mention: null,
+        },
+      },
+      context,
+    );
+    expect(inheritResult).toMatchObject({
+      ok: true,
+      text: expect.stringContaining(
+        'Group access: trusted_group=false, require_mention=inherit (effective=true).',
+      ),
+    });
+  });
+
+  it('refuses trust_group or require_mention on topic-only binds without calling bindChannel', async () => {
+    const session = fakeSession();
+    const spy = vi.spyOn(session.bindings, 'bindChannel');
+    for (const extra of [
+      { trust_group: true },
+      { require_mention: false },
+      { require_mention: null },
+    ]) {
+      const result = await mcpFor(session).invoke(
+        {
+          name: 'bind_channel',
+          arguments: {
+            chat_id: 'oc_target',
+            thread_id: 'omt_topic',
+            ...(caller.kind === 'dispatcher' ? { team_name: 'my-team' } : {}),
+            ...extra,
+          },
+        },
+        context,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        message: expect.stringContaining('whole-group bindings'),
+      });
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
 
   it('reports the previous exact binding, including a same-Team rebind', async () => {
     const session = fakeSession();

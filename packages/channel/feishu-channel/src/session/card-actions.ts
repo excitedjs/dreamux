@@ -23,7 +23,7 @@ import {
 } from '@excitedjs/feishu-transport';
 
 import type { FeishuAccess } from '../access/index.js';
-import type { GateInbound } from '../access/gate.js';
+import type { GateInbound, GroupGateOverrides } from '../access/gate.js';
 import { PAIRING_TOKEN_REGEX } from '../access/state.js';
 import type {
   AskUserRegistry,
@@ -118,6 +118,7 @@ export interface FeishuCardActionsOptions {
   readonly log: DreamuxLogger;
   readonly bot: FeishuBot;
   readonly access: FeishuAccess;
+  readonly groupAccessForChat?: (chatId: string) => GroupGateOverrides;
   readonly extensions: FeishuSessionExtensions;
   readonly askUser: AskUserRegistry;
   readonly targetRouter: FeishuInboundTargeting;
@@ -378,10 +379,13 @@ export class FeishuCardActions {
       ...facts,
       chat_type: 'p2p',
     });
-    const asGroup = await this.opts.access.decide({
-      ...facts,
-      chat_type: 'group',
-    });
+    const asGroup = await this.opts.access.decide(
+      {
+        ...facts,
+        chat_type: 'group',
+      },
+      this.opts.groupAccessForChat?.(openChatId),
+    );
     let decision = asDirect;
     let chatType: 'p2p' | 'group' | undefined;
     if ((asDirect.action === 'deliver') !== (asGroup.action === 'deliver')) {

@@ -52,8 +52,14 @@ import {
 } from '../feishu-extensions.js';
 import { FeishuProvisioning } from '../feishu-provisioning.js';
 import { errorMessage } from '../feishu-submit.js';
-import { onMessage, type FeishuInboundHandle } from '../inbound/pipeline.js';
+import type { FeishuCotControl } from '../feishu-slash-commands.js';
+import {
+  deliverUnmentionedBatch,
+  onMessage,
+  type FeishuInboundHandle,
+} from '../inbound/pipeline.js';
 import { FeishuInboundTargeting } from '../inbound/target.js';
+import { FeishuUnmentionedGroupBatcher } from '../inbound/unmentioned-batcher.js';
 import { FeishuOutbound } from '../outbound/index.js';
 import { FeishuRouting } from '../routing/index.js';
 import { FeishuBindingOperations } from '../routing/operations.js';
@@ -106,6 +112,8 @@ export interface FeishuChannelSessionOptions {
    * it gets the product default, which is off.
    */
   cotReasoning?: boolean;
+  /** Minimum interval (ms) between consecutive unmentioned group flushes per conversation. */
+  unmentionedCooldownMs?: number;
   /** The Feishu extensions this session runs; none when omitted. */
   extensions?: FeishuExtensionRegistry;
 }
@@ -135,6 +143,7 @@ export class FeishuChannelSession {
   private initialized = false;
   private subscription: ChannelEventSubscription | undefined;
   private readonly router: FeishuInboundRouter;
+  private readonly unmentionedBatcher: FeishuUnmentionedGroupBatcher;
   readonly tools: FeishuToolSession;
 
   constructor(private readonly opts: FeishuChannelSessionOptions) {
@@ -183,12 +192,32 @@ export class FeishuChannelSession {
       cotClient: this.bot.cot,
       lifecycle: this.lifecycle,
       cotReasoning: opts.cotReasoning === true,
+      isTeamCotEnabled: (teamName) => this.isTeamCotEnabled(teamName),
     });
     this.commands = new FeishuCoreCommands();
     const submitter = new FeishuTeamSubmitter({
       lifecycle: this.lifecycle,
       cot: this.cot,
       commands: this.commands,
+    });
+    this.unmentionedBatcher = new FeishuUnmentionedGroupBatcher({
+      ...(opts.unmentionedCooldownMs !== undefined
+        ? { cooldownMs: opts.unmentionedCooldownMs }
+        : {}),
+      onFlush: (batch) => {
+        if (!this.lifecycle.isLive()) return;
+        const last = batch.events[batch.events.length - 1];
+        this.runDetachedInbound(
+          this.resolveIdentityThen(() =>
+            deliverUnmentionedBatch(this.inboundHandle(), batch),
+          ),
+          {
+            chat_id: batch.target.chatId,
+            message_id: last?.messageId,
+            batched_messages: batch.events.length,
+          },
+        );
+      },
     });
     this.bindings = new FeishuBindingOperations({
       dispatcherId: opts.dispatcherId,
@@ -197,6 +226,8 @@ export class FeishuChannelSession {
       routing: this.routing,
       cot: this.cot,
       commands: this.commands,
+      access: this.access,
+      onRouteChanged: (chatId) => this.unmentionedBatcher.clearChat(chatId),
       outbound: this.outbound,
     });
     this.provisioning = new FeishuProvisioning({
@@ -218,6 +249,7 @@ export class FeishuChannelSession {
       access: this.access,
     });
     this.extensions = new FeishuSessionExtensions(opts.extensions, opts.log);
+    const cotControl = this.buildCotControl();
     this.router = new FeishuInboundRouter({
       log: opts.log,
       routing: this.routing,
@@ -226,12 +258,14 @@ export class FeishuChannelSession {
       submitter,
       commands: this.commands,
       bot: this.bot,
+      cotControl,
     });
     this.cardActions = new FeishuCardActions({
       dispatcherId: opts.dispatcherId,
       log: opts.log,
       bot: this.bot,
       access: this.access,
+      groupAccessForChat: (chatId) => this.routing.groupAccessForChat(chatId),
       extensions: this.extensions,
       askUser: this.askUser,
       targetRouter: this.targetRouter,
@@ -339,6 +373,7 @@ export class FeishuChannelSession {
       // `start()` ever ran, so a caller holding this session's lifecycle sees
       // it end even on this early-close path.
       this.lifecycle.abort();
+      this.unmentionedBatcher.close();
       await this.cot.close();
     }
     await this.bot.close();
@@ -346,6 +381,7 @@ export class FeishuChannelSession {
 
   private async teardown(): Promise<void> {
     this.lifecycle.abort();
+    this.unmentionedBatcher.close();
     this.subscription?.unsubscribe();
     this.subscription = undefined;
     this.askUser.abandonAll();
@@ -359,6 +395,7 @@ export class FeishuChannelSession {
     // Only now is the Channel's own commit queue empty: a listener that
     // removed a binding queued its commit without awaiting it.
     await this.routing.close();
+    await this.access.close();
   }
 
   // ── Inbound ────────────────────────────────────────────────────────────
@@ -462,6 +499,49 @@ export class FeishuChannelSession {
    * called — every other field is a stable collaborator, so this costs one
    * cheap object literal, not a lookup.
    */
+  private isTeamCotEnabled(teamName: string): boolean {
+    const explicit = this.routing.cotPreference(teamName);
+    if (explicit !== undefined) return explicit;
+    const globalMention = this.access.groupRequireMentionIfLoaded();
+    for (const cid of this.routing.boundChatIdsForTeam(teamName)) {
+      const effective =
+        this.routing.groupAccessForChat(cid).requireMention ?? globalMention;
+      if (!effective) return false;
+    }
+    return true;
+  }
+
+  private buildCotControl(): FeishuCotControl {
+    const getTeamCotStatus: FeishuCotControl['getTeamCotStatus'] = async (
+      teamName,
+    ) => {
+      const explicit = this.routing.cotPreference(teamName);
+      if (explicit !== undefined) {
+        return { enabled: explicit, source: 'explicit' };
+      }
+      const globalMention = await this.access.groupRequireMention();
+      for (const cid of this.routing.boundChatIdsForTeam(teamName)) {
+        const effective =
+          this.routing.groupAccessForChat(cid).requireMention ?? globalMention;
+        if (!effective) {
+          return { enabled: false, source: 'default_no_mention' };
+        }
+      }
+      return { enabled: true, source: 'default' };
+    };
+    return {
+      getTeamCotStatus,
+      setTeamCotEnabled: async (teamName, enabled) => {
+        const before = await getTeamCotStatus(teamName);
+        await this.routing.setCotPreference(teamName, enabled);
+        if (!enabled) {
+          this.cot.onTeamCotDisabled(teamName);
+        }
+        return { enabled, changed: before.enabled !== enabled };
+      },
+    };
+  }
+
   private inboundHandle(): FeishuInboundHandle {
     return {
       log: this.opts.log,
@@ -469,6 +549,8 @@ export class FeishuChannelSession {
       attachmentCacheDir: this.opts.attachmentCacheDir,
       bot: this.bot,
       access: this.access,
+      groupAccessForChat: (chatId) => this.routing.groupAccessForChat(chatId),
+      unmentionedBatcher: this.unmentionedBatcher,
       chatBotsStore: this._chatBotsStore,
       botDisplayName: this.bot.botDisplayName ?? 'Dreamux bot',
       targetRouter: this.targetRouter,

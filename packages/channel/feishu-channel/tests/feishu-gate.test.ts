@@ -944,9 +944,186 @@ describe('F. Misc constants and helpers', () => {
 });
 
 // ──────────────────────────────────────────────────────────────────────────
-// Export compatibility check
+// G. Binding-level GroupGateOverrides
 // ──────────────────────────────────────────────────────────────────────────
 
+describe('G. Binding-level GroupGateOverrides', () => {
+  it('requireMention: false overrides global require_mention: true for ordinary human group messages only', () => {
+    const access = state({
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+      allow_users: [SENDER_KNOWN],
+    });
+    expect(
+      dreamuxFeishuGate(
+        access,
+        {
+          chat_type: 'group',
+          sender_id: SENDER_KNOWN,
+          chat_id: CHAT_STRANGER,
+          is_bot_sender: false,
+          trusted_bot: false,
+          bot_mentioned: false,
+        },
+        NOW,
+        { requireMention: false },
+      ).action,
+    ).toEqual({ action: 'deliver' });
+    // Without override on another group, global require_mention: true still drops.
+    expect(
+      dreamuxFeishuGate(
+        access,
+        {
+          chat_type: 'group',
+          sender_id: SENDER_KNOWN,
+          chat_id: 'chat-other',
+          is_bot_sender: false,
+          trusted_bot: false,
+          bot_mentioned: false,
+        },
+        NOW,
+      ).action,
+    ).toEqual({ action: 'drop', reason: 'group_bot_not_mentioned' });
+  });
+
+  it('requireMention: true overrides global require_mention: false for that group only', () => {
+    const access = state({
+      group: { policy: 'follow-user', allow_chats: [], require_mention: false },
+      allow_users: [SENDER_KNOWN],
+    });
+    expect(
+      dreamuxFeishuGate(
+        access,
+        {
+          chat_type: 'group',
+          sender_id: SENDER_KNOWN,
+          chat_id: CHAT_STRANGER,
+          is_bot_sender: false,
+          trusted_bot: false,
+          bot_mentioned: false,
+        },
+        NOW,
+        { requireMention: true },
+      ).action,
+    ).toEqual({ action: 'drop', reason: 'group_bot_not_mentioned' });
+  });
+
+  it('trustGroup: true admits ordinary human members without allow_users or pairing under allowlist and follow-user', () => {
+    for (const policy of ['allowlist', 'follow-user'] as GroupPolicy[]) {
+      const access = state({
+        dm_policy: 'disabled',
+        group: { policy, allow_chats: [], require_mention: true },
+        allow_users: [],
+      });
+      expect(
+        dreamuxFeishuGate(
+          access,
+          {
+            chat_type: 'group',
+            sender_id: SENDER_STRANGER,
+            chat_id: CHAT_STRANGER,
+            is_bot_sender: false,
+            trusted_bot: false,
+            bot_mentioned: true,
+          },
+          NOW,
+          { trustGroup: true },
+        ).action,
+      ).toEqual({ action: 'deliver' });
+    }
+  });
+
+  it('block and unknown group.policy still drop even with trustGroup: true and requireMention: false', () => {
+    for (const [policy, expectedReason] of [
+      ['block', 'group_policy_block'],
+      ['unknown-policy' as GroupPolicy, 'internal'],
+    ] as const) {
+      const access = state({
+        group: { policy, allow_chats: [], require_mention: true },
+      });
+      expect(
+        dreamuxFeishuGate(
+          access,
+          {
+            chat_type: 'group',
+            sender_id: SENDER_STRANGER,
+            chat_id: CHAT_STRANGER,
+            is_bot_sender: false,
+            trusted_bot: false,
+            bot_mentioned: false,
+          },
+          NOW,
+          { trustGroup: true, requireMention: false },
+        ).action,
+      ).toEqual({ action: 'drop', reason: expectedReason });
+    }
+  });
+
+  it('peer bots and P2P chats completely ignore GroupGateOverrides', () => {
+    const access = state({
+      dm_policy: 'allowlist',
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+      allow_users: [],
+    });
+    expect(
+      dreamuxFeishuGate(
+        access,
+        {
+          chat_type: 'group',
+          sender_id: 'ou_peer_bot',
+          chat_id: CHAT_STRANGER,
+          is_bot_sender: true,
+          trusted_bot: true,
+          bot_mentioned: false,
+        },
+        NOW,
+        { trustGroup: true, requireMention: false },
+      ).action,
+    ).toEqual({ action: 'drop', reason: 'group_bot_not_mentioned' });
+    expect(
+      dreamuxFeishuGate(
+        access,
+        {
+          chat_type: 'p2p',
+          sender_id: SENDER_STRANGER,
+          chat_id: 'dm_1',
+          is_bot_sender: false,
+          trusted_bot: false,
+          bot_mentioned: false,
+        },
+        NOW,
+        { trustGroup: true, requireMention: false },
+      ).action,
+    ).toMatchObject({ action: 'drop', reason: 'dm_not_on_allowlist' });
+  });
+
+  it('untrusted follow-user + pairing with requireMention: false still drops unmentioned strangers without pairing', () => {
+    const access = state({
+      dm_policy: 'pairing',
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+      allow_users: [],
+    });
+    expect(
+      dreamuxFeishuGate(
+        access,
+        {
+          chat_type: 'group',
+          sender_id: SENDER_STRANGER,
+          chat_id: CHAT_STRANGER,
+          is_bot_sender: false,
+          trusted_bot: false,
+          bot_mentioned: false,
+        },
+        NOW,
+        { requireMention: false },
+      ).action,
+    ).toMatchObject({
+      action: 'drop',
+      reason: 'group_pairing_stranger_not_mentioned',
+    });
+  });
+});
+
+// Export compatibility check
 it('DispatcherAccess type alias equals DispatcherAccessStateV3', () => {
   const state: DispatcherAccessState = defaultDispatcherAccessState();
   const v3: DispatcherAccessStateV3 = state;

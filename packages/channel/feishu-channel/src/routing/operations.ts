@@ -29,6 +29,11 @@ import {
   spaceUnboundCard,
   teamDissolvedCard,
 } from '../cards/binding-notification.js';
+import type {
+  FeishuAccess,
+  FeishuGroupAccessPatch,
+  FeishuGroupAccessSnapshot,
+} from '../access/index.js';
 import type { FeishuCotAdapter } from '../cot/adapter.js';
 import type { FeishuCoreCommands } from '../feishu-core-commands.js';
 import { errorMessage } from '../feishu-submit.js';
@@ -78,14 +83,13 @@ export interface FeishuBindingOperationsOptions {
   readonly routing: FeishuRouting;
   readonly cot: FeishuCotAdapter;
   readonly commands: FeishuCoreCommands;
-  /**
-   * Send a card into a target, best effort, replying under `replyTo` when the
-   * caller has one. For a `group`/`p2p` target `replyTo` is always `null` — a
-   * fresh top-level message is the only option. For a topic, `null` means the
-   * caller knows no root for it: the notifier asks the platform, and skips
-   * only when that cannot say either, rather than guess where in the topic to
-   * land. `onSent` runs only once the platform accepted the card.
-   */
+  readonly access?: Pick<
+    FeishuAccess,
+    | 'assertGroupAccessPatchAllowed'
+    | 'groupAccessSnapshot'
+    | 'groupRequireMentionIfLoaded'
+  >;
+  readonly onRouteChanged?: (chatId: string) => void;
   readonly outbound: Pick<FeishuOutbound, 'notify'>;
 }
 
@@ -124,25 +128,34 @@ export class FeishuBindingOperations {
     target: FeishuTarget;
     teamName: string;
     display: string | null;
-    /** Announce in the conversation that requested the bind, when provided. */
     announceIn?: FeishuTarget;
-    /**
-     * The message `/bind` was typed in reply-chain terms, when the command
-     * pipeline has one. Used only when `announceIn` is a topic with no
-     * binding of its own yet, so its own announcement still has a root to
-     * reply under; a `bindChannel` call with no message id in hand (MCP
-     * `bind_channel`, an extension's `bindTeam`) simply omits it.
-     */
     announceMessageId?: string;
-    /** Set when the caller may only claim free or already-own routes. */
     requireOwner?: string;
-  }): Promise<{ team_name: string; previous_team_name: string | null }> {
+    groupAccess?: FeishuGroupAccessPatch;
+  }): Promise<{
+    team_name: string;
+    previous_team_name: string | null;
+    group_access?: FeishuGroupAccessSnapshot;
+  }> {
     const target = input.target;
     if (!isBindableTarget(target)) {
       throw new PublicInvokeFailure(
         'A Feishu direct message chat cannot be bound to a Team. Bind a ' +
           'group, or a topic inside one.',
       );
+    }
+    if (input.groupAccess !== undefined) {
+      if (target.kind !== 'group') {
+        throw new PublicInvokeFailure(
+          'trust_group and require_mention apply only to whole-group bindings (omit thread_id).',
+        );
+      }
+      if (this.opts.access === undefined) {
+        throw new Error(
+          'FeishuBindingOperations requires access when groupAccess is supplied',
+        );
+      }
+      await this.opts.access.assertGroupAccessPatchAllowed(input.groupAccess);
     }
     const team = await this.opts.commands.teamStatus(input.teamName);
     if (team.status === 'closed') {
@@ -162,13 +175,6 @@ export class FeishuBindingOperations {
         `Team ${JSON.stringify(input.teamName)} has no readable TeamLeader identity; its creation did not complete.`,
       );
     }
-    // No manual bind path (this one, MCP `bind_channel`, an extension's
-    // `bindTeam`) ever has a message id to give — only automatic provisioning
-    // does, directly through `FeishuRouting.bind`, which keeps the root a
-    // provisioned topic already holds when a rebind (e.g. moving it to another
-    // Team) carries none. A topic still without one learns it afterwards: from
-    // the first message accepted in it, or from the platform when a notice
-    // needs it first.
     const binding = await this.opts.routing.bind({
       target,
       teamName: input.teamName,
@@ -178,7 +184,34 @@ export class FeishuBindingOperations {
       ...(input.requireOwner !== undefined
         ? { requireOwner: input.requireOwner }
         : {}),
+      ...(input.groupAccess !== undefined
+        ? { groupAccess: input.groupAccess }
+        : {}),
     });
+    const committedOverrides =
+      target.kind === 'group'
+        ? this.opts.routing.groupAccessForChat(target.chatId)
+        : {};
+    const groupAccessSnapshot =
+      input.groupAccess !== undefined && this.opts.access !== undefined
+        ? await this.opts.access.groupAccessSnapshot(
+            target.chatId,
+            committedOverrides,
+          )
+        : undefined;
+    const effectiveRequireMention =
+      groupAccessSnapshot?.effective_require_mention ??
+      committedOverrides.requireMention ??
+      this.opts.access?.groupRequireMentionIfLoaded() ??
+      true;
+    if (
+      target.kind === 'group' &&
+      !effectiveRequireMention &&
+      this.opts.routing.cotPreference(input.teamName) === undefined
+    ) {
+      this.opts.cot.onTeamCotDisabled(input.teamName);
+    }
+    this.opts.onRouteChanged?.(target.chatId);
     this.presentCommittedBind({
       ...input,
       ...binding,
@@ -189,6 +222,9 @@ export class FeishuBindingOperations {
     return {
       team_name: input.teamName,
       previous_team_name: binding.previousTeamName,
+      ...(groupAccessSnapshot !== undefined
+        ? { group_access: groupAccessSnapshot }
+        : {}),
     };
   }
 
@@ -199,6 +235,7 @@ export class FeishuBindingOperations {
     const removed = await this.opts.routing.unbind(target, requireOwner);
     if (removed === null) return { team_name: null };
     const { teamName, display } = removed;
+    this.opts.onRouteChanged?.(target.chatId);
     this.opts.cot.onRouteReleased({ teamName, target });
     // Retire the removed route's presentation, then allow new submissions
     // through the committed fallback, even when it serves the same Team.
@@ -371,6 +408,7 @@ export class FeishuBindingOperations {
       // Past the commit: the rows are gone from disk, and what follows is
       // presentation over what they said.
       for (const route of removed) {
+        this.opts.onRouteChanged?.(route.target.chatId);
         this.opts.cot.onRouteReleased({ teamName, target: route.target });
       }
       if (notice !== 'silent') {

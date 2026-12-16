@@ -178,6 +178,10 @@ function validated(
       `${path}: routing state is missing a section. ${INCOMPATIBLE}`,
     );
   }
+  const cotPreferences = validatedCotPreferences(
+    document.cot_preferences,
+    path,
+  );
   return {
     version: FEISHU_ROUTING_DOCUMENT_VERSION,
     dispatcher_id: opts.dispatcherId,
@@ -185,6 +189,9 @@ function validated(
     bindings: document.bindings.map((row) => validatedBinding(row, path)),
     spaces: document.spaces.map((row) => validatedSpace(row)),
     subscriptions: document.subscriptions ?? [],
+    ...(cotPreferences !== undefined
+      ? { cot_preferences: cotPreferences }
+      : {}),
     updated_at:
       typeof document.updated_at === 'number'
         ? document.updated_at
@@ -192,12 +199,33 @@ function validated(
   };
 }
 
+function validatedCotPreferences(
+  raw: unknown,
+  path: string,
+): Record<string, boolean> | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(
+      `${path}: routing state cot_preferences must be an object. ${INCOMPATIBLE}`,
+    );
+  }
+  const entries: Array<[string, boolean]> = [];
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (key === '' || typeof value !== 'boolean') {
+      throw new Error(
+        `${path}: routing state cot_preferences is malformed. ${INCOMPATIBLE}`,
+      );
+    }
+    entries.push([key, value]);
+  }
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+}
+
 /**
- * `root_message_id` is the one binding-row field a released build may not
- * have written. Absent loses no fact — such a row simply predates the
- * feature and has no persisted root until one is learned — so it reads as
- * `null`; present but not a string or `null` is the same corruption every
- * other field fails on.
+ * `root_message_id`, `trust_group`, and `require_mention` are optional
+ * binding-row fields a released build may not have written. Absent loses no
+ * fact; present with the wrong type (or access overrides on a non-`group`
+ * target) fails loud as corruption.
  *
  * This is also the write projection: it copies out only `FeishuBindingRecord`'s
  * own fields, so a row still carrying a retired field (for example a previous
@@ -208,10 +236,18 @@ function validatedBinding(
   row: FeishuBindingRecord,
   path: string,
 ): FeishuBindingRecord {
-  const raw = (row as { root_message_id?: unknown }).root_message_id;
+  const rawRow = row as unknown as Record<string, unknown>;
+  const rawRoot = rawRow['root_message_id'];
+  const rawTrust = rawRow['trust_group'];
+  const rawMention = rawRow['require_mention'];
+  const isGroup = row.target?.kind === 'group';
   if (
     typeof row.team_name !== 'string' ||
-    (raw !== undefined && raw !== null && typeof raw !== 'string')
+    (rawRoot !== undefined &&
+      rawRoot !== null &&
+      typeof rawRoot !== 'string') ||
+    (rawTrust !== undefined && (typeof rawTrust !== 'boolean' || !isGroup)) ||
+    (rawMention !== undefined && (typeof rawMention !== 'boolean' || !isGroup))
   ) {
     throw new Error(`${path}: a binding row is malformed. ${INCOMPATIBLE}`);
   }
@@ -220,7 +256,9 @@ function validatedBinding(
     display: row.display,
     team_name: row.team_name,
     space_id: row.space_id,
-    root_message_id: raw ?? null,
+    root_message_id: (rawRoot as string | null | undefined) ?? null,
+    ...(rawTrust === true ? { trust_group: true } : {}),
+    ...(typeof rawMention === 'boolean' ? { require_mention: rawMention } : {}),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };

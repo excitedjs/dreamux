@@ -11,7 +11,20 @@ import type { FeishuBindingOperations } from './routing/operations.js';
 import { containingChat, type FeishuTarget } from './routing/target.js';
 
 export type FeishuSlashCommandName =
-  'bind' | 'dissolve' | 'help' | 'stop' | 'teams';
+  'bind' | 'cot' | 'dissolve' | 'help' | 'stop' | 'teams';
+
+export interface FeishuCotStatus {
+  readonly enabled: boolean;
+  readonly source: 'explicit' | 'default' | 'default_no_mention';
+}
+
+export interface FeishuCotControl {
+  getTeamCotStatus(teamName: string): Promise<FeishuCotStatus>;
+  setTeamCotEnabled(
+    teamName: string,
+    enabled: boolean,
+  ): Promise<{ enabled: boolean; changed: boolean }>;
+}
 
 export interface FeishuSlashCommandInvocation {
   readonly name: FeishuSlashCommandName;
@@ -55,6 +68,7 @@ interface CommandContext {
   readonly commands: FeishuCoreCommands;
   readonly bindings: readonly FeishuBindingView[];
   readonly bot: Pick<FeishuBot, 'resolveChatName'>;
+  readonly cotControl?: FeishuCotControl;
 }
 
 interface CommandDefinition {
@@ -92,6 +106,51 @@ const COMMANDS: Readonly<Record<FeishuSlashCommandName, CommandDefinition>> = {
         announceMessageId: context.messageId,
       });
       return { kind: 'silent' };
+    },
+  },
+  cot: {
+    usage: '/cot [on|off]',
+    summary: 'Show or toggle COT progress cards for this Team.',
+    async execute(context) {
+      if (context.plan.kind !== 'bound') {
+        return { kind: 'text', text: 'This conversation has no bound Team.' };
+      }
+      if (context.cotControl === undefined) {
+        return {
+          kind: 'text',
+          text: 'COT control is unavailable in this session.',
+        };
+      }
+      const teamName = context.plan.teamName;
+      if (context.args.length === 0) {
+        const status = await context.cotControl.getTeamCotStatus(teamName);
+        if (!status.enabled && status.source === 'default_no_mention') {
+          return {
+            kind: 'text',
+            text: `COT cards for Team "${teamName}" are currently off (default when require_mention is false; use /cot on to enable).`,
+          };
+        }
+        return {
+          kind: 'text',
+          text: `COT cards for Team "${teamName}" are currently ${status.enabled ? 'on' : 'off'}.`,
+        };
+      }
+      if (context.args.length !== 1) {
+        return { kind: 'text', text: `Usage: ${COMMANDS.cot.usage}` };
+      }
+      const mode = context.args[0]!.toLocaleLowerCase('en-US');
+      if (mode !== 'on' && mode !== 'off') {
+        return { kind: 'text', text: `Usage: ${COMMANDS.cot.usage}` };
+      }
+      const desired = mode === 'on';
+      const result = await context.cotControl.setTeamCotEnabled(
+        teamName,
+        desired,
+      );
+      return {
+        kind: 'text',
+        text: `COT cards for Team "${teamName}" are ${result.changed ? 'now' : 'already'} ${desired ? 'on' : 'off'}.`,
+      };
     },
   },
   dissolve: {

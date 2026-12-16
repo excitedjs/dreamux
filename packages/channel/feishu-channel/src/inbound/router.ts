@@ -5,6 +5,7 @@ import type { FeishuCoreCommands } from '../feishu-core-commands.js';
 import type { FeishuProvisioning } from '../feishu-provisioning.js';
 import {
   dispatchFeishuSlashCommand,
+  type FeishuCotControl,
   type FeishuSlashCommandInvocation,
   type FeishuSlashCommandReply,
 } from '../feishu-slash-commands.js';
@@ -32,8 +33,18 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
       bot: FeishuBot;
       provisioning: FeishuProvisioning;
       submitter: FeishuTeamSubmitter;
+      cotControl?: FeishuCotControl;
     },
   ) {}
+
+  boundTeamName(target: FeishuTarget): string | null {
+    const plan = this.opts.routing.plan(target, false);
+    return plan.kind === 'bound' ? plan.teamName : null;
+  }
+
+  isBoundTarget(target: FeishuTarget): boolean {
+    return this.boundTeamName(target) !== null;
+  }
 
   /**
    * An accepted message in a topic that has its own route is a message the
@@ -90,6 +101,9 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
       // announce.
       commands: this.opts.commands,
       bot: this.opts.bot,
+      ...(this.opts.cotControl !== undefined
+        ? { cotControl: this.opts.cotControl }
+        : {}),
     });
   }
 
@@ -106,8 +120,16 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
     target: FeishuTarget;
     canProvision: boolean;
     submission: FeishuChatSubmission;
+    expectedTeamName?: string | null;
+    allowDispatcherFallback?: boolean;
   }): Promise<FeishuSubmitOutcome> {
     const plan = this.opts.routing.plan(input.target, input.canProvision);
+    if (input.expectedTeamName !== undefined) {
+      const currentTeam = plan.kind === 'bound' ? plan.teamName : null;
+      if (currentTeam !== input.expectedTeamName) {
+        return { status: 'stopped' };
+      }
+    }
     const { submission } = input;
     if (plan.kind === 'dispatcher') {
       return this.opts.submitter.submit(null, submission, null);
@@ -126,15 +148,13 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
       plan.matched,
     );
     if (outcome.status !== 'rejected') return outcome;
-    // Nothing was admitted, so the message is safe to deliver once more: drop
-    // the stale routes and hand it to the Dispatcher Agent, as every
-    // conversation this Channel cannot route is. Past that fallback, an
-    // ambiguous admission or unknown failure proves nothing about a turn, so
-    // nothing is sent twice on a guess.
     await this.opts.bindings.forgetTeamRoutes(
       plan.teamName,
       rejectedDeliveryNotice(outcome.code),
     );
+    if (input.allowDispatcherFallback === false) {
+      return outcome;
+    }
     return this.opts.submitter.submit(null, submission, null);
   }
 }

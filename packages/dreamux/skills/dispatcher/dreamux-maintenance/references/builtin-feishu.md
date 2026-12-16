@@ -16,6 +16,12 @@ Accepted `dispatchers[].channels[].config` fields:
   is not displayed; final answers, tool rows, and every other card element are
   unchanged. This switch does not stop any runtime from producing reasoning —
   it only controls this Channel's display.
+- `unmentioned_cooldown_ms`: optional non-negative integer (milliseconds),
+  default `60000` (1 minute). Controls the channel-global minimum interval
+  between consecutive aggregated unmentioned human group flushes per
+  conversation when effective `require_mention` is `false` (`0` disables
+  cooldown while keeping debounce). Any non-integer or negative value fails
+  config loading with an `unmentioned_cooldown_ms` diagnostic.
 
 There are no credential defaults. An absent or empty `cot` object means every
 switch is off; a `cot` or `cot.reasoning` value of the wrong type fails config
@@ -44,9 +50,11 @@ is no root allowlist, image argument, media-cover generation or delivery ledger.
 ## Feishu-Owned Routing State
 
 The built-in Feishu Channel owns which conversation reaches which Team, its
-collaboration-space provisioning policy, and which documents' comments reach
-which recipient. All three live in one server-owned document per configured
-channel at
+collaboration-space provisioning policy, which documents' comments reach which
+recipient, optional whole-group binding access overrides (`trust_group`,
+`require_mention`), and optional explicit per-Team COT display preferences
+(`cot_preferences`). All of them live in one server-owned document per
+configured channel at
 `~/.dreamux/state/<dispatcher-id>/feishu-routing.<channel-slug>.<digest>.json`,
 where the slug and digest are both derived from the configured channel `id`.
 `FeishuRouting` owns construction, loading, writes, and drain of this store.
@@ -62,8 +70,23 @@ extensions close.
   reach the caller. `list_bindings`, `get_collaboration_space`,
   `list_collaboration_spaces`, and `list_subscriptions` read it.
 - A bind names an existing, open Team; Dreamux refuses a bind to a missing or
-  closed Team and writes nothing. Dissolving a Team invalidates its routes and
-  drops its document subscriptions, in the same commit.
+  closed Team and writes nothing. Dissolving a Team invalidates its routes,
+  drops its document subscriptions, and removes its `cot_preferences` entry in
+  the same commit.
+- A whole-group (`target.kind === "group"`) binding row may carry optional
+  boolean `trust_group` (`true` only; omitted when off) and optional boolean
+  `require_mention` (omitted when inheriting `access.json`
+  `group.require_mention`), set through `bind_channel`. Both are rejected on
+  topic bindings, refused when loosening under `group.policy: "block"`,
+  preserved on same-Team rebinds when omitted, reset to defaults when binding a
+  different Team without passing them, and removed automatically when the route
+  is unbound or the Team dissolves.
+- Optional `cot_preferences` is a `Record<string, boolean>` map (omitted on disk
+  when empty) storing explicit `/cot on` / `/cot off` overrides per Team name.
+  When absent for a Team, COT cards default to off if its bound group has
+  effective `require_mention === false`, and on otherwise. Malformed
+  `cot_preferences` or malformed/non-group `trust_group`/`require_mention`
+  fields fail routing initialization loud.
 - A chat carries either a whole-chat binding or a collaboration space, never
   both, because a whole-chat binding claims every topic under it that has no
   binding of its own and would leave a space's new topics without a Team of

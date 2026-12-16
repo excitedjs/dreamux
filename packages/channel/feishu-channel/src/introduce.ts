@@ -44,6 +44,8 @@ export interface IntroduceAuthInput {
   chatType: string;
   chatId: string;
   senderId: string;
+  /** True when the chat is trusted by an active whole-group binding. */
+  chatTrusted?: boolean;
 }
 
 /**
@@ -91,7 +93,8 @@ export function introduceDenyReason(
   // trusted-chat delivery still does not grant sender-scoped mutation rights.
   if (
     policy === 'allowlist' &&
-    !access.group.allow_chats.includes(input.chatId)
+    !access.group.allow_chats.includes(input.chatId) &&
+    input.chatTrusted !== true
   ) {
     return 'chat_not_allowlisted';
   }

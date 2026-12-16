@@ -79,3 +79,28 @@ export function optionalRecord(
   if (value === undefined || value === null) return null;
   return asRecord(value, key);
 }
+
+export function optionalBoolean(
+  obj: Record<string, unknown>,
+  key: string,
+): boolean | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') {
+    throw new PublicInvokeFailure(`${key} must be a boolean`);
+  }
+  return value;
+}
+
+export function optionalNullableBoolean(
+  obj: Record<string, unknown>,
+  key: string,
+): boolean | null | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'boolean') {
+    throw new PublicInvokeFailure(`${key} must be a boolean or null`);
+  }
+  return value;
+}

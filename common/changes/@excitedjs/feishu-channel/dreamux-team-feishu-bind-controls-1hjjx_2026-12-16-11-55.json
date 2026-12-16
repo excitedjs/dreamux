@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add optional whole-group trust_group and require_mention overrides on Dispatcher and TeamLeader bind_channel (scoped to the binding row with non-inheritance across Team handovers), allow TeamLeader bind_channel takeover, add per-conversation aggregation/throttling (unmentioned_cooldown_ms, default 60000 ms), unmentioned reminder, and unbound-topic mention guard under require_mention=false, and add Team-scoped /cot [on|off] command with default-off COT when require_mention is false.",
+      "type": "minor",
+      "packageName": "@excitedjs/feishu-channel"
+    }
+  ],
+  "packageName": "@excitedjs/feishu-channel",
+  "email": "053700@gmail.com"
+}

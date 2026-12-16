@@ -8,7 +8,11 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DreamuxLogger } from '@excitedjs/dreamux-types';
-import { errorInfo, TransactionalStore } from '@excitedjs/dreamux-utils';
+import {
+  errorInfo,
+  PublicInvokeFailure,
+  TransactionalStore,
+} from '@excitedjs/dreamux-utils';
 import {
   ACCESS_STATE_VERSION,
   PAIRING_TTL_MS,
@@ -25,6 +29,7 @@ import {
   type GateAction,
   type GateInbound,
   type GateResult,
+  type GroupGateOverrides,
 } from './gate.js';
 import { introduceDenyReason } from '../introduce.js';
 
@@ -79,6 +84,17 @@ export interface PairingApprovalResult {
   details?: Record<string, unknown>;
 }
 
+export interface FeishuGroupAccessPatch {
+  readonly trustGroup?: boolean;
+  readonly requireMention?: boolean | null;
+}
+
+export interface FeishuGroupAccessSnapshot {
+  readonly trusted_group: boolean;
+  readonly require_mention: boolean | 'inherit';
+  readonly effective_require_mention: boolean;
+}
+
 export interface FeishuAccessOptions {
   /** The dispatcher's durable state directory; `access.json` sits under it. */
   stateDir: string;
@@ -90,6 +106,7 @@ export class FeishuAccess {
   private readonly store: TransactionalStore<DispatcherAccessState>;
   private readonly dispatcherId: string;
   private readonly log: DreamuxLogger;
+  private loaded = false;
 
   constructor(opts: FeishuAccessOptions) {
     this.dispatcherId = opts.dispatcherId;
@@ -104,17 +121,92 @@ export class FeishuAccess {
     });
   }
 
-  /** Snapshot the policy used before bot observation or /introduce. */
-  async inboundPolicy(input: {
-    chatType: 'p2p' | 'group';
-    chatId: string;
-    senderId: string;
-  }) {
-    await this.store.load();
-    const state = this.store.current;
+  /** Drain queued writes during session teardown. */
+  async close(): Promise<void> {
+    await this.store.drain();
+  }
+
+  /**
+   * Verify that `access.json` permits a binding-time group access patch before
+   * committing a route. Loosening requests (`trustGroup: true` or
+   * `requireMention: false`) are refused whenever `group.policy` is `block` or
+   * unrecognized, and a corrupt `access.json` fails loud before routing writes.
+   */
+  async assertGroupAccessPatchAllowed(
+    patch: FeishuGroupAccessPatch,
+  ): Promise<void> {
+    await this.loadState();
+    const loosens = patch.trustGroup === true || patch.requireMention === false;
+    if (!loosens) return;
+    const policy = this.store.current.group.policy;
+    if (policy === 'block') {
+      throw new PublicInvokeFailure(
+        'Group access is blocked by access.json (group.policy = "block"). ' +
+          'Cannot enable trust_group or disable require_mention while group policy is block.',
+      );
+    }
+    if (policy !== 'allowlist' && policy !== 'follow-user') {
+      throw new PublicInvokeFailure(
+        `Group access policy ${JSON.stringify(policy)} in access.json is not ` +
+          'allowlist or follow-user; cannot loosen group access.',
+      );
+    }
+  }
+
+  /** Compute the effective group access summary combining `access.json` and binding overrides. */
+  async groupAccessSnapshot(
+    chatId: string,
+    overrides: GroupGateOverrides,
+  ): Promise<FeishuGroupAccessSnapshot> {
+    const state = await this.loadState();
     return {
-      observeBots: state.group.allow_chats.includes(input.chatId),
-      introduceDenyReason: introduceDenyReason(state, input),
+      trusted_group:
+        state.group.allow_chats.includes(chatId) ||
+        overrides.trustGroup === true,
+      require_mention: overrides.requireMention ?? 'inherit',
+      effective_require_mention:
+        overrides.requireMention ?? state.group.require_mention,
+    };
+  }
+
+  /** Read the channel-global `group.require_mention` default from `access.json`. */
+  async groupRequireMention(): Promise<boolean> {
+    return (await this.loadState()).group.require_mention;
+  }
+
+  /**
+   * Non-blocking read of `group.require_mention` for synchronous listeners
+   * (COT adapter). Falls back to the secure default (`true`) before first load.
+   */
+  groupRequireMentionIfLoaded(): boolean {
+    return this.loaded ? this.store.current.group.require_mention : true;
+  }
+
+  private async loadState(): Promise<DispatcherAccessState> {
+    await this.store.load();
+    this.loaded = true;
+    return this.store.current;
+  }
+
+  /** Snapshot the policy used before bot observation or /introduce. */
+  async inboundPolicy(
+    input: {
+      chatType: 'p2p' | 'group';
+      chatId: string;
+      senderId: string;
+    },
+    overrides?: GroupGateOverrides,
+  ) {
+    const state = await this.loadState();
+    const chatTrusted =
+      state.group.allow_chats.includes(input.chatId) ||
+      overrides?.trustGroup === true;
+    return {
+      observeBots: chatTrusted,
+      introduceDenyReason: introduceDenyReason(state, {
+        ...input,
+        ...(overrides?.trustGroup === true ? { chatTrusted: true } : {}),
+      }),
     };
   }
 
@@ -124,16 +216,23 @@ export class FeishuAccess {
    * no conversation to send a pairing card into: a `pair` outcome here mints a
    * token nobody stores, and it means "not admitted" like a drop does.
    */
-  async decide(inbound: GateInbound): Promise<GateAction> {
-    await this.store.load();
-    return dreamuxFeishuGate(this.store.current, inbound).action;
+  async decide(
+    inbound: GateInbound,
+    overrides?: GroupGateOverrides,
+  ): Promise<GateAction> {
+    const state = await this.loadState();
+    return dreamuxFeishuGate(state, inbound, Date.now(), overrides).action;
   }
 
   /** Commit deliver/drop; pairing waits until its message has been sent. */
-  async gate(inbound: GateInbound): Promise<GateAction> {
+  async gate(
+    inbound: GateInbound,
+    overrides?: GroupGateOverrides,
+  ): Promise<GateAction> {
     let result!: GateResult;
     await this.store.update((current) => {
-      result = dreamuxFeishuGate(current, inbound);
+      this.loaded = true;
+      result = dreamuxFeishuGate(current, inbound, Date.now(), overrides);
       return result.action.action === 'pair' ? current : result.nextState;
     });
     for (const entry of result.logs) {
@@ -393,7 +492,6 @@ export class FeishuAccess {
    * last.
    */
   async isTrustedDispatcherUser(openId: string): Promise<boolean> {
-    await this.store.load();
-    return this.store.current.allow_users.includes(openId);
+    return (await this.loadState()).allow_users.includes(openId);
   }
 }
