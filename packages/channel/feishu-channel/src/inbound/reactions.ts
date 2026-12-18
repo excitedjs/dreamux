@@ -37,6 +37,8 @@ interface MessageReactionTrack {
   teamName: string;
   chatId: string;
   desired: 'received' | 'in_progress' | 'cleared';
+  /** True once Core submission settled (`submitted` or uncertain), so a top-level reply in that chat may clear it. */
+  topLevelClearable: boolean;
   active: ActiveReaction | null;
   running: boolean;
 }
@@ -81,6 +83,7 @@ export class FeishuInboundReactions {
       existing.teamName = teamName;
       existing.chatId = chatId;
       existing.desired = 'received';
+      existing.topLevelClearable = false;
       this.kick(messageId);
       return true;
     }
@@ -89,6 +92,7 @@ export class FeishuInboundReactions {
       teamName,
       chatId,
       desired: 'received',
+      topLevelClearable: false,
       active: null,
       running: false,
     });
@@ -102,7 +106,23 @@ export class FeishuInboundReactions {
     const track = this.tracks.get(messageId);
     if (track === undefined || track.desired === 'cleared') return;
     track.desired = 'in_progress';
+    track.topLevelClearable = true;
     this.kick(messageId);
+  }
+
+  /**
+   * Mark a tracked message whose submit returned an uncertain outcome
+   * (`ambiguous`, non-shutdown `error`, or thrown transport exception) so `Get`
+   * stays visible and can also be cleared by a top-level Team reply in that chat.
+   */
+  markUncertain(messageId: string): void {
+    if (this.closed || messageId === '') return;
+    const track = this.tracks.get(messageId);
+    if (track === undefined || track.desired === 'cleared') return;
+    track.topLevelClearable = true;
+    if (!track.running && track.active === null) {
+      this.tracks.delete(messageId);
+    }
   }
 
   /**
@@ -116,16 +136,18 @@ export class FeishuInboundReactions {
   }
 
   /**
-   * Clear already-admitted (`in_progress`) reactions for `teamName` in `chatId`
-   * when the Team sends a top-level reply without naming a `message_id`,
-   * leaving pre-admission `received` receipts untouched.
+   * Clear settled (`in_progress` or uncertain `received`) reactions for
+   * `teamName` in `chatId` when the Team sends a reply without explicitly
+   * naming a `message_id`, leaving still-in-flight pre-admission `Get` receipts
+   * untouched.
    */
   clearTeamChatInProgress(teamName: string, chatId: string): void {
     for (const [messageId, track] of [...this.tracks]) {
       if (
         track.teamName === teamName &&
         track.chatId === chatId &&
-        track.desired === 'in_progress'
+        track.desired !== 'cleared' &&
+        track.topLevelClearable
       ) {
         this.clearTrack(messageId);
       }
@@ -259,6 +281,7 @@ export class FeishuInboundReactions {
         }
         if (track.desired === 'received') {
           if (track.active?.emoji === RECEIVED_REACTION_EMOJI) break;
+          const previous = track.active;
           const reactionId = await this.addReactionBounded(
             messageId,
             RECEIVED_REACTION_EMOJI,
@@ -277,6 +300,13 @@ export class FeishuInboundReactions {
             continue;
           }
           track.active = { emoji: RECEIVED_REACTION_EMOJI, reactionId };
+          if (previous !== null) {
+            await this.removeReactionBounded(
+              messageId,
+              previous.reactionId,
+              previous.emoji,
+            );
+          }
           continue;
         }
         if (track.active?.emoji === IN_PROGRESS_REACTION_EMOJI) break;
@@ -311,7 +341,7 @@ export class FeishuInboundReactions {
       track.running = false;
       if (
         track.active === null &&
-        (this.isCleared(track) || track.desired === 'in_progress') &&
+        (this.isCleared(track) || track.topLevelClearable) &&
         this.tracks.get(messageId) === track
       ) {
         this.tracks.delete(messageId);

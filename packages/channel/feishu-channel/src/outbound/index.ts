@@ -101,6 +101,8 @@ type FeishuOutboundRouting = Pick<
 export interface FeishuReplySentNotice {
   readonly chatId: string;
   readonly replyToMessageId: string | undefined;
+  /** True only when the caller explicitly named a `message_id` to reply under. */
+  readonly explicitReply: boolean;
   readonly teamName: string | null;
 }
 
@@ -247,6 +249,7 @@ export class FeishuOutbound {
     messageType?: FeishuTextMessageType;
     artifacts?: readonly string[];
   }): Promise<{ messages: readonly FeishuSentMessage[] }> {
+    const explicitReply = input.messageId !== undefined;
     const target = this.resolveTarget(
       {
         chatId: input.chatId,
@@ -301,6 +304,7 @@ export class FeishuOutbound {
         this.opts.onReplySent?.({
           chatId: target.chatId,
           replyToMessageId: target.replyToMessageId,
+          explicitReply,
           teamName:
             input.sender.kind === 'agent' ? input.sender.teamName : null,
         });
@@ -326,6 +330,7 @@ export class FeishuOutbound {
           this.opts.onReplySent?.({
             chatId: target.chatId,
             replyToMessageId: target.replyToMessageId,
+            explicitReply,
             teamName:
               input.sender.kind === 'agent' ? input.sender.teamName : null,
           });
@@ -394,6 +399,7 @@ export class FeishuOutbound {
     mode?: 'inbound' | 'background';
   }): Promise<{ messages: readonly FeishuSentMessage[] }> {
     this.opts.lifecycle.assertLive();
+    const explicitReply = input.target.replyToMessageId !== undefined;
     const target = this.resolveTarget(input.target, input.sender);
     let result: FeishuSendResult;
     try {
@@ -421,6 +427,7 @@ export class FeishuOutbound {
       this.opts.onReplySent?.({
         chatId: target.chatId,
         replyToMessageId: target.replyToMessageId,
+        explicitReply,
         teamName: input.sender.kind === 'agent' ? input.sender.teamName : null,
       });
       this.opts.log.info(

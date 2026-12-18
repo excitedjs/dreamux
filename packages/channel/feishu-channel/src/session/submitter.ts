@@ -102,15 +102,28 @@ export class FeishuTeamSubmitter {
       if (reactionClaimed) {
         if (outcome.status === 'submitted') {
           this.opts.reactions!.markInProgress(submission.anchor.messageId);
-        } else {
+        } else if (
+          submissionProvesNoAdmission(outcome) ||
+          outcome.status === 'duplicate' ||
+          outcome.status === 'appended'
+        ) {
           this.opts.reactions!.abortMessage(submission.anchor.messageId);
+        } else {
+          // `ambiguous` and non-shutdown `error` do not prove Core declined
+          // admission; keep `Get` (same policy as COT's optimistic anchor) so a
+          // reply, `/cot on`, Team close, or session close clears it.
+          this.opts.reactions!.markUncertain(submission.anchor.messageId);
         }
       }
       if (submissionProvesNoAdmission(outcome)) inbound?.retire();
       return outcome;
     } catch (error) {
       if (reactionClaimed) {
-        this.opts.reactions!.abortMessage(submission.anchor.messageId);
+        if (!this.opts.lifecycle.isLive()) {
+          this.opts.reactions!.abortMessage(submission.anchor.messageId);
+        } else {
+          this.opts.reactions!.markUncertain(submission.anchor.messageId);
+        }
       }
       throw error;
     } finally {

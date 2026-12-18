@@ -81,7 +81,7 @@ function formatCooldownSummary(result: FeishuToolResult): string {
   const cooldown =
     raw === 'inherit'
       ? `inherit (effective=${effective}ms)`
-      : `${String(raw)}ms`;
+      : `${String(raw)}ms (effective=${effective}ms)`;
   return ` Unmentioned cooldown: ${cooldown}.`;
 }
 

@@ -593,7 +593,9 @@ describe.each([dispatcher, teamLeader])('$kind binding receipts', (caller) => {
         unmentioned_cooldown_ms: 15_000,
         effective_unmentioned_cooldown_ms: 15_000,
       },
-      text: expect.stringContaining('Unmentioned cooldown: 15000ms.'),
+      text: expect.stringContaining(
+        'Unmentioned cooldown: 15000ms (effective=15000ms).',
+      ),
     });
 
     spy.mockResolvedValueOnce({

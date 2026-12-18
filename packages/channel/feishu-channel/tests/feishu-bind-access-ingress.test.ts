@@ -2631,7 +2631,23 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
         unmentioned_cooldown_ms: 10_000,
         effective_unmentioned_cooldown_ms: 10_000,
       },
-      text: expect.stringContaining('Unmentioned cooldown: 10000ms.'),
+      text: expect.stringContaining(
+        'Unmentioned cooldown: 10000ms (effective=10000ms).',
+      ),
+    });
+    // Plain same-Team rebind omitting ALL whole-group options on a group with an active cooldown override still echoes it.
+    const plainSameTeam = await h.invokeMcp(LEADER_A, 'bind_channel', {
+      chat_id: 'oc_fast_cd',
+    });
+    expect(plainSameTeam).toMatchObject({
+      ok: true,
+      value: {
+        unmentioned_cooldown_ms: 10_000,
+        effective_unmentioned_cooldown_ms: 10_000,
+      },
+      text: expect.stringContaining(
+        'Unmentioned cooldown: 10000ms (effective=10000ms).',
+      ),
     });
     expect(h.session.routing.unmentionedCooldownMsForChat('oc_fast_cd')).toBe(
       10_000,
@@ -2722,11 +2738,6 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     await h2.closeSession();
 
     // Corrupt unmentioned_cooldown_ms on disk fails loud on initialize.
-    const routingFile = join(
-      stateDir,
-      `feishu-routing.${readFileSync(join(stateDir, 'access.json'), 'utf8') ? '' : ''}`,
-    );
-    void routingFile;
     const files = (await import('node:fs')).readdirSync(stateDir);
     const routingName = files.find((f) => f.startsWith('feishu-routing.'))!;
     const doc = JSON.parse(
@@ -3204,6 +3215,234 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     await h.flushTime(50);
     expect(
       h.bot.reactions.filter((r) => r.messageId === 'om_a_running'),
+    ).toHaveLength(0);
+
+    await h.closeSession();
+  });
+
+  it('preserves pending unmentioned messages on same-Team cooldown-only/no-op rebind, keeps Get on uncertain submit outcomes, and clears Space topic OnIt on implicit reply/sendCard', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+    };
+    let submitHandler:
+      | ((
+          teamName: string,
+          payload: Record<string, unknown>,
+        ) => Promise<JsonValue>)
+      | undefined;
+    const h = await createHarness({
+      access,
+      unmentionedCooldownMs: 60_000,
+      onTeamSubmit: async (teamName, payload) =>
+        submitHandler !== undefined
+          ? await submitHandler(teamName, payload)
+          : undefined,
+    });
+
+    // 1. Same-Team cooldown-only rebind and no-op repeated bind preserve buffered unmentioned messages.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_preserve_cd',
+      team_name: 'team-a',
+      require_mention: false,
+      unmentioned_cooldown_ms: 60_000,
+    });
+    await h.sendGroup({
+      chatId: 'oc_preserve_cd',
+      senderId: 'ou_operator',
+      messageId: 'om_p1',
+      text: 'buffered before rebind',
+      mentioned: false,
+    });
+    // No-op repeated bind + cooldown-only update during the 5s debounce window must NOT drop om_p1!
+    await h.flushTime(2_000);
+    await h.invokeMcp(LEADER_A, 'bind_channel', {
+      chat_id: 'oc_preserve_cd',
+    });
+    await h.invokeMcp(LEADER_A, 'bind_channel', {
+      chat_id: 'oc_preserve_cd',
+      unmentioned_cooldown_ms: 15_000,
+    });
+    await h.flushTime(3_500);
+    expect(
+      h.submits.some((s) => s.text.includes('buffered before rebind')),
+    ).toBe(true);
+
+    // Next unmentioned message respects the updated 15s cooldown (not dropped, not 60s).
+    await h.sendGroup({
+      chatId: 'oc_preserve_cd',
+      senderId: 'ou_operator',
+      messageId: 'om_p2',
+      text: 'second batch after cooldown update',
+      mentioned: false,
+    });
+    await h.flushTime(14_000);
+    expect(
+      h.submits.some((s) =>
+        s.text.includes('second batch after cooldown update'),
+      ),
+    ).toBe(false);
+    await h.flushTime(2_000);
+    expect(
+      h.submits.some((s) =>
+        s.text.includes('second batch after cooldown update'),
+      ),
+    ).toBe(true);
+
+    // 2. Uncertain submit outcomes (`ambiguous`, non-shutdown `error`, thrown exception) keep `Get`
+    //    instead of aborting it, and clear cleanly when the Team replies (direct or top-level).
+    submitHandler = async () => ({
+      status: 'ambiguous',
+      error: { code: 'TIMEOUT', message: 'response timed out' },
+    });
+    await h.sendGroup({
+      chatId: 'oc_preserve_cd',
+      senderId: 'ou_operator',
+      messageId: 'om_ambig',
+      text: 'ambiguous mention',
+      mentioned: true,
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions
+        .filter((r) => r.messageId === 'om_ambig')
+        .map((r) => r.emoji),
+    ).toEqual([RECEIVED_REACTION_EMOJI]);
+
+    submitHandler = async () => {
+      throw new Error('transient rpc disconnect');
+    };
+    await h.sendGroup({
+      chatId: 'oc_preserve_cd',
+      senderId: 'ou_operator',
+      messageId: 'om_throw',
+      text: 'thrown mention',
+      mentioned: true,
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions
+        .filter((r) => r.messageId === 'om_throw')
+        .map((r) => r.emoji),
+    ).toEqual([RECEIVED_REACTION_EMOJI]);
+
+    // Top-level Team reply clears BOTH settled uncertain `Get` receipts!
+    await h.invokeMcp(LEADER_A, 'reply', {
+      chat_id: 'oc_preserve_cd',
+      text: 'answered both',
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions.filter(
+        (r) => r.messageId === 'om_ambig' || r.messageId === 'om_throw',
+      ),
+    ).toHaveLength(0);
+
+    // 3. Collaboration Space topic reply omitting `message_id` (rewritten to root_message_id by resolveTarget)
+    //    still clears OnIt on other @-mentioned messages in that topic (for both reply and ask_user_question card).
+    submitHandler = undefined;
+    await h.invokeMcp(DISPATCHER, 'bind_space', {
+      chat_id: 'oc_space_rx',
+      space_name: 'space-rx',
+      leader_agent_runtime: 'codex',
+    });
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_space_rx',
+      thread_id: 'omt_space_1',
+      team_name: 'team-a',
+    });
+    await h.session.routing.fillTopicRoot(
+      { kind: 'topic', chatId: 'oc_space_rx', threadId: 'omt_space_1' },
+      'om_space_root',
+    );
+    await h.session.routing.setCotPreference('team-a', false);
+    h.bot.setChatMode('oc_space_rx', 'topic');
+
+    await h.sendGroup({
+      chatId: 'oc_space_rx',
+      threadId: 'omt_space_1',
+      senderId: 'ou_operator',
+      messageId: 'om_space_m1',
+      text: 'topic mention 1',
+      mentioned: true,
+    });
+    await h.sendGroup({
+      chatId: 'oc_space_rx',
+      threadId: 'omt_space_1',
+      senderId: 'ou_operator',
+      messageId: 'om_space_m2',
+      text: 'topic mention 2',
+      mentioned: true,
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions
+        .filter(
+          (r) => r.messageId === 'om_space_m1' || r.messageId === 'om_space_m2',
+        )
+        .map((r) => `${r.messageId}:${r.emoji}`)
+        .sort(),
+    ).toEqual(['om_space_m1:OnIt', 'om_space_m2:OnIt']);
+
+    // Explicit reply to om_space_m1 clears ONLY om_space_m1, leaving om_space_m2 intact.
+    await h.invokeMcp(LEADER_A, 'reply', {
+      chat_id: 'oc_space_rx',
+      message_id: 'om_space_m1',
+      text: 'direct reply to m1',
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions
+        .filter(
+          (r) => r.messageId === 'om_space_m1' || r.messageId === 'om_space_m2',
+        )
+        .map((r) => `${r.messageId}:${r.emoji}`),
+    ).toEqual(['om_space_m2:OnIt']);
+
+    // Implicit Space topic reply (no message_id -> resolveTarget rewrites to om_space_root) MUST clear om_space_m2!
+    await h.invokeMcp(LEADER_A, 'reply', {
+      chat_id: 'oc_space_rx',
+      text: 'topic reply without message_id',
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions.filter((r) => r.messageId === 'om_space_m2'),
+    ).toHaveLength(0);
+
+    // Same for non-background sendCard (ask_user_question omitting message_id in a Space topic).
+    await h.sendGroup({
+      chatId: 'oc_space_rx',
+      threadId: 'omt_space_1',
+      senderId: 'ou_operator',
+      messageId: 'om_space_m3',
+      text: 'topic mention 3',
+      mentioned: true,
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions
+        .filter((r) => r.messageId === 'om_space_m3')
+        .map((r) => r.emoji),
+    ).toEqual([IN_PROGRESS_REACTION_EMOJI]);
+
+    await h.invokeMcp(LEADER_A, 'ask_user_question', {
+      chat_id: 'oc_space_rx',
+      questions: [
+        {
+          header: 'Confirm',
+          question: 'Proceed?',
+          options: [
+            { label: 'Yes', description: 'Continue' },
+            { label: 'No', description: 'Stop' },
+          ],
+        },
+      ],
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions.filter((r) => r.messageId === 'om_space_m3'),
     ).toHaveLength(0);
 
     await h.closeSession();

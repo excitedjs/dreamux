@@ -608,4 +608,105 @@ describe('FeishuUnmentionedGroupBatcher', () => {
     restoreBatcher.close();
     interleaved.close();
   });
+
+  it('uses unique drainId so same-millisecond failed drain restore never clobbers a newer drain cooldown', () => {
+    let now = 10_000;
+    const flushes: UnmentionedBatch[] = [];
+    const batcher = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 0,
+      now: () => now,
+      onFlush: (batch) => {
+        flushes.push(batch);
+      },
+    });
+    const group = chatTarget('oc_same_ms', 'group');
+
+    // First mention drains U1 at t=10_000ms.
+    batcher.enqueue(group, 'team-a', msg('om_u1', 'u1', 'oc_same_ms'), 30_000);
+    const drained1 = batcher.drain(group)!;
+    expect(drained1.drainId).toBeDefined();
+
+    // Second mention arrives in the EXACT same millisecond (now === 10_000) and drains U2 (and succeeds).
+    batcher.enqueue(group, 'team-a', msg('om_u2', 'u2', 'oc_same_ms'), 30_000);
+    const drained2 = batcher.drain(group)!;
+    expect(drained2.drainId).not.toBe(drained1.drainId);
+
+    // First mention fails and restores U1; must NOT roll back or delete drained2's 30s cooldown!
+    batcher.restore(group, drained1);
+
+    // At t=15_000ms (debounce only): must STILL wait for drained2's 30s cooldown (t=40_000ms).
+    now = 15_000;
+    vi.advanceTimersByTime(5_000);
+    expect(flushes).toHaveLength(0);
+
+    now = 39_999;
+    vi.advanceTimersByTime(24_999);
+    expect(flushes).toHaveLength(0);
+
+    now = 40_000;
+    vi.advanceTimersByTime(1);
+    expect(flushes).toHaveLength(1);
+    expect(flushes[0]!.events.map((e) => e.messageId)).toEqual(['om_u1']);
+    batcher.close();
+  });
+
+  it('updateChatCooldown preserves pending entries and reschedules timers for that Team only without touching other Teams’ exact topics', () => {
+    const flushes: UnmentionedBatch[] = [];
+    const batcher = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 60_000,
+      onFlush: (batch) => {
+        flushes.push(batch);
+      },
+    });
+    const group = chatTarget('oc_upd_cd', 'group');
+    const otherTopic = topicTarget('oc_upd_cd', 'omt_other');
+
+    // Both group (team-a) and exact topic (team-b) flush at t=5s with 60s cooldown (next eligible t=65s).
+    batcher.enqueue(group, 'team-a', msg('om_a1', 'a1', 'oc_upd_cd'), 60_000);
+    batcher.enqueue(
+      otherTopic,
+      'team-b',
+      msg('om_b1', 'b1', 'oc_upd_cd', 'omt_other'),
+      60_000,
+    );
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(flushes).toHaveLength(2);
+
+    // At t=10s, buffer U2 for both; both wait until t=65s.
+    vi.advanceTimersByTime(5_000);
+    batcher.enqueue(group, 'team-a', msg('om_a2', 'a2', 'oc_upd_cd'), 60_000);
+    batcher.enqueue(
+      otherTopic,
+      'team-b',
+      msg('om_b2', 'b2', 'oc_upd_cd', 'omt_other'),
+      60_000,
+    );
+
+    // At t=20s, shorten team-a's cooldown to 15s (5s + 15s <= 20s, debounce 10s + 5s <= 20s -> flushes immediately).
+    vi.advanceTimersByTime(10_000);
+    batcher.updateChatCooldown('oc_upd_cd', 'team-a', 15_000);
+    vi.advanceTimersByTime(0);
+    expect(flushes).toHaveLength(3);
+    expect(flushes[2]!.expectedTeamName).toBe('team-a');
+    expect(flushes[2]!.events.map((e) => e.messageId)).toEqual(['om_a2']);
+
+    // At t=22s, buffer U3 for team-a (scheduled for t=35s = 20s + 15s), then at t=25s raise cooldown to 45s -> reschedules to t=65s!
+    vi.advanceTimersByTime(2_000);
+    batcher.enqueue(group, 'team-a', msg('om_a3', 'a3', 'oc_upd_cd'), 15_000);
+    vi.advanceTimersByTime(3_000); // t=25s
+    batcher.updateChatCooldown('oc_upd_cd', 'team-a', 45_000);
+    vi.advanceTimersByTime(15_000); // t=40s (past old 35s deadline, before new 65s deadline)
+    expect(flushes).toHaveLength(3);
+
+    // At t=65s: both team-b's untouched exact topic AND team-a's rescheduled U3 flush!
+    vi.advanceTimersByTime(25_000);
+    expect(flushes).toHaveLength(5);
+    expect(
+      flushes
+        .slice(3)
+        .map((f) => f.events[0]!.messageId)
+        .sort(),
+    ).toEqual(['om_a3', 'om_b2']);
+    batcher.close();
+  });
 });

@@ -194,7 +194,8 @@ export class FeishuChannelSession {
       onReplySent: (notice) => {
         if (notice.replyToMessageId !== undefined) {
           this.inboundReactions.clearMessage(notice.replyToMessageId);
-        } else if (notice.teamName !== null) {
+        }
+        if (!notice.explicitReply && notice.teamName !== null) {
           this.inboundReactions.clearTeamChatInProgress(
             notice.teamName,
             notice.chatId,
@@ -251,6 +252,12 @@ export class FeishuChannelSession {
         ? { defaultUnmentionedCooldownMs: opts.unmentionedCooldownMs }
         : {}),
       onRouteChanged: (chatId) => this.unmentionedBatcher.clearChat(chatId),
+      onCooldownChanged: (chatId, teamName, effectiveCooldownMs) =>
+        this.unmentionedBatcher.updateChatCooldown(
+          chatId,
+          teamName,
+          effectiveCooldownMs,
+        ),
       outbound: this.outbound,
     });
     this.provisioning = new FeishuProvisioning({

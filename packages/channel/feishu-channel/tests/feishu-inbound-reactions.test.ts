@@ -479,4 +479,85 @@ describe('FeishuInboundReactions', () => {
     noRemove.clearMessage('om_x');
     await expect(noRemove.close()).resolves.toBeUndefined();
   });
+
+  it('reviving cleared -> received while OnIt is active removes the prior OnIt without stranding it', async () => {
+    const active = new Map<string, string>();
+    const getRemoveGate = deferred<void>();
+    let seq = 0;
+    const reactions = new FeishuInboundReactions({
+      bot: {
+        async addReaction(messageId, emoji) {
+          const id = `rx-${++seq}-${emoji}`;
+          active.set(id, `${messageId}:${emoji}`);
+          return id;
+        },
+        async removeReaction(_messageId, reactionId) {
+          if (reactionId === 'rx-1-Get') {
+            await getRemoveGate.promise;
+          }
+          active.delete(reactionId);
+        },
+      },
+      log: silentLog,
+      dispatcherId: 'disp-1',
+    });
+
+    // Add Get, upgrade to OnIt (blocks while removing rx-1-Get with rx-2-OnIt already in track.active).
+    reactions.markReceived('om_revive', 'team-a', 'oc_g');
+    await reactions.drain();
+    reactions.markInProgress('om_revive');
+    // Wait a microtask so OnIt has been added and pump is blocked awaiting rx-1-Get removal.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(active.has('rx-2-OnIt')).toBe(true);
+
+    // Clear (abort) then revive to received while rx-1-Get removal is still in flight.
+    reactions.abortMessage('om_revive');
+    expect(reactions.markReceived('om_revive', 'team-a', 'oc_g')).toBe(true);
+
+    getRemoveGate.resolve();
+    await reactions.drain();
+
+    // Old Get AND old OnIt must both be removed; only the fresh Get remains!
+    expect([...active.values()]).toEqual(['om_revive:Get']);
+
+    reactions.clearMessage('om_revive');
+    await reactions.drain();
+    expect(active.size).toBe(0);
+  });
+
+  it('markUncertain keeps Get visible and allows top-level clearTeamChatInProgress while preserving in-flight Get', async () => {
+    const active = new Map<string, string>();
+    let seq = 0;
+    const reactions = new FeishuInboundReactions({
+      bot: {
+        async addReaction(messageId, emoji) {
+          const id = `rx-${++seq}`;
+          active.set(id, `${messageId}:${emoji}`);
+          return id;
+        },
+        async removeReaction(_messageId, reactionId) {
+          active.delete(reactionId);
+        },
+      },
+      log: silentLog,
+      dispatcherId: 'disp-1',
+    });
+
+    reactions.markReceived('om_uncertain', 'team-a', 'oc_g');
+    reactions.markUncertain('om_uncertain');
+    reactions.markReceived('om_inflight', 'team-a', 'oc_g');
+    await reactions.drain();
+    expect([...active.values()].sort()).toEqual([
+      'om_inflight:Get',
+      'om_uncertain:Get',
+    ]);
+
+    reactions.clearTeamChatInProgress('team-a', 'oc_g');
+    await reactions.drain();
+    expect([...active.values()]).toEqual(['om_inflight:Get']);
+
+    await reactions.close();
+    expect(active.size).toBe(0);
+  });
 });

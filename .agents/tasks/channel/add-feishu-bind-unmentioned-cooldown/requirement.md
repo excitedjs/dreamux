@@ -19,7 +19,8 @@
    - Refuse TeamLeader whole-group options when another Team owns an exact topic in the chat.
    - Same-Team exact topics inherit the parent whole-group override; another Team's exact topics remain isolated.
    - Persist optionally on the `group` binding row in `feishu-routing.<channel>.json` (v1 backward-compatible, no migration).
-   - Reset active batcher cooldown/timers on rebind and echo both the configured override and effective cooldown in the `bind_channel` result and summary text.
+   - Clear active batcher queues on ownership/access transitions; on same-Team cooldown-only rebinds, preserve buffered entries and reschedule pending timers under the new cooldown (and leave no-op same-Team rebinds undisturbed).
+   - Echo both the configured override (`unmentioned_cooldown_ms`) and effective cooldown (`effective_unmentioned_cooldown_ms`) in the `bind_channel` result and summary text whenever whole-group options are passed, a cooldown override is active, or a cooldown override changed (including cross-Team reset to inherit).
 
 ### Part 2: COT-off `@`-mention inbound reaction receipt
 

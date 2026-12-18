@@ -96,6 +96,11 @@ export interface FeishuBindingOperationsOptions {
   >;
   readonly defaultUnmentionedCooldownMs?: number;
   readonly onRouteChanged?: (chatId: string) => void;
+  readonly onCooldownChanged?: (
+    chatId: string,
+    teamName: string,
+    effectiveCooldownMs: number,
+  ) => void;
   readonly outbound: Pick<FeishuOutbound, 'notify'>;
 }
 
@@ -252,7 +257,23 @@ export class FeishuBindingOperations {
         });
       }
     }
-    this.opts.onRouteChanged?.(target.chatId);
+    const defaultCooldownMs =
+      this.opts.defaultUnmentionedCooldownMs ?? DEFAULT_UNMENTIONED_COOLDOWN_MS;
+    const routeOrAccessChanged =
+      binding.previousTeamName !== input.teamName ||
+      binding.groupAccessTransition !== undefined;
+    if (routeOrAccessChanged) {
+      this.opts.onRouteChanged?.(target.chatId);
+    } else if (
+      target.kind === 'group' &&
+      binding.unmentionedCooldownChanged === true
+    ) {
+      this.opts.onCooldownChanged?.(
+        target.chatId,
+        input.teamName,
+        binding.unmentionedCooldownMs ?? defaultCooldownMs,
+      );
+    }
     this.presentCommittedBind({
       ...input,
       ...binding,
@@ -260,13 +281,12 @@ export class FeishuBindingOperations {
       agentRuntime: team.leader_agent_runtime,
       runtimeCwd: team.runtime_cwd,
     });
-    const defaultCooldownMs =
-      this.opts.defaultUnmentionedCooldownMs ?? DEFAULT_UNMENTIONED_COOLDOWN_MS;
     const includeCooldownSnapshot =
       target.kind === 'group' &&
       (input.groupAccess !== undefined ||
         input.unmentionedCooldownMs !== undefined ||
-        binding.unmentionedCooldownChanged === true);
+        binding.unmentionedCooldownChanged === true ||
+        binding.unmentionedCooldownMs !== undefined);
     return {
       team_name: input.teamName,
       previous_team_name: binding.previousTeamName,

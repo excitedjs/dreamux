@@ -532,9 +532,7 @@ async function restoreDrainedIfEligible(
     ...(drained.previousFlushAt !== undefined
       ? { previousFlushAt: drained.previousFlushAt }
       : {}),
-    ...(drained.drainedAt !== undefined
-      ? { drainedAt: drained.drainedAt }
-      : {}),
+    ...(drained.drainId !== undefined ? { drainId: drained.drainId } : {}),
     omittedCount: drained.omittedCount,
   });
 }
