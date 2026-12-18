@@ -88,8 +88,10 @@ When `require_mention` is `false`:
 - A Team bound to a `require_mention: false` group defaults its COT progress
   cards to **off** until toggled with `/cot on`. Whenever a Team's COT cards are
   **off** (default or via `/cot off`), explicit `@-mentioned` messages show an
-  automatic `Get` → `OnIt` reaction receipt (cleared when the bot replies, the
-  submission is not admitted, `/cot on` is enabled, or the Team/session closes),
+  automatic `Get` → `OnIt` reaction receipt (cleared on targeted reply — or on
+  a Team reply omitting `message_id` for settled `OnIt` and uncertain `Get`
+  receipts while keeping still-in-flight pre-admission `Get` intact — proven
+  non-turn submission, `/cot on`, or Team/session close),
   while unmentioned batches stay reaction-free.
   When enabled with `/cot on` (or for Teams with whole-group `trust_group: true`),
   COT cards use an allowlisted public progress projection (opening status,

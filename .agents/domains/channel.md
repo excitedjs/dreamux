@@ -1856,8 +1856,13 @@ default-off under `require_mention: false`), explicit `@-mentioned` group
 messages use a fail-open, non-blocking `Get` → `OnIt` add-then-cancel reaction
 receipt (`FeishuInboundReactions`, using optional `removeReaction` on
 `FeishuTransport`), cleared on outbound reply (targeted `message_id` with
-reply-wins latch, or top-level Team reply in that chat for admitted `OnIt`
-receipts), non-admitted submission (`abortMessage` without latching retries),
+reply-wins latch, or a Team reply/card omitting `message_id` — including
+Collaboration Space replies rewritten to `root_message_id` — which clears
+settled `OnIt` and uncertain `Get` receipts in that chat while preserving
+still-in-flight pre-admission `Get` receipts), proven non-turn submission
+(`abortMessage` on `rejected`, `failed`, `stopped`, `duplicate`, `appended`, or
+shutdown without latching retries; `ambiguous`, non-shutdown `error`, and thrown
+submit exceptions keep `Get` visible as settled-uncertain until cleared),
 Team close, `/cot on`, or session teardown. Standing reminders stay unchanged,
 Core's 4-kind event catalog stays unchanged, and unmentioned batches remain
 reaction-free. The deliberate model-facing `react` tool and `addReaction`

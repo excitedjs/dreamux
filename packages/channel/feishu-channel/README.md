@@ -172,8 +172,9 @@ effective `require_mention` is `false`, on otherwise; `/cot on` and whole-group
 trusted Teams render allowlisted public progress only and never emit private
 reasoning or raw tool payloads). When a Team's effective COT mode is `off`, explicit `@-mentioned` group
 messages show a fail-open `Get` → `OnIt` reaction receipt cleared on reply
-(targeted `message_id` or top-level Team reply in that chat), non-admitted
-submission, `/cot on`, Team close, or session close.
+(targeted `message_id`, or a Team reply omitting `message_id` for settled `OnIt`
+and uncertain `Get` receipts while preserving still-in-flight pre-admission
+`Get`), proven non-turn submission, `/cot on`, Team close, or session close.
 
 ## Feishu chat information permission
 

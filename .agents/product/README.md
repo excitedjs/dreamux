@@ -217,8 +217,11 @@ the same change that touches it.
   `access.json`, never another Team's parent-group override), and **on**
   otherwise. When a Team's COT is **off**, explicit `@-mentioned` group messages
   show a fail-open, add-then-cancel `Get` → `OnIt` reaction receipt (cleared on
-  reply — targeted `message_id` or top-level Team reply in that chat —
-  non-admitted submission, `/cot on`, Team close, or session close, leaving
+  reply — targeted `message_id`, or a Team reply omitting `message_id` including
+  Collaboration Space topic replies for settled `OnIt` and uncertain `Get`
+  receipts while leaving still-in-flight pre-admission `Get` untouched — proven
+  non-turn submission, `/cot on`, Team close, or session close; full contract in
+  [`.agents/domains/channel.md`](/.agents/domains/channel.md), leaving
   standing reminders unchanged and adding no reactions to unmentioned batches or
   COT-on turns).
   `/cot` reports the current status, and `/cot on` (as well as Teams with

@@ -73,9 +73,11 @@ never on `@excitedjs/dreamux` core.
   arguments/results/summaries, raw assistant text, raw input content, and raw
   turn-end reasons. When a Team's effective COT mode is `off`, explicit
   `@-mentioned` group messages use `FeishuInboundReactions` (`Get` → `OnIt`
-  add-then-cancel, cleared on reply — targeted `message_id` or top-level Team
-  reply in that chat — non-admitted submission, `/cot on`, Team close, or
-  session close, leaving standing reminders unchanged and unmentioned batches
+  add-then-cancel, cleared on targeted `message_id` reply, on a Team reply
+  omitting `message_id` for settled `OnIt` / uncertain `Get` receipts while
+  preserving still-in-flight pre-admission `Get`, on proven non-turn submission,
+  `/cot on`, Team close, or session close — see `.agents/domains/channel.md` —
+  leaving standing reminders unchanged and unmentioned batches
   reaction-free).
   `/bind` and `/cot` reject unsupported flags and extra arguments before
   mutating state. Unmentioned ordinary human group messages under effective
