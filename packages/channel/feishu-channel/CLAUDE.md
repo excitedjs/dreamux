@@ -131,7 +131,7 @@ and stays independent of Dreamux core.
   platform calls. Do not import `@excitedjs/dreamux` core.
 - Allowed dependencies are `@excitedjs/dreamux-types`, `@excitedjs/dreamux-utils`,
   `@excitedjs/feishu-transport`, `yargs-parser` for slash-command arguments,
-  `marked` for reply Markdown, and `pele` and `@resvg/resvg-js` in the
+  and `pele` and `@resvg/resvg-js` in the
   flowchart worker. Pure neutral helpers (atomic writes, OS primitives, config
   validation) go to `@excitedjs/dreamux-utils` — channel
   source may import from there but may not add new host-owned path/layout/socket

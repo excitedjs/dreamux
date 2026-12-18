@@ -38,12 +38,20 @@
   component totaled 5.71 MiB on this host. Denying access to the native
   binary preserved a CRLF reply byte for byte with zero upload calls.
 - The [reply tests](/packages/channel/feishu-channel/tests/feishu-reply-media.test.ts)
-  exercise the tool, session, compiled renderer and transport with SDK IO
-  replaced. They cover both representations, multiple diagrams, CRLF,
-  mentions, local images, tables, layout bounds, a diagram larger than the
-  message budget, split cards, target selection, failed uploads, partial
-  sends and ordered file receipts. The [source preservation tests](/packages/channel/feishu-channel/tests/flowcharts.test.ts)
-  cover examples, non-flowcharts, unclosed fences and unavailable workers.
+  exercise the tool, session, outbound orchestration, Markdown scanning,
+  and transport with SDK IO and worker rasterization stubbed. They cover
+  both representations, multiple diagrams, CRLF, mentions, local images,
+  tables, definition-title duplicates, split cards, target selection,
+  failed uploads, partial sends and ordered file receipts. Real compiled
+  worker rendering (valid PNG bytes, LR/TD dimensions, Chinese labels,
+  literal `var(--_fg)`, oversized 30,000-character comment source, repeated
+  charts, invalid/empty/oversized-canvas fallbacks in interactive and post
+  modes) is covered by the dedicated
+  [worker integration tests](/packages/channel/feishu-channel/tests/feishu-flowchart-worker.test.ts)
+  with a 20-second timeout above the production 10-second worker deadline.
+  The [source preservation tests](/packages/channel/feishu-channel/tests/flowcharts.test.ts)
+  cover examples, non-flowcharts, unclosed/tab-closed fences, unavailable
+  workers, async worker errors and the 10-second worker deadline.
 - The [transport tests](/packages/channel/feishu-transport/tests/transport.test.ts)
   check short and split cards including exact 28 KiB and one byte over,
   omitted width, posts and caller-owned cards. A channel notice containing
@@ -132,15 +140,11 @@ other hosts or deployed clients.
 
 In the [first linked run](https://github.com/excitedjs/dreamux/actions/runs/49749559444),
 Vitest stopped the adjacent-chart case on macOS and the split-card case
-on Windows at five seconds. Both run the compiled renderer. Only tests
-that exercise that worker now allow fifteen seconds for the worker's
-ten-second deadline plus fixture and transport work. A timeout fallback
-still fails the PNG or upload expectations. The worker deadline, every
-assertion and the repository defaults are unchanged. The full local build,
-lint, typecheck:tests, test, smoke-built-cli and typecheck runs passed again.
-The whole-change reviewer also compared the TypeScript syntax trees of the
-five affected test definitions (nine cases) and confirmed that removing
-the local timeout arguments leaves their logic and assertions unchanged.
+on Windows at five seconds. Both ran the compiled renderer. An interim commit
+raised those timeouts to 15 seconds while keeping 9 real worker spawns across
+`feishu-reply-media.test.ts`; the handover refactor below replaced that with
+deterministic worker stubs for orchestration tests and a dedicated 20-second
+compiled-worker integration suite.
 
 In the [subsequent Windows job](https://github.com/excitedjs/dreamux/actions/runs/49800576097/job/153560964696)
 the split-card test received zero diagram uploads. The same revision had
@@ -157,16 +161,36 @@ The full local gates passed again. The independent whole-change review
 confirmed per-reply isolation, distinct upload buffers and keys, propagation
 of a second upload failure and unchanged split budgets in both modes.
 
+## Handover audit and unification
+
+Following handover of PR #511 on 2026-12-18, an independent whole-change audit
+(`gpt-astra`) and operator rulings produced the following dispositions:
+
+| Finding | Accept, reject, or defer | Evidence and reason | Operator ruling affected |
+| --- | --- | --- | --- |
+| H1. Split Markdown positioning between Transport (`token.raw` search) and Channel (`PositionedTokenizer` + duplicate `marked` / `applyImageEdits`) caused overlapping edits and corrupted output when a link reference definition duplicated a fence containing a local image. | Accept | Reproduced on compiled Channel/Transport. Unified single-pass top-level span scanning (`scanMarkdownMedia`) and edit application (`applyMarkdownEdits`) in `feishu-transport`, removed `marked` and duplicate offset/splice code from `feishu-channel`, and added LF/CRLF regression tests in both packages. | Operator selected “统一收归 feishu-transport (Recommended)” on Item 1/2 card (2026-12-18 19:44 UTC+8). |
+| H2. Nine tests in `feishu-reply-media.test.ts` spawned real compiled workers (16 OS system-font scans per run; Linux `strace` confirmed `0/57/114/171` font file opens for `0/1/2/3` diagrams), causing macOS/Windows CI 5s timeouts. | Accept | Decoupled orchestration tests in `feishu-reply-media.test.ts` with a deterministic worker stub, kept dedicated compiled-worker integration tests in `feishu-flowchart-worker.test.ts` with a 20s timeout above the 10s production deadline, and preserved within-batch memoization in `flowchart-worker.ts` without adding font heuristics or a worker pool. | Operator selected “解耦编排测试 + 保留真实Worker冒烟 (Recommended)” on Item 2/2 card (2026-12-18 19:45 UTC+8). |
+| H3. Nested tab-indented list items followed by a nested list item containing the same local image produced duplicate image offsets because `marked` expands leading tabs to spaces. | Accept | Reproduced during post-fix generative probe (65,000 cases). Updated `locateTokenSource` in `feishu-transport` to map tab-expanded leading spaces back to `\t` and added LF/CRLF regression coverage. | Within H1 unified Transport positioning scope. |
+| H4. Oversized-source (>28 KiB comment) real-worker coverage, `def`-merged paragraph test precision, and closing-fence trailing-tab alignment (` *$` matching `marked@15`). | Accept | Added 30,000-character comment source to the `post` compiled-worker integration test, added real `def`-merged paragraph regression in `local-images.test.ts`, and added async worker error/deadline/tab-fence tests in `flowcharts.test.ts`. | Within H1/H2 test and positioning scope. |
+
+After rebasing onto `origin/next` (after #512 and #513) and applying H1–H4, the
+full local Rush gates (`update`, `build`, `smoke-built-cli`, `typecheck`,
+`typecheck:tests`, `lint`, `test`, `change --verify`), `node .agents/scripts/check.mjs`,
+and `git diff --check` all passed.
+
 ## Knowledge closeout
 
-The original-source and spacing ruling fits the approved Channel implementation
-and the width-only Transport change. The [product catalog](/.agents/product/README.md)
-and [channel domain](/.agents/domains/channel.md) describe the public behavior
-and delivery order. The [Channel guide](/packages/channel/feishu-channel/CLAUDE.md),
+The unified Transport Markdown scanning/edit ownership and Channel rendering
+and spacing rules fit the approved design and operator rulings. The
+[product catalog](/.agents/product/README.md) and
+[channel domain](/.agents/domains/channel.md) describe the public behavior,
+single-pass positioning boundary, and delivery order. The
+[Channel guide](/packages/channel/feishu-channel/CLAUDE.md),
 [Channel README](/packages/channel/feishu-channel/README.md),
 [Transport README](/packages/channel/feishu-transport/README.md) and
 [maintenance reference](/packages/dreamux/skills/dispatcher/dreamux-maintenance/references/builtin-feishu.md)
-cover responsibilities, dependencies and operator guidance. The
+cover responsibilities, dependencies (`marked` exclusively in Transport; Pele
+and resvg-js in Channel's flowchart worker), and operator guidance. The
 [task index](../README.md) links the decision record. No new routing,
 overloaded terms or persisted settings require root, glossary or migration
 changes.

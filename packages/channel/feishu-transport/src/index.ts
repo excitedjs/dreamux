@@ -96,8 +96,13 @@ export type { TransportLogger } from './transport/diagnostics.js';
 export { isRecord, asString } from './json.js';
 
 export {
+  applyMarkdownEdits,
   localMarkdownImages,
   replaceLocalMarkdownImages,
+  scanMarkdownMedia,
   type LocalMarkdownImage,
+  type MarkdownEdit,
+  type MarkdownMediaSources,
+  type TopLevelFencedBlock,
   type FeishuTextMessageType,
 } from './transport/message-content.js';

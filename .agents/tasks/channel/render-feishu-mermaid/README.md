@@ -46,6 +46,26 @@ the proposal illustrated, the operator explicitly selected that option at
 images and diagrams on the original text, replacing them together, adding
 missing blank lines around rendered diagrams and testing both reply modes.
 
+## Handover review rulings
+
+On 2026-12-18 UTC+8, after a handover audit of PR #511 and its macOS/Windows CI
+timeouts, the operator confirmed two follow-up rulings on interactive cards:
+
+- Item 1/2 (19:44 UTC+8): “统一收归 feishu-transport (Recommended)” — unify
+  original Markdown top-level source-position scanning (local images and closed
+  top-level fences) and edit application in `@excitedjs/feishu-transport`,
+  remove the duplicate `marked` dependency, CRLF offset mapper, and
+  `applyImageEdits` from `@excitedjs/feishu-channel`, fix the reproduced
+  definition-title overlapping-edit corruption, and update the Transport
+  boundary records.
+- Item 2/2 (19:45 UTC+8): “解耦编排测试 + 保留真实Worker冒烟 (Recommended)” —
+  stub chart rasterization in delivery/adjacency/splitting/error orchestration
+  tests (`feishu-reply-media.test.ts`) while keeping real Markdown scanning,
+  uploads, and Transport; keep dedicated real compiled-worker integration tests
+  (`feishu-flowchart-worker.test.ts`) with a 20-second timeout above the
+  production 10-second worker deadline, without adding platform font heuristics
+  or a persistent worker pool.
+
 ## Delivery
 
 - Pull request: [#511](https://github.com/excitedjs/dreamux/pull/511).

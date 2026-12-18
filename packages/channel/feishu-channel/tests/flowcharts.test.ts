@@ -1,16 +1,26 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
-import { applyImageEdits, flowchartEdits } from '../src/outbound/flowcharts.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  applyMarkdownEdits,
+  scanMarkdownMedia,
+} from '@excitedjs/feishu-transport';
+import { flowchartEdits } from '../src/outbound/flowcharts.js';
 
 const diagram = '```mermaid\nflowchart LR\nA-->B\n```';
 const worker = vi.hoisted(() => vi.fn());
 vi.mock('node:worker_threads', () => ({ Worker: worker }));
 
+afterEach(() => {
+  vi.useRealTimers();
+  worker.mockReset();
+});
+
 async function inlineFlowcharts(
   body: string,
   upload: (png: Buffer) => Promise<string>,
 ) {
-  return applyImageEdits(body, await flowchartEdits(body, upload));
+  const { fences } = scanMarkdownMedia(body);
+  return applyMarkdownEdits(body, await flowchartEdits(body, fences, upload));
 }
 
 describe('flowchart source preservation', () => {
@@ -24,6 +34,7 @@ describe('flowchart source preservation', () => {
     '```mermaid\nsequenceDiagram\nA->>B: hello\n```',
     '```mermaid\n%% flowchart example\nsequenceDiagram\nA->>B: hello\n```',
     diagram.slice(0, -3),
+    diagram + '\t',
     '`' + diagram,
     diagram.replace('mermaid', 'mermaid example'),
     '[doc]: https://example.org "caption\n' + diagram + '\n"',
@@ -42,6 +53,35 @@ describe('flowchart source preservation', () => {
     const body = ['before', diagram, 'after'].join('\r\n');
     expect(await inlineFlowcharts(body, upload)).toBe(body);
     expect(worker).toHaveBeenCalledOnce();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original message and terminates on an async worker error', async () => {
+    const upload = vi.fn();
+    const terminate = vi.fn();
+    worker.mockImplementationOnce(() => {
+      const instance = Object.assign(new EventEmitter(), { terminate });
+      setImmediate(() =>
+        instance.emit('error', new Error('native load failed')),
+      );
+      return instance;
+    });
+    expect(await inlineFlowcharts(diagram, upload)).toBe(diagram);
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original message and terminates when the worker exceeds its deadline', async () => {
+    vi.useFakeTimers();
+    const upload = vi.fn();
+    const terminate = vi.fn();
+    worker.mockImplementationOnce(() =>
+      Object.assign(new EventEmitter(), { terminate }),
+    );
+    const pending = inlineFlowcharts(diagram, upload);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await pending).toBe(diagram);
+    expect(terminate).toHaveBeenCalledOnce();
     expect(upload).not.toHaveBeenCalled();
   });
 

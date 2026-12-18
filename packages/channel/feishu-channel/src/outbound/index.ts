@@ -28,8 +28,9 @@
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import {
+  applyMarkdownEdits,
   FeishuPartialSendError,
-  localMarkdownImages,
+  scanMarkdownMedia,
   type FeishuTextMessageType,
 } from '@excitedjs/feishu-transport';
 
@@ -47,7 +48,7 @@ import type {
 } from '@excitedjs/feishu-transport';
 
 import type { FeishuBot } from '../bot.js';
-import { applyImageEdits, flowchartEdits } from './flowcharts.js';
+import { flowchartEdits } from './flowcharts.js';
 import {
   isFeishuOperationError,
   runFeishuBoundedOperation,
@@ -264,11 +265,11 @@ export class FeishuOutbound {
     let failedPart = 'text';
     try {
       const isReply = input.sender.kind === 'agent';
-      // Both scans must see the author's text. A rendered paragraph can
-      // absorb indented code, and a rewritten link can expose a fence.
-      const images = localMarkdownImages(input.text);
+      // Scan local images and top-level fences in one pass over the author's
+      // original Markdown so neither replacement can expose content to the other.
+      const { images, fences } = scanMarkdownMedia(input.text);
       const edits = isReply
-        ? await flowchartEdits(input.text, async (png) => {
+        ? await flowchartEdits(input.text, fences, async (png) => {
             try {
               return await this.opts.bot.uploadImage(png);
             } catch (err) {
@@ -310,7 +311,7 @@ export class FeishuOutbound {
           );
         }
       }
-      const text = applyImageEdits(input.text, edits);
+      const text = applyMarkdownEdits(input.text, edits);
       const result = await this.opts.bot.send(
         target,
         text,

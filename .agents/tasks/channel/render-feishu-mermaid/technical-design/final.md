@@ -42,15 +42,17 @@ keep the source when a diagram cannot be rendered.
 1. Update the Feishu `reply.text` description to explain how to author
    flowcharts and how to show literal source. Preserve the existing guidance,
    tool schema and selection of `card_mode`.
-2. In `FeishuOutbound.sendText`, after resolving the conversation, prepare
-   eligible diagrams only for agent replies. For candidate bodies use the
-   workspace's existing `marked` version as a direct channel dependency.
-   Inspect top-level code tokens and require a matching closing fence and
-   standalone Mermaid language tag. Capture fence positions as the tokenizer
-   consumes them, since an omitted reference definition can contain a copy
-   of a real fence. Map positions back to the original line endings.
-   Identify local image destinations on that same original input. Processing
-   either replacement first can expose code to the other scan.
+2. In `FeishuOutbound.sendText`, after resolving the conversation, call
+   `@excitedjs/feishu-transport`'s `scanMarkdownMedia` once on the original
+   Markdown. Transport remains the sole `marked` owner: its tokenizer records
+   exact top-level block spans so omitted link reference definitions cannot skew
+   either local image destinations or closed top-level fenced code blocks, and
+   both sets are disjoint by construction. For agent replies, Channel filters
+   those closed top-level fences for standalone `mermaid` blocks containing
+   supported `flowchart` or `graph` syntax. Processing either replacement first
+   can expose code to the other scan, and splitting positioning across two
+   packages caused overlapping edits when a reference definition duplicated a
+   fence containing an image example.
 3. Load the renderer only for a matching flowchart. Use `pele/core` and
    `pele/diagrams/flowchart`. Disable links, image loading and direction
    changes. Do not supply icon, math or network resolvers. Keep the
@@ -74,14 +76,14 @@ keep the source when a diagram cannot be rendered.
    surface at 64 MiB. Do not log diagram content or raw parser errors.
 5. Upload each successful PNG through `bot.uploadImage`, followed by the
    original local images and artifacts before any message send. Apply all
-   image and diagram edits together in source order. Add missing empty lines
-   around each rendered diagram using adjacent line endings. A tab-only
-   line can continue a paragraph. Consecutive diagrams share a separator.
-   These gaps preserve presentation. File selection never depends on them.
-   Keep upload errors visible
-   through the existing failure path. Only local render failures retain
-   source. Measure the rewritten Markdown using the current transport's
-   28 KiB serialized limit and preserve text and file receipt order.
+   image and diagram edits together in source order through Transport's
+   `applyMarkdownEdits`. Add missing empty lines around each rendered diagram
+   using adjacent line endings. A tab-only line can continue a paragraph.
+   Consecutive diagrams share a separator. These gaps preserve presentation.
+   File selection never depends on them. Keep upload errors visible through the
+   existing failure path. Only local render failures retain source. Measure the
+   rewritten Markdown using the current transport's 28 KiB serialized limit and
+   preserve text and file receipt order.
 
 ## Interactive reply width
 
@@ -101,13 +103,14 @@ explicit cards and the config schema untouched.
 ## Implementation boundary
 
 Change the Feishu Channel tool description, outbound preparation, its
-dependencies, Rush lock and change files, focused tests and owning docs.
-Reflect the new code-fence behavior in the product catalog, channel domain,
-package README and applicable maintenance guidance. Extend Feishu Transport only for width
-serialization, its tests, documentation and Rush change file. Keep Core,
-shared provider types, agent runtimes, other cards, config,
-permissions and persistent state unchanged. No migration, live daemon
-upgrade or restart is required for development.
+dependencies (removing any duplicate `marked` dependency), Rush lock and change
+files, focused tests and owning docs. Reflect the new code-fence behavior in the
+product catalog, channel domain, package README and applicable maintenance
+guidance. Extend Feishu Transport for width serialization and unified
+single-pass Markdown media/fence scanning and edit application, plus its tests,
+documentation and Rush change file. Keep Core, shared provider types, agent
+runtimes, other cards, config, permissions and persistent state unchanged. No
+migration, live daemon upgrade or restart is required for development.
 
 ## Verification and limits
 

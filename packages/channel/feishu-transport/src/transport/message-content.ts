@@ -13,7 +13,7 @@
  */
 
 import { isAbsolute } from 'node:path';
-import { marked, type Token, type Tokens } from 'marked';
+import { marked, Tokenizer, type Token, type Tokens } from 'marked';
 
 /**
  * The serialized-content budget for one message, under the platform's
@@ -269,10 +269,35 @@ export interface LocalMarkdownImage {
   readonly suffix: string;
 }
 
-/** Find local image nodes, consuming sibling raw tokens so code stays opaque. */
-export function localMarkdownImages(body: string): LocalMarkdownImage[] {
+/** One closed top-level fenced code block and its exact source range. */
+export interface TopLevelFencedBlock {
+  readonly lang: string;
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** One replacement span against the original Markdown body. */
+export interface MarkdownEdit {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+/** Local image destinations and closed top-level fences from one parse pass. */
+export interface MarkdownMediaSources {
+  readonly images: readonly LocalMarkdownImage[];
+  readonly fences: readonly TopLevelFencedBlock[];
+}
+
+/**
+ * Scan the original Markdown once for local image destinations and closed
+ * top-level fenced code blocks, recording exact top-level block spans during
+ * tokenization so omitted link reference definitions cannot skew positions.
+ */
+export function scanMarkdownMedia(body: string): MarkdownMediaSources {
   // marked normalizes CRLF. Project its offsets back into the authored source;
-  // only destination slices are replaced, so even short CRLF bodies stay intact.
+  // only selected spans are replaced, so even short CRLF bodies stay intact.
   const source = body.replace(/\r\n?/g, '\n');
   const offsets: number[] = [];
   for (let i = 0; i < body.length; i += 1) {
@@ -280,10 +305,150 @@ export function localMarkdownImages(body: string): LocalMarkdownImage[] {
     if (body[i] === '\r' && body[i + 1] === '\n') i += 1;
   }
   offsets.push(body.length);
+
+  const spans = new Map<Token, { start: number; end: number }>();
+  const fenced = new Set<Token>();
+  let topDepth = 0;
+
+  class PositionedTokenizer extends Tokenizer {
+    private record<T extends Token | undefined>(
+      src: string,
+      token: T,
+      isFence = false,
+    ): T {
+      if (token !== undefined && topDepth === 0) {
+        const start = source.length - src.length;
+        spans.set(token, { start, end: start + token.raw.length });
+        if (isFence) fenced.add(token);
+      }
+      return token;
+    }
+
+    private extendLast(src: string, rawLength: number): void {
+      const last = this.lexer.tokens.at(-1);
+      const span = last === undefined ? undefined : spans.get(last);
+      if (span !== undefined) {
+        span.end = source.length - src.length + rawLength;
+      }
+    }
+
+    override space(src: string) {
+      const token = super.space(src);
+      if (token !== undefined && topDepth === 0) {
+        if (token.raw.length === 1 && this.lexer.tokens.length > 0) {
+          this.extendLast(src, token.raw.length);
+        } else {
+          this.record(src, token);
+        }
+      }
+      return token;
+    }
+
+    override code(src: string) {
+      const token = super.code(src);
+      if (token !== undefined && topDepth === 0) {
+        const last = this.lexer.tokens.at(-1);
+        if (last?.type === 'paragraph' || last?.type === 'text') {
+          this.extendLast(src, token.raw.length);
+        } else {
+          this.record(src, token);
+        }
+      }
+      return token;
+    }
+
+    override fences(src: string) {
+      return this.record(src, super.fences(src), true);
+    }
+
+    override heading(src: string) {
+      return this.record(src, super.heading(src));
+    }
+
+    override hr(src: string) {
+      return this.record(src, super.hr(src));
+    }
+
+    override blockquote(src: string) {
+      const start = topDepth === 0 ? source.length - src.length : -1;
+      topDepth += 1;
+      try {
+        const token = super.blockquote(src);
+        if (token !== undefined && start >= 0) {
+          spans.set(token, { start, end: start + token.raw.length });
+        }
+        return token;
+      } finally {
+        topDepth -= 1;
+      }
+    }
+
+    override list(src: string) {
+      const start = topDepth === 0 ? source.length - src.length : -1;
+      topDepth += 1;
+      try {
+        const token = super.list(src);
+        if (token !== undefined && start >= 0) {
+          spans.set(token, { start, end: start + token.raw.length });
+        }
+        return token;
+      } finally {
+        topDepth -= 1;
+      }
+    }
+
+    override html(src: string) {
+      return this.record(src, super.html(src));
+    }
+
+    override def(src: string) {
+      const token = super.def(src);
+      if (token !== undefined && topDepth === 0) {
+        const last = this.lexer.tokens.at(-1);
+        if (last?.type === 'paragraph' || last?.type === 'text') {
+          this.extendLast(src, token.raw.length);
+        }
+      }
+      return token;
+    }
+
+    override table(src: string) {
+      return this.record(src, super.table(src));
+    }
+
+    override lheading(src: string) {
+      return this.record(src, super.lheading(src));
+    }
+
+    override paragraph(src: string) {
+      return this.record(src, super.paragraph(src));
+    }
+
+    override text(src: string) {
+      const token = super.text(src);
+      if (token !== undefined && topDepth === 0) {
+        const last = this.lexer.tokens.at(-1);
+        if (last?.type === 'text') {
+          this.extendLast(src, token.raw.length);
+        } else {
+          this.record(src, token);
+        }
+      }
+      return token;
+    }
+  }
+
+  const tokens = marked.lexer(source, {
+    ...marked.defaults,
+    tokenizer: new PositionedTokenizer(),
+  });
+
   const images: LocalMarkdownImage[] = [];
-  function visit(tokens: Token[], start: number, end: number): void {
+  const fences: TopLevelFencedBlock[] = [];
+
+  function visit(childTokens: Token[], start: number, end: number): void {
     let cursor = start;
-    for (const token of tokens) {
+    for (const token of childTokens) {
       const location = locateTokenSource(source, token.raw, cursor, end);
       const located = location !== undefined;
       const from = location?.[0] ?? cursor;
@@ -321,8 +486,49 @@ export function localMarkdownImages(body: string): LocalMarkdownImage[] {
       if (located) cursor = to;
     }
   }
-  visit(marked.lexer(source), 0, source.length);
-  return images;
+
+  for (const token of tokens) {
+    const span = spans.get(token);
+    if (span === undefined) continue;
+    if (fenced.has(token) && token.type === 'code') {
+      // marked accepts unclosed fences and closes fences with trailing spaces
+      // only. Include trailing spaces on the closing line in the replacement,
+      // leaving the line ending intact.
+      const raw = token.raw.replace(/\n+$/, '');
+      const open = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
+      const close = /\n {0,3}(`{3,}|~{3,}) *$/.exec(raw);
+      if (open && close?.[1]?.startsWith(open[1]!)) {
+        fences.push({
+          lang: token.lang ?? '',
+          text: token.text,
+          start: offsets[span.start]!,
+          end: offsets[span.start + raw.length]!,
+        });
+      }
+      continue;
+    }
+    if (token.type === 'table') {
+      const table = token as Tokens.Table;
+      visit(
+        [
+          ...table.header.flatMap((cell) => cell.tokens),
+          ...table.rows.flatMap((row) => row.flatMap((cell) => cell.tokens)),
+        ],
+        span.start,
+        span.end,
+      );
+    } else if (token.type === 'list') {
+      visit(token.items, span.start, span.end);
+    } else if ('tokens' in token && Array.isArray(token.tokens)) {
+      visit(token.tokens, span.start, span.end);
+    }
+  }
+  return { images, fences };
+}
+
+/** Find local image nodes, consuming sibling raw tokens so code stays opaque. */
+export function localMarkdownImages(body: string): LocalMarkdownImage[] {
+  return [...scanMarkdownMedia(body).images];
 }
 
 /** Locate the inline destination within an image token, respecting escapes. */
@@ -372,23 +578,58 @@ function imageDestination(
   return { start, end: i, prefix: '', suffix: '' };
 }
 
+/** Apply disjoint source-range replacements against the original Markdown. */
+export function applyMarkdownEdits(
+  body: string,
+  edits: readonly MarkdownEdit[],
+): string {
+  if (edits.length === 0) return body;
+  const ordered = [...edits].sort((a, b) => a.start - b.start);
+  let result = '';
+  let cursor = 0;
+  for (const { start, end, text } of ordered) {
+    result += body.slice(cursor, start) + text;
+    cursor = end;
+  }
+  return result + body.slice(cursor);
+}
+
 /** Rewrite only the selected image destinations, retaining all other source. */
 export function replaceLocalMarkdownImages(
   body: string,
   images: readonly LocalMarkdownImage[],
   keys: readonly string[],
 ): string {
-  let rewritten = body;
-  for (let i = images.length - 1; i >= 0; i -= 1) {
-    const image = images[i]!;
-    rewritten =
-      rewritten.slice(0, image.start) +
-      image.prefix +
-      keys[i]! +
-      image.suffix +
-      rewritten.slice(image.end);
-  }
-  return rewritten;
+  return applyMarkdownEdits(
+    body,
+    images.map((image, i) => ({
+      start: image.start,
+      end: image.end,
+      text: image.prefix + keys[i]! + image.suffix,
+    })),
+  );
+}
+
+/** Count consecutive space characters starting at `offset`. */
+function countSpaces(text: string, offset: number, limit: number): number {
+  let count = 0;
+  while (offset + count < limit && text[offset + count] === ' ') count += 1;
+  return count;
+}
+
+/** Find the next candidate index for `raw[0]`, matching `\t` for expanded leading spaces. */
+function findCandidate(
+  source: string,
+  first: string,
+  from: number,
+  end: number,
+): number {
+  const exact = source.indexOf(first, from);
+  if (first !== ' ') return exact;
+  const tab = source.indexOf('\t', from);
+  if (tab === -1 || tab >= end) return exact;
+  if (exact === -1 || tab < exact) return tab;
+  return exact;
 }
 
 /** Match a child raw token through the prefixes/escapes its parent removed. */
@@ -399,7 +640,7 @@ function locateTokenSource(
   end: number,
 ): number[] | undefined {
   if (raw === '') return [start];
-  let candidate = source.indexOf(raw[0]!, start);
+  let candidate = findCandidate(source, raw[0]!, start, end);
   while (candidate !== -1 && candidate < end) {
     const positions: number[] = [];
     let cursor = candidate;
@@ -426,6 +667,27 @@ function locateTokenSource(
           cursor = lineStart;
       }
       if (
+        source[cursor] === '\t' &&
+        raw[index] === ' ' &&
+        (cursor === 0 ||
+          source[cursor - 1] === '\n' ||
+          source[cursor - 1] === '\t' ||
+          source[cursor - 1] === ' ' ||
+          source[cursor - 1] === '>')
+      ) {
+        // marked expands leading tabs in lists/quotes into spaces after
+        // stripping indentation; map up to 4 expanded spaces back to the tab.
+        const rawSpaces = countSpaces(raw, index, raw.length);
+        const trailingSrcSpaces = countSpaces(source, cursor + 1, end);
+        const expanded = Math.min(4, rawSpaces - trailingSrcSpaces);
+        if (expanded >= 1) {
+          for (let k = 0; k < expanded; k += 1) positions.push(cursor);
+          index += expanded - 1;
+          cursor += 1;
+          continue;
+        }
+      }
+      if (
         source[cursor] === '\\' &&
         source[cursor + 1] === '|' &&
         raw[index] === '|'
@@ -439,7 +701,7 @@ function locateTokenSource(
       positions.push(cursor);
       return positions;
     }
-    candidate = source.indexOf(raw[0]!, candidate + 1);
+    candidate = findCandidate(source, raw[0]!, candidate + 1, end);
   }
   return undefined;
 }
