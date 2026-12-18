@@ -58,6 +58,7 @@ import {
   onMessage,
   type FeishuInboundHandle,
 } from '../inbound/pipeline.js';
+import { FeishuInboundReactions } from '../inbound/reactions.js';
 import { FeishuInboundTargeting } from '../inbound/target.js';
 import { FeishuUnmentionedGroupBatcher } from '../inbound/unmentioned-batcher.js';
 import { FeishuOutbound } from '../outbound/index.js';
@@ -124,6 +125,7 @@ export class FeishuChannelSession {
   private readonly targetRouter: FeishuInboundTargeting;
   private readonly outbound: FeishuOutbound;
   private readonly cot: FeishuCotAdapter;
+  private readonly inboundReactions: FeishuInboundReactions;
   private readonly bindings: FeishuBindingOperations;
   private readonly commands: FeishuCoreCommands;
   private readonly provisioning: FeishuProvisioning;
@@ -177,6 +179,11 @@ export class FeishuChannelSession {
       channelId: opts.channelId,
       stateDir: opts.stateDir,
     });
+    this.inboundReactions = new FeishuInboundReactions({
+      bot: this.bot,
+      log: opts.log,
+      dispatcherId: opts.dispatcherId,
+    });
     this.outbound = new FeishuOutbound({
       channelId: opts.channelId,
       bot: this.bot,
@@ -184,6 +191,16 @@ export class FeishuChannelSession {
       dispatcherId: opts.dispatcherId,
       lifecycle: this.lifecycle,
       routing: this.routing,
+      onReplySent: (notice) => {
+        if (notice.replyToMessageId !== undefined) {
+          this.inboundReactions.clearMessage(notice.replyToMessageId);
+        } else if (notice.teamName !== null) {
+          this.inboundReactions.clearTeamChatInProgress(
+            notice.teamName,
+            notice.chatId,
+          );
+        }
+      },
     });
     this.cot = new FeishuCotAdapter({
       dispatcherId: opts.dispatcherId,
@@ -199,6 +216,9 @@ export class FeishuChannelSession {
       lifecycle: this.lifecycle,
       cot: this.cot,
       commands: this.commands,
+      reactions: this.inboundReactions,
+      isCotOff: (teamName, chatId) =>
+        this.teamCotMode(teamName, chatId) === 'off',
     });
     this.unmentionedBatcher = new FeishuUnmentionedGroupBatcher({
       ...(opts.unmentionedCooldownMs !== undefined
@@ -227,6 +247,9 @@ export class FeishuChannelSession {
       cot: this.cot,
       commands: this.commands,
       access: this.access,
+      ...(opts.unmentionedCooldownMs !== undefined
+        ? { defaultUnmentionedCooldownMs: opts.unmentionedCooldownMs }
+        : {}),
       onRouteChanged: (chatId) => this.unmentionedBatcher.clearChat(chatId),
       outbound: this.outbound,
     });
@@ -308,6 +331,7 @@ export class FeishuChannelSession {
       try {
         this.cot.handle(event);
         if (event.kind !== 'team.state' || event.status !== 'closed') return;
+        this.inboundReactions.clearTeam(event.teamName);
         void this.bindings.forgetTeamRoutes(event.teamName, 'team_closed');
       } catch (error) {
         this.opts.log.warn(
@@ -378,6 +402,7 @@ export class FeishuChannelSession {
       this.lifecycle.abort();
       this.unmentionedBatcher.close();
       await this.cot.close();
+      await this.inboundReactions.close();
     }
     await this.bot.close();
   }
@@ -392,6 +417,7 @@ export class FeishuChannelSession {
     // itself first and drains within a bounded window, so a slow Feishu can
     // never hold session shutdown open.
     await this.cot.close();
+    await this.inboundReactions.close();
     await this.lifecycle.drain();
     // Extension calls are fenced and settled now; no handler holds their state.
     await this.extensions.close();
@@ -545,8 +571,11 @@ export class FeishuChannelSession {
         const afterMode = this.teamCotMode(teamName, chatId);
         if (!enabled) {
           this.cot.onCotPolicyChanged({ teamName, retireAnchor: true });
-        } else if (beforeMode !== afterMode) {
-          this.cot.onCotPolicyChanged({ teamName });
+        } else {
+          this.inboundReactions.clearTeam(teamName);
+          if (beforeMode !== afterMode) {
+            this.cot.onCotPolicyChanged({ teamName });
+          }
         }
         return {
           enabled,
@@ -568,6 +597,8 @@ export class FeishuChannelSession {
       access: this.access,
       groupAccessForTarget: (target) =>
         this.routing.groupAccessForTarget(target),
+      unmentionedCooldownMsForTarget: (target) =>
+        this.routing.unmentionedCooldownMsForTarget(target),
       unmentionedBatcher: this.unmentionedBatcher,
       chatBotsStore: this._chatBotsStore,
       botDisplayName: this.bot.botDisplayName ?? 'Dreamux bot',

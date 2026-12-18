@@ -1205,10 +1205,10 @@ kind, with disjoint schemas:
   into the lease. On whole-group `bind_channel` (no `thread_id`), a TeamLeader
   may bind itself onto a chat even if another Team was previously routed there
   (reporting `previous_team_name`, releasing the previous Team's COT fence, and
-  resetting omitted whole-group `trust_group` / `require_mention` overrides to
-  defaults rather than inheriting the previous Team's settings), except that
-  setting whole-group access options is refused when another Team owns an exact
-  topic in that chat. On topic `bind_channel` (`thread_id` supplied) and on
+  resetting omitted whole-group `trust_group` / `require_mention` /
+  `unmentioned_cooldown_ms` overrides to defaults rather than inheriting the
+  previous Team's settings), except that setting whole-group options is refused
+  when another Team owns an exact topic in that chat. On topic `bind_channel` (`thread_id` supplied) and on
   `unbind_channel`, a TeamLeader still reaches only routes that are unbound or
   owned by its own Team (`requireOwner`, which also prevents a topic bind from
   shadowing another Team's parent-group binding). Whole-group overrides apply
@@ -1850,9 +1850,18 @@ once and injects into each conversation projection as a value. Card I/O has a
 The whole path is display-only and fail-open. Projection publisher, sanitizer,
 identity, and logger failures cannot change runtime admission, settlement,
 completion delivery, or retention cleanup. Card transport failures abandon only
-the presentation. The automatic received/in-progress reaction lifecycle is
-removed; the deliberate model-facing `react` tool and `addReaction` transport
-surface remain.
+the presentation. When COT cards are enabled, no automatic inbound reaction is
+added; when a Team's effective COT mode is `off` (explicit `/cot off` or
+default-off under `require_mention: false`), explicit `@-mentioned` group
+messages use a fail-open, non-blocking `Get` → `OnIt` add-then-cancel reaction
+receipt (`FeishuInboundReactions`, using optional `removeReaction` on
+`FeishuTransport`), cleared on outbound reply (targeted `message_id` with
+reply-wins latch, or top-level Team reply in that chat for admitted `OnIt`
+receipts), non-admitted submission (`abortMessage` without latching retries),
+Team close, `/cot on`, or session teardown. Standing reminders stay unchanged,
+Core's 4-kind event catalog stays unchanged, and unmentioned batches remain
+reaction-free. The deliberate model-facing `react` tool and `addReaction`
+transport surface remain.
 
 Source:
 
@@ -1870,6 +1879,8 @@ Source:
 - `/packages/channel/feishu-channel/src/cot/diagnostics.ts`
 - `/packages/channel/feishu-channel/src/cot/io.ts`
 - `/packages/channel/feishu-channel/src/cot/inbound-correlations.ts`
+- `/packages/channel/feishu-channel/src/inbound/reactions.ts`
+- `/packages/channel/feishu-channel/src/routing/bindings.ts`
 - `/packages/channel/feishu-transport/src/transport/cot.ts`
 
 ### Feishu extensions

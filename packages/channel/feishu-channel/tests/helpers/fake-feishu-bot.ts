@@ -44,9 +44,9 @@ export interface FakeFeishuBot extends FeishuBot {
     reactionId: string;
   }>;
   readonly reactionOps: Array<{
-    op: 'add';
+    op: 'add' | 'remove';
     messageId: string;
-    emoji: string;
+    emoji?: string;
     reactionId: string;
   }>;
   readonly chatModeRequests: string[];
@@ -84,6 +84,8 @@ export interface FakeFeishuBot extends FeishuBot {
   setSendCardDelay(delay: Promise<void> | null): void;
   setReactionError(err: Error | null): void;
   setReactionDelay(emoji: string, delay: Promise<void> | null): void;
+  setRemoveReactionError(err: Error | null): void;
+  setRemoveReactionDelay(delay: Promise<void> | null): void;
   setMessageResource(
     fileKey: string,
     resource:
@@ -112,6 +114,8 @@ export function createFakeFeishuBot(appId: string = 'fake-bot'): FakeFeishuBot {
   let sendReceiptDelay: Promise<void> | null = null;
   let sendCardDelay: Promise<void> | null = null;
   let reactionError: Error | null = null;
+  let removeReactionError: Error | null = null;
+  let removeReactionDelay: Promise<void> | null = null;
   const reactionDelays = new Map<string, Promise<void>>();
   let appOwner: FeishuAppOwnerIdentity = {};
   const messageResources = new Map<
@@ -239,6 +243,15 @@ export function createFakeFeishuBot(appId: string = 'fake-bot'): FakeFeishuBot {
       reactionOps.push({ op: 'add', messageId, emoji, reactionId });
       await reactionDelays.get(emoji);
       return reactionId;
+    },
+    async removeReaction(messageId: string, reactionId: string): Promise<void> {
+      if (removeReactionError !== null) throw removeReactionError;
+      await removeReactionDelay;
+      reactionOps.push({ op: 'remove', messageId, reactionId });
+      const idx = reactions.findIndex(
+        (r) => r.messageId === messageId && r.reactionId === reactionId,
+      );
+      if (idx >= 0) reactions.splice(idx, 1);
     },
     async fetchMessageResource(
       request: FeishuMessageResourceRequest,
@@ -379,6 +392,12 @@ export function createFakeFeishuBot(appId: string = 'fake-bot'): FakeFeishuBot {
     setReactionDelay(emoji: string, delay: Promise<void> | null): void {
       if (delay === null) reactionDelays.delete(emoji);
       else reactionDelays.set(emoji, delay);
+    },
+    setRemoveReactionError(err: Error | null): void {
+      removeReactionError = err;
+    },
+    setRemoveReactionDelay(delay: Promise<void> | null): void {
+      removeReactionDelay = delay;
     },
     setMessageResource(
       fileKey: string,

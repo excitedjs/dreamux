@@ -6,6 +6,7 @@ import {
   type FeishuSubmission,
   type FeishuSubmitOutcome,
 } from '../feishu-submit.js';
+import type { FeishuInboundReactions } from '../inbound/reactions.js';
 import type { FeishuTarget } from '../routing/target.js';
 import type { FeishuLifecycle } from './lifecycle.js';
 
@@ -15,6 +16,8 @@ export class FeishuTeamSubmitter {
       lifecycle: FeishuLifecycle;
       cot: FeishuCotAdapter;
       commands: FeishuCoreCommands;
+      reactions?: FeishuInboundReactions;
+      isCotOff?: (teamName: string, chatId: string) => boolean;
     },
   ) {}
 
@@ -45,14 +48,30 @@ export class FeishuTeamSubmitter {
     }
     // Only a chat submission has a visible message to hang a card under; a
     // document comment opens none, and registers no correlation to suppress.
+    const cotOff =
+      submission.kind === 'chat' &&
+      teamName !== null &&
+      (this.opts.isCotOff?.(teamName, submission.anchor.chatId) ?? false);
+    const useMentionReaction =
+      cotOff &&
+      submission.kind === 'chat' &&
+      submission.mentioned === true &&
+      this.opts.reactions !== undefined;
     const inbound =
-      submission.kind === 'chat'
+      submission.kind === 'chat' && !cotOff
         ? this.opts.cot.beginInboundSubmission({
             teamName,
             anchor: { ...submission.anchor, servingTarget },
             sourceId: submission.sourceId,
           })
         : null;
+    const reactionClaimed =
+      useMentionReaction &&
+      this.opts.reactions!.markReceived(
+        submission.anchor.messageId,
+        teamName,
+        submission.anchor.chatId,
+      );
     try {
       const outcome =
         teamName !== null
@@ -75,10 +94,25 @@ export class FeishuTeamSubmitter {
         (outcome.code === 'SERVER_SHUTTING_DOWN' ||
           !this.opts.lifecycle.isLive())
       ) {
+        if (reactionClaimed) {
+          this.opts.reactions!.abortMessage(submission.anchor.messageId);
+        }
         return { status: 'not_attempted', reason: 'closed' };
+      }
+      if (reactionClaimed) {
+        if (outcome.status === 'submitted') {
+          this.opts.reactions!.markInProgress(submission.anchor.messageId);
+        } else {
+          this.opts.reactions!.abortMessage(submission.anchor.messageId);
+        }
       }
       if (submissionProvesNoAdmission(outcome)) inbound?.retire();
       return outcome;
+    } catch (error) {
+      if (reactionClaimed) {
+        this.opts.reactions!.abortMessage(submission.anchor.messageId);
+      }
+      throw error;
     } finally {
       inbound?.release();
     }

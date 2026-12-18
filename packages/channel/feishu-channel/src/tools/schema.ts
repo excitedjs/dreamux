@@ -104,3 +104,24 @@ export function optionalNullableBoolean(
   }
   return value;
 }
+
+export function optionalNullableNonNegativeInt(
+  obj: Record<string, unknown>,
+  key: string,
+  max: number,
+): number | null | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > max
+  ) {
+    throw new PublicInvokeFailure(
+      `${key} must be an integer between 0 and ${max}, or null`,
+    );
+  }
+  return value;
+}

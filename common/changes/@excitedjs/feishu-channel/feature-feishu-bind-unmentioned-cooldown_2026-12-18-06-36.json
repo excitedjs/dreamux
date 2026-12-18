@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Allow per-group unmentioned_cooldown_ms override on Feishu bind_channel and restore Get -> OnIt reaction receipts on @-mentions when Team COT is off",
+      "type": "minor",
+      "packageName": "@excitedjs/feishu-channel"
+    }
+  ],
+  "packageName": "@excitedjs/feishu-channel",
+  "email": "053700@gmail.com"
+}

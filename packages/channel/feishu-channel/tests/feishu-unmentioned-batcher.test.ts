@@ -428,4 +428,184 @@ describe('FeishuUnmentionedGroupBatcher', () => {
     batcher.close();
     capBatcher.close();
   });
+
+  it('supports per-target cooldown overrides shorter/longer than global default and when global cooldown is 0', () => {
+    // Global cooldown is 60s; Group A overrides to 10s, Group B overrides to 120s, Group C overrides to 0ms.
+    const flushes: UnmentionedBatch[] = [];
+    const batcher = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 60_000,
+      onFlush: (batch) => {
+        flushes.push(batch);
+      },
+    });
+    const groupA = chatTarget('oc_cd_a', 'group');
+    const groupB = chatTarget('oc_cd_b', 'group');
+    const groupC = chatTarget('oc_cd_c', 'group');
+
+    // First flush for all three after 5s debounce.
+    batcher.enqueue(groupA, 'team-a', msg('om_a1', 'a1', 'oc_cd_a'), 10_000);
+    batcher.enqueue(groupB, 'team-b', msg('om_b1', 'b1', 'oc_cd_b'), 120_000);
+    batcher.enqueue(groupC, 'team-c', msg('om_c1', 'c1', 'oc_cd_c'), 0);
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(flushes).toHaveLength(3);
+
+    // Enqueue second messages immediately at t=5s.
+    batcher.enqueue(groupA, 'team-a', msg('om_a2', 'a2', 'oc_cd_a'), 10_000);
+    batcher.enqueue(groupB, 'team-b', msg('om_b2', 'b2', 'oc_cd_b'), 120_000);
+    batcher.enqueue(groupC, 'team-c', msg('om_c2', 'c2', 'oc_cd_c'), 0);
+
+    // At +5s (t=10s): Group C (cooldown=0) flushes on debounce; A (10s) and B (120s) wait.
+    vi.advanceTimersByTime(5_000);
+    expect(flushes.map((f) => f.target.chatId)).toEqual([
+      'oc_cd_a',
+      'oc_cd_b',
+      'oc_cd_c',
+      'oc_cd_c',
+    ]);
+
+    // At +5s more (t=15s, 10s after Group A's first flush): Group A flushes.
+    vi.advanceTimersByTime(5_000);
+    expect(flushes.map((f) => f.target.chatId)).toEqual([
+      'oc_cd_a',
+      'oc_cd_b',
+      'oc_cd_c',
+      'oc_cd_c',
+      'oc_cd_a',
+    ]);
+
+    // At +60s more (t=75s, past global 60s!): Group B (120s override) must NOT be pruned or flushed early.
+    // Enqueueing another message in Group A triggers pruneExpiredFlushes(now), and a fresh message in
+    // Group B at t=75s must STILL wait until t=125s (not flush at t=80s after 5s debounce)!
+    vi.advanceTimersByTime(60_000);
+    batcher.enqueue(groupA, 'team-a', msg('om_a3', 'a3', 'oc_cd_a'), 10_000);
+    batcher.enqueue(groupB, 'team-b', msg('om_b3', 'b3', 'oc_cd_b'), 120_000);
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(flushes.filter((f) => f.target.chatId === 'oc_cd_b')).toHaveLength(
+      1,
+    );
+
+    // At +45s more (t=125s, 120s after Group B's t=5s flush): Group B flushes [om_b2, om_b3]!
+    vi.advanceTimersByTime(45_000);
+    const groupBFlushes = flushes.filter((f) => f.target.chatId === 'oc_cd_b');
+    expect(groupBFlushes).toHaveLength(2);
+    expect(groupBFlushes[1]!.events.map((e) => e.messageId)).toEqual([
+      'om_b2',
+      'om_b3',
+    ]);
+    batcher.close();
+
+    // Global cooldown = 0, but per-target override = 30s still enforces 30s cooldown (including across drain + restore).
+    const zeroGlobalFlushes: UnmentionedBatch[] = [];
+    const zeroGlobal = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 0,
+      onFlush: (batch) => {
+        zeroGlobalFlushes.push(batch);
+      },
+    });
+    const groupD = chatTarget('oc_cd_d', 'group');
+    zeroGlobal.enqueue(groupD, 'team-d', msg('om_d1', 'd1', 'oc_cd_d'), 30_000);
+    const drained = zeroGlobal.drain(groupD)!;
+    expect(drained.cooldownMs).toBe(30_000);
+    zeroGlobal.restore(groupD, drained);
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(zeroGlobalFlushes).toHaveLength(1);
+
+    // Second message immediately after restore flush must wait 30s, not 5s!
+    zeroGlobal.enqueue(groupD, 'team-d', msg('om_d2', 'd2', 'oc_cd_d'), 30_000);
+    vi.advanceTimersByTime(29_999);
+    expect(zeroGlobalFlushes).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(zeroGlobalFlushes).toHaveLength(2);
+
+    // Failed drain after a real automatic flush MUST honor the original flush's cooldown deadline on restore!
+    // Group E flushes U1 at t=5s with 120s cooldown (deadline t=125s); U2 arrives at t=6s and is drained,
+    // then restored at t=66s -> U2 must NOT flush at t=71s, must wait until t=125s!
+    const restoreCooldownFlushes: UnmentionedBatch[] = [];
+    const restoreBatcher = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 0,
+      onFlush: (batch) => {
+        restoreCooldownFlushes.push(batch);
+      },
+    });
+    const groupE = chatTarget('oc_cd_e', 'group');
+    restoreBatcher.enqueue(
+      groupE,
+      'team-e',
+      msg('om_e1', 'e1', 'oc_cd_e'),
+      120_000,
+    );
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS);
+    expect(restoreCooldownFlushes).toHaveLength(1);
+
+    vi.advanceTimersByTime(1_000); // t=6s
+    restoreBatcher.enqueue(
+      groupE,
+      'team-e',
+      msg('om_e2', 'e2', 'oc_cd_e'),
+      120_000,
+    );
+    const drainedAfterFlush = restoreBatcher.drain(groupE)!;
+    expect(drainedAfterFlush.previousFlushAt).toBeDefined();
+
+    vi.advanceTimersByTime(60_000); // t=66s
+    restoreBatcher.restore(groupE, drainedAfterFlush);
+    // At t=71s (5s after restore, only 66s after U1): must STILL wait!
+    vi.advanceTimersByTime(5_000);
+    expect(restoreCooldownFlushes).toHaveLength(1);
+    // At t=124.999s: still waiting; at t=125s (120s after U1): flushes!
+    vi.advanceTimersByTime(53_999);
+    expect(restoreCooldownFlushes).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(restoreCooldownFlushes).toHaveLength(2);
+
+    // Interleaved newer real flush: U1 flushes at t=5s (45s cooldown -> t=50s); U2 drained at t=6s;
+    // U3 arrives later and automatically flushes at t=51s (new deadline t=96s); at t=66s the failed
+    // mention restores U2 -> MUST NOT clobber U3's t=96s deadline and must wait until t=96s!
+    const interleavedFlushes: UnmentionedBatch[] = [];
+    const interleaved = new FeishuUnmentionedGroupBatcher({
+      cooldownMs: 0,
+      onFlush: (batch) => {
+        interleavedFlushes.push(batch);
+      },
+    });
+    const groupF = chatTarget('oc_cd_f', 'group');
+    interleaved.enqueue(
+      groupF,
+      'team-f',
+      msg('om_f1', 'f1', 'oc_cd_f'),
+      45_000,
+    );
+    vi.advanceTimersByTime(DEFAULT_UNMENTIONED_DEBOUNCE_MS); // t=5s
+    expect(interleavedFlushes).toHaveLength(1);
+
+    vi.advanceTimersByTime(1_000); // t=6s
+    interleaved.enqueue(
+      groupF,
+      'team-f',
+      msg('om_f2', 'f2', 'oc_cd_f'),
+      45_000,
+    );
+    const drainedF2 = interleaved.drain(groupF)!;
+
+    vi.advanceTimersByTime(40_000); // t=46s -> U3 arrives, waits for t=51s (45s after t=6s drain)
+    interleaved.enqueue(
+      groupF,
+      'team-f',
+      msg('om_f3', 'f3', 'oc_cd_f'),
+      45_000,
+    );
+    vi.advanceTimersByTime(5_000); // t=51s -> U3 flushes, new deadline t=96s!
+    expect(interleavedFlushes).toHaveLength(2);
+
+    vi.advanceTimersByTime(15_000); // t=66s -> U2 restored; must honor U3's t=96s deadline!
+    interleaved.restore(groupF, drainedF2);
+    vi.advanceTimersByTime(29_999); // t=95.999s
+    expect(interleavedFlushes).toHaveLength(2);
+    vi.advanceTimersByTime(1); // t=96s
+    expect(interleavedFlushes).toHaveLength(3);
+
+    zeroGlobal.close();
+    restoreBatcher.close();
+    interleaved.close();
+  });
 });

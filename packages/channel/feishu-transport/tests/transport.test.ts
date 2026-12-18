@@ -667,6 +667,18 @@ describe('createFeishuTransport — reactions', () => {
 
     expect(await transport.addReaction('om_target', 'THUMBSUP')).toBe('');
   });
+
+  test('removeReaction deletes the reaction by message_id and reaction_id', async () => {
+    const stub = stubClient();
+    const transport = buildTransport(stub);
+
+    await transport.removeReaction?.('om_target', 'rk_stub');
+
+    expect(stub.reactionDelete).toHaveBeenCalledTimes(1);
+    expect(stub.reactionDelete).toHaveBeenCalledWith({
+      path: { message_id: 'om_target', reaction_id: 'rk_stub' },
+    });
+  });
 });
 
 describe('createFeishuTransport — group chats', () => {

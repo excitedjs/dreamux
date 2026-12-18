@@ -106,6 +106,8 @@ export type FeishuSubmission =
       readonly kind: 'chat';
       /** The visible Feishu message this turn's presentation hangs under. */
       readonly anchor: Omit<VisibleMessageAnchor, 'servingTarget'>;
+      /** True only when the inbound chat message explicitly `@`-mentioned this bot. */
+      readonly mentioned?: boolean;
     })
   | (FeishuSubmissionPayload & { readonly kind: 'doc_comment' });
 
@@ -125,6 +127,7 @@ export function chatSubmission(input: {
   sourceId: string;
   anchor: Omit<VisibleMessageAnchor, 'servingTarget'>;
   reminder?: string;
+  mentioned?: boolean;
 }): FeishuChatSubmission {
   return {
     kind: 'chat',
@@ -133,6 +136,7 @@ export function chatSubmission(input: {
     reminder: input.reminder ?? CHANNEL_REMINDER,
     sourceId: input.sourceId,
     anchor: input.anchor,
+    ...(input.mentioned === true ? { mentioned: true } : {}),
   };
 }
 

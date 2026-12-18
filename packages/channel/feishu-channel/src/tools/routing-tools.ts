@@ -30,6 +30,7 @@ import type {
   FeishuGroupAccessPatch,
   FeishuGroupAccessSnapshot,
 } from '../access/index.js';
+import { MAX_UNMENTIONED_COOLDOWN_MS } from '../inbound/unmentioned-batcher.js';
 import type { FeishuBindingView } from '../routing/index.js';
 import {
   chatTarget,
@@ -48,6 +49,7 @@ import {
   optionalBoolean,
   optionalLiteral,
   optionalNullableBoolean,
+  optionalNullableNonNegativeInt,
   optionalString,
   requireString,
 } from './schema.js';
@@ -72,6 +74,17 @@ function formatGroupAccessSummary(snapshot: FeishuGroupAccessSnapshot): string {
   return ` Group access: trusted_group=${String(snapshot.trusted_group)}, require_mention=${mention}.`;
 }
 
+function formatCooldownSummary(result: FeishuToolResult): string {
+  const raw = result.unmentioned_cooldown_ms;
+  const effective = result.effective_unmentioned_cooldown_ms;
+  if (raw === undefined || typeof effective !== 'number') return '';
+  const cooldown =
+    raw === 'inherit'
+      ? `inherit (effective=${effective}ms)`
+      : `${String(raw)}ms`;
+  return ` Unmentioned cooldown: ${cooldown}.`;
+}
+
 function bindSuccessText(result: FeishuToolResult): string {
   const groupAccess = result.group_access as unknown as
     FeishuGroupAccessSnapshot | undefined;
@@ -81,6 +94,7 @@ function bindSuccessText(result: FeishuToolResult): string {
       ? ` Previous binding: ${quoteModelValue(String(result.previous_team_name))}.`
       : '') +
     (groupAccess !== undefined ? formatGroupAccessSummary(groupAccess) : '') +
+    formatCooldownSummary(result) +
     ` ${BINDING_NOTIFICATION_TEXT}`
   );
 }
@@ -102,6 +116,7 @@ interface BindInput extends TargetInput {
   teamName: string;
   display: string | null;
   groupAccess?: FeishuGroupAccessPatch;
+  unmentionedCooldownMs?: number | null;
 }
 
 const groupAccessProperties = {
@@ -125,25 +140,56 @@ const groupAccessProperties = {
       'Omitting this preserves the setting on a same-Team rebind and resets ' +
       'to inherit access.json when binding a different Team.',
   },
+  unmentioned_cooldown_ms: {
+    type: ['integer', 'null'],
+    minimum: 0,
+    maximum: MAX_UNMENTIONED_COOLDOWN_MS,
+    description:
+      'Optional whole-group unmentioned message aggregation cooldown in ' +
+      'milliseconds (omit thread_id). Sets the minimum interval between ' +
+      'consecutive automatic flushes of unmentioned group messages when ' +
+      'require_mention is false (0 disables cooldown while keeping burst ' +
+      'debounce); null explicitly clears any binding override to inherit ' +
+      'channel config unmentioned_cooldown_ms (default 60000). Omitting ' +
+      'this preserves the setting on a same-Team rebind and resets to ' +
+      'inherit when binding a different Team.',
+  },
 };
 
-function parseGroupAccess(
+function parseWholeGroupOptions(
   obj: Record<string, unknown>,
   threadId: string | null,
-): FeishuGroupAccessPatch | undefined {
+): {
+  groupAccess?: FeishuGroupAccessPatch;
+  unmentionedCooldownMs?: number | null;
+} {
   const trustGroup = optionalBoolean(obj, 'trust_group');
   const requireMention = optionalNullableBoolean(obj, 'require_mention');
-  if (trustGroup === undefined && requireMention === undefined) {
-    return undefined;
+  const unmentionedCooldownMs = optionalNullableNonNegativeInt(
+    obj,
+    'unmentioned_cooldown_ms',
+    MAX_UNMENTIONED_COOLDOWN_MS,
+  );
+  const hasGroupAccess =
+    trustGroup !== undefined || requireMention !== undefined;
+  if (!hasGroupAccess && unmentionedCooldownMs === undefined) {
+    return {};
   }
   if (threadId !== null) {
     throw new PublicInvokeFailure(
-      'trust_group and require_mention apply only to whole-group bindings (omit thread_id).',
+      'trust_group, require_mention, and unmentioned_cooldown_ms apply only to whole-group bindings (omit thread_id).',
     );
   }
   return {
-    ...(trustGroup !== undefined ? { trustGroup } : {}),
-    ...(requireMention !== undefined ? { requireMention } : {}),
+    ...(hasGroupAccess
+      ? {
+          groupAccess: {
+            ...(trustGroup !== undefined ? { trustGroup } : {}),
+            ...(requireMention !== undefined ? { requireMention } : {}),
+          },
+        }
+      : {}),
+    ...(unmentionedCooldownMs !== undefined ? { unmentionedCooldownMs } : {}),
   };
 }
 
@@ -213,6 +259,9 @@ async function runBind(
     ...(input.groupAccess !== undefined
       ? { groupAccess: input.groupAccess }
       : {}),
+    ...(input.unmentionedCooldownMs !== undefined
+      ? { unmentionedCooldownMs: input.unmentionedCooldownMs }
+      : {}),
   });
   return {
     chat_id: input.chatId,
@@ -227,6 +276,13 @@ async function runBind(
             effective_require_mention:
               result.group_access.effective_require_mention,
           },
+        }
+      : {}),
+    ...(result.unmentioned_cooldown_ms !== undefined
+      ? {
+          unmentioned_cooldown_ms: result.unmentioned_cooldown_ms,
+          effective_unmentioned_cooldown_ms:
+            result.effective_unmentioned_cooldown_ms,
         }
       : {}),
   };
@@ -276,12 +332,12 @@ export const bindChannelDef: FeishuToolDef<BindInput> = {
   parse(raw) {
     const obj = asRecord(raw, 'bind_channel arguments');
     const target = parseTarget(obj);
-    const groupAccess = parseGroupAccess(obj, target.threadId);
+    const wholeGroup = parseWholeGroupOptions(obj, target.threadId);
     return {
       ...target,
       teamName: requireString(obj, 'team_name'),
       display: optionalString(obj, 'display'),
-      ...(groupAccess !== undefined ? { groupAccess } : {}),
+      ...wholeGroup,
     };
   },
   async handle(ctx, input) {
@@ -290,18 +346,22 @@ export const bindChannelDef: FeishuToolDef<BindInput> = {
 };
 
 export const leaderBindChannelDef: FeishuToolDef<
-  TargetInput & { display: string | null; groupAccess?: FeishuGroupAccessPatch }
+  TargetInput & {
+    display: string | null;
+    groupAccess?: FeishuGroupAccessPatch;
+    unmentionedCooldownMs?: number | null;
+  }
 > = {
   name: 'bind_channel',
   title: 'Bind a Feishu conversation to your Team',
   description:
     'Route a Feishu group or topic to your own Team, so messages there ' +
     'reach you directly. Whole-group binds may rebind a chat previously ' +
-    'routed to another Team (omitted trust_group and require_mention reset ' +
-    'to defaults rather than inheriting the previous Team’s settings). ' +
-    'Topic binds only claim topics that are unbound or already owned by ' +
-    'your Team, and whole-group access options are refused when another Team ' +
-    'owns an exact topic in the chat.',
+    'routed to another Team (omitted trust_group, require_mention, and ' +
+    'unmentioned_cooldown_ms reset to defaults rather than inheriting the ' +
+    'previous Team’s settings). Topic binds only claim topics that are ' +
+    'unbound or already owned by your Team, and whole-group options are ' +
+    'refused when another Team owns an exact topic in the chat.',
   callers: ['team_leader'],
   inputSchema: closedObjectSchema(
     {
@@ -316,11 +376,11 @@ export const leaderBindChannelDef: FeishuToolDef<
   parse(raw) {
     const obj = asRecord(raw, 'bind_channel arguments');
     const target = parseTarget(obj);
-    const groupAccess = parseGroupAccess(obj, target.threadId);
+    const wholeGroup = parseWholeGroupOptions(obj, target.threadId);
     return {
       ...target,
       display: optionalString(obj, 'display'),
-      ...(groupAccess !== undefined ? { groupAccess } : {}),
+      ...wholeGroup,
     };
   },
   async handle(ctx, input) {
@@ -330,7 +390,8 @@ export const leaderBindChannelDef: FeishuToolDef<
       { ...input, teamName },
       input.threadId !== null
         ? { requireOwner: teamName }
-        : input.groupAccess !== undefined
+        : input.groupAccess !== undefined ||
+            input.unmentionedCooldownMs !== undefined
           ? { forbidOtherTeamTopicsInChat: true }
           : undefined,
     );

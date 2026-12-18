@@ -174,28 +174,30 @@ the same change that touches it.
   `require_mention` overrides, and TeamLeaders may take over whole-group
   bindings without inheriting the previous Team's overrides.** Both Dispatcher
   `bind_channel` and TeamLeader self-service `bind_channel` accept optional
-  `trust_group` (`boolean`) and `require_mention` (`boolean | null`) on
-  whole-group binds (refused on topic-only binds and refused when loosening
+  `trust_group` (`boolean`), `require_mention` (`boolean | null`), and
+  `unmentioned_cooldown_ms` (`integer | null`, `0..2147483647`) on whole-group
+  binds (refused on topic-only binds; access-loosening patches are refused
   under `access.json` `group.policy: "block"`). TeamLeader `bind_channel` still
   carries no `team_name` argument (binding only its own Team): whole-group
   binds may rebind a chat previously routed to another Team (refusing
-  whole-group access options when another Team owns an exact topic in that
-  chat), while topic binds (`thread_id`) and `unbind_channel` remain restricted
-  to routes that are unbound or owned by the calling Team (`requireOwner`,
+  whole-group options when another Team owns an exact topic in that chat),
+  while topic binds (`thread_id`) and `unbind_channel` remain restricted to
+  routes that are unbound or owned by the calling Team (`requireOwner`,
   including preventing a topic bind from shadowing another Team's parent-group
   binding). Overrides live on the whole-group binding row in the channel's
   routing document rather than mutating operator-maintained `access.json`:
   binding alone never implies trust, whole-group overrides apply when the
   target resolves to the whole-group binding or to an exact topic owned by the
   **same Team** (never bleeding onto another Team's exact topic binding),
-  rebinding to a different Team without passing those parameters
-  resets both to defaults rather than inheriting the previous Team's settings,
-  same-Team rebinds preserve them when omitted, and unbinding or dissolving the
-  Team removes them. When effective `require_mention` is `false`, unmentioned
+  rebinding to a different Team without passing those parameters resets them to
+  defaults rather than inheriting the previous Team's settings, same-Team
+  rebinds preserve them when omitted, and unbinding or dissolving the Team
+  removes them. When effective `require_mention` is `false`, unmentioned
   ordinary human group messages are delivered OpenClaw-style with
   `UNMENTIONED_GROUP_CHANNEL_REMINDER` and aggregated/throttled per
   conversation (5s debounce, 15s max-wait, 60s default cooldown configurable
-  globally via `unmentioned_cooldown_ms`, hard cap of 20 messages / 24,000
+  globally via `unmentioned_cooldown_ms` or per group via
+  `bind_channel.unmentioned_cooldown_ms`, hard cap of 20 messages / 24,000
   rendered chars; arriving `@-mentions` drain buffered context or wait for an
   in-flight flush so messages are neither lost nor raced), while unbound topics
   still drop unmentioned messages so casual topics never auto-provision Teams
@@ -203,22 +205,31 @@ the same change that touches it.
   unrecognized `group.policy`), and group slash commands (with strict flag/arg
   validation on `/bind` and `/cot`) keep their existing `@-mention` and
   sender-authorization boundaries.
-  (Task: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md).)
-- **`/cot [on|off]` toggles COT progress cards per bound Team.** Scoped strictly
-  to the addressed conversation's bound Team (never affecting other Teams, the
-  Dispatcher, or final `reply` messages), persisted in the channel's routing
-  document, and cleaned up on Team dissolution. When a Team has no explicit
-  `/cot` override, COT cards default to **off** if any binding owned by that
-  Team has effective `require_mention === false` (exact topic rows inherit only
-  global `access.json`, never another Team's parent-group override), and **on**
-  otherwise. `/cot` reports the current status, and `/cot on` (as well as Teams
-  with whole-group `trust_group: true`) renders an allowlisted public progress
+  (Tasks: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md),
+  [add-feishu-bind-unmentioned-cooldown](/.agents/tasks/channel/add-feishu-bind-unmentioned-cooldown/README.md).)
+- **`/cot [on|off]` toggles COT progress cards per bound Team, with `Get` → `OnIt`
+  reaction fallback on `@-mentions` when off.** Scoped strictly to the addressed
+  conversation's bound Team (never affecting other Teams, the Dispatcher, or
+  final `reply` messages), persisted in the channel's routing document, and
+  cleaned up on Team dissolution. When a Team has no explicit `/cot` override,
+  COT cards default to **off** if any binding owned by that Team has effective
+  `require_mention === false` (exact topic rows inherit only global
+  `access.json`, never another Team's parent-group override), and **on**
+  otherwise. When a Team's COT is **off**, explicit `@-mentioned` group messages
+  show a fail-open, add-then-cancel `Get` → `OnIt` reaction receipt (cleared on
+  reply — targeted `message_id` or top-level Team reply in that chat —
+  non-admitted submission, `/cot on`, Team close, or session close, leaving
+  standing reminders unchanged and adding no reactions to unmentioned batches or
+  COT-on turns).
+  `/cot` reports the current status, and `/cot on` (as well as Teams with
+  whole-group `trust_group: true`) renders an allowlisted public progress
   projection only (status, public tool labels with `Completed`/`Failed`,
   compaction/interrupt/token-usage summaries, and automated notice labels) —
   never emitting private reasoning (even when global `cot.reasoning` is
   enabled), raw tool arguments/results/summaries, raw assistant text, raw input
   content, or raw turn-end reasons.
-  (Task: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md).)
+  (Tasks: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md),
+  [add-feishu-bind-unmentioned-cooldown](/.agents/tasks/channel/add-feishu-bind-unmentioned-cooldown/README.md).)
 - **An interrupted turn says so on its card.** When a turn is interrupted, the
   card gains the line `[Request interrupted by user]` where the agent's next
   words would have gone, and the card's status reads 任务中断 rather than

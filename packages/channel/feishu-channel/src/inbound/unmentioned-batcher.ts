@@ -24,8 +24,19 @@ import { targetKey, type FeishuTarget } from '../routing/target.js';
 export const DEFAULT_UNMENTIONED_DEBOUNCE_MS = 5_000;
 export const DEFAULT_UNMENTIONED_MAX_WAIT_MS = 15_000;
 export const DEFAULT_UNMENTIONED_COOLDOWN_MS = 60_000;
+/** Node.js 32-bit signed `setTimeout` maximum (~24.8 days), preventing silent 1ms overflow. */
+export const MAX_UNMENTIONED_COOLDOWN_MS = 2_147_483_647;
 export const DEFAULT_UNMENTIONED_MAX_MESSAGES = 20;
 export const DEFAULT_UNMENTIONED_MAX_CHARS = 24_000;
+
+export function isValidUnmentionedCooldownMs(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_UNMENTIONED_COOLDOWN_MS
+  );
+}
 
 export interface UnmentionedBatch {
   readonly target: FeishuTarget;
@@ -50,6 +61,12 @@ export interface DrainedUnmentionedMessages {
   readonly omittedCount: number;
   /** Monotonic arrival sequence per event so concurrent restores stay chronological. */
   readonly entries?: readonly SequencedUnmentionedEvent[];
+  /** Effective cooldown interval (ms) active for the drained bucket so restore preserves it. */
+  readonly cooldownMs?: number;
+  /** Timestamp of the last real flush before this drain, if any, so a failed drain preserves cooldown without inventing a new flush. */
+  readonly previousFlushAt?: number;
+  /** Timestamp recorded by this drain itself so restore only rolls back its own flush record and never clobbers a newer real flush. */
+  readonly drainedAt?: number;
 }
 
 export interface FeishuUnmentionedGroupBatcherOptions {
@@ -72,6 +89,7 @@ interface PendingBucket {
   totalChars: number;
   omittedCount: number;
   firstQueuedAt: number;
+  cooldownMs: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -83,6 +101,7 @@ interface ActiveFlight {
 
 interface LastFlushRecord {
   readonly at: number;
+  readonly expiresAt: number;
   readonly chatId: string;
 }
 
@@ -229,9 +248,11 @@ export class FeishuUnmentionedGroupBatcher {
     target: FeishuTarget,
     expectedTeamName: string | null,
     event: FeishuInboundEvent,
+    cooldownMs?: number,
   ): void {
     if (this.closed) return;
     const key = targetKey(target);
+    const effectiveCooldownMs = cooldownMs ?? this.cooldownMs;
     const currentNow = this.now();
     this.pruneExpiredFlushes(currentNow);
     let bucket = this.buckets.get(key);
@@ -248,11 +269,13 @@ export class FeishuUnmentionedGroupBatcher {
         totalChars: 0,
         omittedCount: 0,
         firstQueuedAt: currentNow,
+        cooldownMs: effectiveCooldownMs,
         timer: null,
       };
       this.buckets.set(key, bucket);
     } else {
       bucket.target = target;
+      bucket.cooldownMs = effectiveCooldownMs;
     }
 
     bucket.entries.push({ seq: ++this.nextSeq, event });
@@ -276,7 +299,7 @@ export class FeishuUnmentionedGroupBatcher {
     const targetAt = Math.min(debounceAt, maxWaitAt);
     const lastFlush = this.lastFlushedAt.get(key);
     const cooldownUntil =
-      lastFlush !== undefined ? lastFlush.at + this.cooldownMs : 0;
+      lastFlush !== undefined ? lastFlush.at + effectiveCooldownMs : 0;
     const delay = Math.max(0, Math.max(targetAt, cooldownUntil) - currentNow);
 
     if (bucket.timer !== null) clearTimeout(bucket.timer);
@@ -338,18 +361,56 @@ export class FeishuUnmentionedGroupBatcher {
       totalChars: 0,
       omittedCount: 0,
       firstQueuedAt: currentNow,
+      cooldownMs: drained.cooldownMs ?? this.cooldownMs,
       timer: null,
     };
     bucket.target = target;
     bucket.entries = mergedEntries;
     bucket.totalChars = totalChars;
     bucket.omittedCount = omittedCount;
+    if (drained.cooldownMs !== undefined) {
+      bucket.cooldownMs = drained.cooldownMs;
+    }
     this.buckets.set(key, bucket);
+
+    let cooldownUntil = 0;
+    const activeFlush = this.lastFlushedAt.get(key);
+    if (activeFlush !== undefined) {
+      if (
+        drained.drainedAt !== undefined &&
+        activeFlush.at === drained.drainedAt
+      ) {
+        if (drained.previousFlushAt !== undefined) {
+          if (
+            bucket.cooldownMs > 0 &&
+            drained.previousFlushAt + bucket.cooldownMs > currentNow
+          ) {
+            this.lastFlushedAt.set(key, {
+              at: drained.previousFlushAt,
+              expiresAt: drained.previousFlushAt + bucket.cooldownMs,
+              chatId: target.chatId,
+            });
+            cooldownUntil = drained.previousFlushAt + bucket.cooldownMs;
+          } else {
+            this.lastFlushedAt.delete(key);
+          }
+        } else {
+          // No real flush preceded the failed drain; do not treat the failed drain as a fresh flush.
+          this.lastFlushedAt.delete(key);
+        }
+      } else {
+        // A newer real flush occurred after this drain; keep and honor its cooldown deadline.
+        cooldownUntil = Math.max(
+          activeFlush.expiresAt,
+          activeFlush.at + bucket.cooldownMs,
+        );
+      }
+    }
 
     const debounceAt = currentNow + this.debounceMs;
     const maxWaitAt = bucket.firstQueuedAt + this.maxWaitMs;
     const targetAt = Math.min(debounceAt, maxWaitAt);
-    const delay = Math.max(0, targetAt - currentNow);
+    const delay = Math.max(0, Math.max(targetAt, cooldownUntil) - currentNow);
     if (bucket.timer !== null) clearTimeout(bucket.timer);
     bucket.timer = setTimeout(() => {
       this.fire(key);
@@ -404,12 +465,18 @@ export class FeishuUnmentionedGroupBatcher {
     if (bucket === undefined) return null;
     if (bucket.timer !== null) clearTimeout(bucket.timer);
     this.buckets.delete(key);
-    this.recordFlush(key, bucket.target.chatId, this.now());
+    const now = this.now();
+    this.pruneExpiredFlushes(now);
+    const previousFlushAt = this.lastFlushedAt.get(key)?.at;
+    this.recordFlush(key, bucket.target.chatId, now, bucket.cooldownMs);
     return {
       expectedTeamName: bucket.expectedTeamName,
       events: bucket.entries.map((entry) => entry.event),
       entries: bucket.entries,
       omittedCount: bucket.omittedCount,
+      cooldownMs: bucket.cooldownMs,
+      drainedAt: now,
+      ...(previousFlushAt !== undefined ? { previousFlushAt } : {}),
     };
   }
 
@@ -481,19 +548,27 @@ export class FeishuUnmentionedGroupBatcher {
     };
   }
 
-  private recordFlush(key: string, chatId: string, now: number): void {
+  private recordFlush(
+    key: string,
+    chatId: string,
+    now: number,
+    cooldownMs: number,
+  ): void {
     this.pruneExpiredFlushes(now);
-    if (this.cooldownMs <= 0) return;
-    this.lastFlushedAt.set(key, { at: now, chatId });
+    if (cooldownMs <= 0) {
+      this.lastFlushedAt.delete(key);
+      return;
+    }
+    this.lastFlushedAt.set(key, {
+      at: now,
+      expiresAt: now + cooldownMs,
+      chatId,
+    });
   }
 
   private pruneExpiredFlushes(now: number): void {
-    if (this.cooldownMs <= 0) {
-      this.lastFlushedAt.clear();
-      return;
-    }
     for (const [key, record] of this.lastFlushedAt) {
-      if (record.at + this.cooldownMs <= now) {
+      if (record.expiresAt <= now) {
         this.lastFlushedAt.delete(key);
       }
     }
@@ -505,7 +580,7 @@ export class FeishuUnmentionedGroupBatcher {
     if (bucket === undefined) return;
     if (bucket.timer !== null) clearTimeout(bucket.timer);
     this.buckets.delete(key);
-    this.recordFlush(key, bucket.target.chatId, this.now());
+    this.recordFlush(key, bucket.target.chatId, this.now(), bucket.cooldownMs);
     const batch: UnmentionedBatch = {
       target: bucket.target,
       expectedTeamName: bucket.expectedTeamName,
