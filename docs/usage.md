@@ -51,7 +51,53 @@ Ask the Dispatcher to bind a group or topic to the Team:
 
 Future accepted messages on that route reach its TeamLeader. You can bind a
 whole group with `/bind <team_name>`; use the natural-language tool flow for a
-single topic. Direct messages cannot be bound to a Team.
+single topic or when setting whole-group binding options. Direct messages cannot
+be bound to a Team.
+
+When binding a **whole group** through `bind_channel` (available to both the
+Dispatcher and a TeamLeader binding itself), you can pass two optional settings:
+
+- `trust_group` (`boolean`): `true` lets ordinary human members in that group
+  interact without individual `allow_users` entries or pairing (subject to
+  `access.json` `group.policy !== "block"`); `false` clears binding-level trust.
+  Binding alone never implies trust.
+- `require_mention` (`boolean | null`): `false` lets ordinary human group
+  messages reach the Team without `@-mentioning` the bot; `true` requires
+  `@-mention` even when global `group.require_mention` is `false`; `null` clears
+  the override so the group inherits `access.json`. Receiving unmentioned group
+  messages on Feishu requires the app to hold the `im:message.group_msg`
+  permission on Feishu Open Platform.
+
+When `require_mention` is `false`:
+- Unmentioned ordinary human group messages are aggregated and throttled per
+  conversation (5s quiet-window debounce, 15s max-wait, 60s default cooldown
+  overridable via `unmentioned_cooldown_ms`, max 20 messages / 24,000 chars) and
+  include a reminder instructing the model to stay silent unless a reply is
+  genuinely needed. An arriving `@-mention` flushes buffered messages into that
+  single turn immediately.
+- In topic groups, **unbound topics** still require `@-mention` so casual topics
+  never auto-provision Teams or flood the Dispatcher; bound topics (exact or
+  inherited from a whole-group binding) aggregate per topic.
+- A Team bound to a `require_mention: false` group defaults its COT progress
+  cards to **off** until toggled with `/cot on`. When enabled with `/cot on`
+  (or for Teams with whole-group `trust_group: true`), COT cards use an
+  allowlisted public progress projection (opening status, public tool labels
+  with `Completed`/`Failed`, compaction/interrupt/token-usage summaries, and
+  automated notice labels) and never emit private reasoning, raw tool
+  arguments/results/summaries, raw assistant text, or raw error reasons.
+- Peer bots, `/introduce`, and group slash commands (including `/cot`) continue
+  to require their normal `@-mention` and sender-authorization rules.
+
+These options belong to the whole-group binding itself: rebinding a group to a
+**different Team** without passing `trust_group` or `require_mention` resets
+both to defaults rather than inheriting the previous Team's settings, and
+unbinding or dissolving the Team removes them without modifying manual
+`access.json` entries. Topic-only binds refuse both options; whole-group
+overrides apply to the group, topics inheriting it, and exact topics owned by
+the **same Team** (never to another Team's exact topic binding in the same
+chat), and TeamLeader whole-group binds with access options are refused when
+another Team owns an exact topic in that chat. TeamLeader topic binds remain
+restricted to unbound topics or topics already owned by the calling Team.
 
 **Unbinding and dissolving are different.** Unbinding removes a route and leaves
 the Team alive. Dissolving closes the Team and removes its bindings. A dissolved
@@ -121,7 +167,8 @@ these commands require the mention even if ordinary group messages do not.
 | --- | --- |
 | `/help` | List the available commands and their usage. |
 | `/teams` | Show all running Teams on this Dispatcher, grouped by repository, with their bound conversations. |
-| `/bind <team_name>` | Bind the **whole group** to an existing open Team, even when issued inside a topic. |
+| `/bind <team_name>` | Bind the **whole group** to an existing open Team, even when issued inside a topic. Rejects unsupported flags or extra arguments (use `bind_channel` for `trust_group`/`require_mention`). |
+| `/cot [on\|off]` | Show or toggle Feishu COT progress cards for this conversation's bound Team only (default off when effective `require_mention` is `false`, on otherwise; `/cot on` renders allowlisted public progress only and never exposes private reasoning or raw tool payloads; final replies are unaffected). |
 | `/stop` | Interrupt the agent directly answering this conversation: its TeamLeader or Dispatcher. TeamMates continue running. |
 | `/dissolve` | Close the Team bound to this conversation, subject to workspace cleanup checks. |
 

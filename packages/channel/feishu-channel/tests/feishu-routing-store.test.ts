@@ -398,3 +398,149 @@ describe('FeishuRoutingStore — the subscriptions section', () => {
     ]);
   });
 });
+
+describe('FeishuRoutingStore — binding access overrides and cot_preferences', () => {
+  it('reads legacy V1 routing docs without cot_preferences or access overrides cleanly', async () => {
+    const channelId = 'chan-legacy-v1';
+    writeFileSync(
+      join(dir, routingDocumentFilename(channelId)),
+      JSON.stringify({
+        version: 1,
+        dispatcher_id: 'disp-1',
+        channel_id: channelId,
+        bindings: [
+          {
+            target: { kind: 'group', chat_id: 'oc_legacy' },
+            display: null,
+            team_name: 'team-legacy',
+            space_id: null,
+            root_message_id: null,
+            created_at: 1,
+            updated_at: 1,
+          },
+        ],
+        spaces: [],
+        updated_at: 1,
+      }),
+    );
+    const store = newStore(channelId);
+    await store.load();
+    expect(store.current.cot_preferences).toBeUndefined();
+    expect(store.current.bindings[0]).not.toHaveProperty('trust_group');
+    expect(store.current.bindings[0]).not.toHaveProperty('require_mention');
+  });
+
+  it('round-trips trust_group, require_mention, and cot_preferences', async () => {
+    const channelId = 'chan-overrides-roundtrip';
+    const store = newStore(channelId);
+    await store.load();
+    await updateRoutingDocument(store, dir, (doc) => {
+      doc.bindings.push({
+        target: { kind: 'group', chat_id: 'oc_g' },
+        display: null,
+        team_name: 'team-a',
+        space_id: null,
+        root_message_id: null,
+        trust_group: true,
+        require_mention: false,
+        created_at: 1,
+        updated_at: 1,
+      });
+      doc.cot_preferences = { 'team-a': false };
+      return true;
+    });
+    const reloaded = newStore(channelId);
+    await reloaded.load();
+    expect(reloaded.current.bindings[0]).toMatchObject({
+      trust_group: true,
+      require_mention: false,
+    });
+    expect(reloaded.current.cot_preferences).toEqual({ 'team-a': false });
+  });
+
+  it.each([
+    { name: 'array cot_preferences', patch: { cot_preferences: [] } },
+    { name: 'null cot_preferences', patch: { cot_preferences: null } },
+    {
+      name: 'non-boolean cot_preferences value',
+      patch: { cot_preferences: { 'team-a': 'off' } },
+    },
+    {
+      name: 'empty key in cot_preferences',
+      patch: { cot_preferences: { '': true } },
+    },
+  ])('fails loud on malformed $name', async ({ patch }) => {
+    const channelId = 'chan-bad-cot';
+    writeFileSync(
+      join(dir, routingDocumentFilename(channelId)),
+      JSON.stringify({
+        version: 1,
+        dispatcher_id: 'disp-1',
+        channel_id: channelId,
+        bindings: [],
+        spaces: [],
+        updated_at: 1,
+        ...patch,
+      }),
+    );
+    await expect(newStore(channelId).load()).rejects.toThrow(/cot_preferences/);
+  });
+
+  it.each([
+    {
+      name: 'non-boolean trust_group',
+      row: {
+        target: { kind: 'group', chat_id: 'oc_1' },
+        display: null,
+        team_name: 'team-a',
+        space_id: null,
+        root_message_id: null,
+        trust_group: 'yes',
+        created_at: 1,
+        updated_at: 1,
+      },
+    },
+    {
+      name: 'non-boolean require_mention',
+      row: {
+        target: { kind: 'group', chat_id: 'oc_1' },
+        display: null,
+        team_name: 'team-a',
+        space_id: null,
+        root_message_id: null,
+        require_mention: null,
+        created_at: 1,
+        updated_at: 1,
+      },
+    },
+    {
+      name: 'topic binding with trust_group',
+      row: {
+        target: { kind: 'topic', chat_id: 'oc_1', thread_id: 'omt_1' },
+        display: null,
+        team_name: 'team-a',
+        space_id: null,
+        root_message_id: null,
+        trust_group: true,
+        created_at: 1,
+        updated_at: 1,
+      },
+    },
+  ])('fails loud on $name', async ({ row }) => {
+    const channelId = 'chan-bad-binding-access';
+    writeFileSync(
+      join(dir, routingDocumentFilename(channelId)),
+      JSON.stringify({
+        version: 1,
+        dispatcher_id: 'disp-1',
+        channel_id: channelId,
+        bindings: [row],
+        spaces: [],
+        updated_at: 1,
+      }),
+    );
+    await expect(newStore(channelId).load()).rejects.toThrow(
+      /a binding row is malformed/,
+    );
+  });
+});

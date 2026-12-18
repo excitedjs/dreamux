@@ -170,6 +170,55 @@ the same change that touches it.
   the command table itself, so a command the Channel can run is a command
   `/help` names.
   (Task: [add-bind-and-help-slash-commands](/.agents/tasks/channel/add-bind-and-help-slash-commands/README.md).)
+- **Whole-group `bind_channel` supports explicit `trust_group` and
+  `require_mention` overrides, and TeamLeaders may take over whole-group
+  bindings without inheriting the previous Team's overrides.** Both Dispatcher
+  `bind_channel` and TeamLeader self-service `bind_channel` accept optional
+  `trust_group` (`boolean`) and `require_mention` (`boolean | null`) on
+  whole-group binds (refused on topic-only binds and refused when loosening
+  under `access.json` `group.policy: "block"`). TeamLeader `bind_channel` still
+  carries no `team_name` argument (binding only its own Team): whole-group
+  binds may rebind a chat previously routed to another Team (refusing
+  whole-group access options when another Team owns an exact topic in that
+  chat), while topic binds (`thread_id`) and `unbind_channel` remain restricted
+  to routes that are unbound or owned by the calling Team (`requireOwner`,
+  including preventing a topic bind from shadowing another Team's parent-group
+  binding). Overrides live on the whole-group binding row in the channel's
+  routing document rather than mutating operator-maintained `access.json`:
+  binding alone never implies trust, whole-group overrides apply when the
+  target resolves to the whole-group binding or to an exact topic owned by the
+  **same Team** (never bleeding onto another Team's exact topic binding),
+  rebinding to a different Team without passing those parameters
+  resets both to defaults rather than inheriting the previous Team's settings,
+  same-Team rebinds preserve them when omitted, and unbinding or dissolving the
+  Team removes them. When effective `require_mention` is `false`, unmentioned
+  ordinary human group messages are delivered OpenClaw-style with
+  `UNMENTIONED_GROUP_CHANNEL_REMINDER` and aggregated/throttled per
+  conversation (5s debounce, 15s max-wait, 60s default cooldown configurable
+  globally via `unmentioned_cooldown_ms`, hard cap of 20 messages / 24,000
+  rendered chars; arriving `@-mentions` drain buffered context or wait for an
+  in-flight flush so messages are neither lost nor raced), while unbound topics
+  still drop unmentioned messages so casual topics never auto-provision Teams
+  or flood the Dispatcher. Peer bots, `/introduce` (which fails closed on
+  unrecognized `group.policy`), and group slash commands (with strict flag/arg
+  validation on `/bind` and `/cot`) keep their existing `@-mention` and
+  sender-authorization boundaries.
+  (Task: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md).)
+- **`/cot [on|off]` toggles COT progress cards per bound Team.** Scoped strictly
+  to the addressed conversation's bound Team (never affecting other Teams, the
+  Dispatcher, or final `reply` messages), persisted in the channel's routing
+  document, and cleaned up on Team dissolution. When a Team has no explicit
+  `/cot` override, COT cards default to **off** if any binding owned by that
+  Team has effective `require_mention === false` (exact topic rows inherit only
+  global `access.json`, never another Team's parent-group override), and **on**
+  otherwise. `/cot` reports the current status, and `/cot on` (as well as Teams
+  with whole-group `trust_group: true`) renders an allowlisted public progress
+  projection only (status, public tool labels with `Completed`/`Failed`,
+  compaction/interrupt/token-usage summaries, and automated notice labels) —
+  never emitting private reasoning (even when global `cot.reasoning` is
+  enabled), raw tool arguments/results/summaries, raw assistant text, raw input
+  content, or raw turn-end reasons.
+  (Task: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md).)
 - **An interrupted turn says so on its card.** When a turn is interrupted, the
   card gains the line `[Request interrupted by user]` where the agent's next
   words would have gone, and the card's status reads 任务中断 rather than

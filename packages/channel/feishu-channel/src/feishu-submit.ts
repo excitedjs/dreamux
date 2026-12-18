@@ -33,6 +33,22 @@ export const CHANNEL_REMINDER =
   'The user sees only what you send through the reply tool; your assistant text is not shown to them.';
 
 /**
+ * Standing reminder for an unmentioned ordinary human group delivery (or
+ * aggregated batch) when effective `require_mention` is `false`.
+ *
+ * Tells the model the message(s) did not `@-mention` it and asks it to decide
+ * whether a group reply is genuinely warranted, suppressing automatic replies
+ * to casual chat or messages addressed to other people/bots while keeping the
+ * reply-tool visibility fact intact.
+ */
+export const UNMENTIONED_GROUP_CHANNEL_REMINDER =
+  'This group message did not @-mention you (and may be addressed to someone else or general group chatter). ' +
+  'Decide for yourself whether a reply in the group is genuinely needed — stay silent for casual chat, ' +
+  'acknowledgements, messages directed at other people or bots, or topics outside your current work. ' +
+  'If no response is warranted, end your turn without calling the reply tool. ' +
+  'When you do respond, the group sees only what you send through the reply tool; your assistant text is not shown to them.';
+
+/**
  * The standing note for a turn a document comment woke.
  *
  * The chat reminder would be false here: the `reply` tool has no target in a
@@ -108,12 +124,13 @@ export function chatSubmission(input: {
   text: string;
   sourceId: string;
   anchor: Omit<VisibleMessageAnchor, 'servingTarget'>;
+  reminder?: string;
 }): FeishuChatSubmission {
   return {
     kind: 'chat',
     attrs: input.attrs,
     text: input.text,
-    reminder: CHANNEL_REMINDER,
+    reminder: input.reminder ?? CHANNEL_REMINDER,
     sourceId: input.sourceId,
     anchor: input.anchor,
   };
@@ -387,7 +404,27 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export type FeishuExpectedRoute =
+  | { readonly kind: 'bound'; readonly teamName: string }
+  | { readonly kind: 'provision'; readonly spaceId: string }
+  | { readonly kind: 'dispatcher' };
+
 export interface FeishuInboundDelivery {
+  /** Committed Team currently bound to `target` (exact or inherited), or `null` if unbound. */
+  boundTeamName(target: FeishuTarget): string | null;
+  /** Whether `target` currently resolves to a committed Team binding (exact or inherited). */
+  isBoundTarget(target: FeishuTarget): boolean;
+  /** Snapshot the expected routing outcome (`bound`, `provision`, or `dispatcher`) before async work. */
+  expectedRoute(
+    target: FeishuTarget,
+    canProvision: boolean,
+  ): FeishuExpectedRoute;
+  /** Whether committed routing still matches `expected` (including a shared provisioning run installing its Team). */
+  matchesExpectedRoute(
+    target: FeishuTarget,
+    canProvision: boolean,
+    expected: FeishuExpectedRoute,
+  ): boolean;
   /**
    * Tell routing that an accepted message sits in `target`, so a topic route
    * that has no reply root yet can take one from it.
@@ -413,6 +450,8 @@ export interface FeishuInboundDelivery {
      * this, instead of that announcement going unsent.
      */
     messageId: string;
+    /** When set, abort command execution if committed routing no longer matches this expected route. */
+    expectedRoute?: FeishuExpectedRoute;
   }): Promise<FeishuSlashCommandReply>;
   /**
    * Route one built submission and answer with what Core said.
@@ -430,5 +469,11 @@ export interface FeishuInboundDelivery {
     target: FeishuTarget;
     canProvision: boolean;
     submission: FeishuChatSubmission;
+    /** When set, abort delivery if committed routing no longer matches this expected route. */
+    expectedRoute?: FeishuExpectedRoute;
+    /** When false, never fall back to Dispatcher on pre-admission Team rejection. */
+    allowDispatcherFallback?: boolean;
+    /** Re-checked after stale-route cleanup before any Dispatcher fallback. */
+    canFallbackToDispatcher?: () => Promise<boolean>;
   }): Promise<FeishuSubmitOutcome>;
 }

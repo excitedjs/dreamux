@@ -11,7 +11,25 @@ import type { FeishuBindingOperations } from './routing/operations.js';
 import { containingChat, type FeishuTarget } from './routing/target.js';
 
 export type FeishuSlashCommandName =
-  'bind' | 'dissolve' | 'help' | 'stop' | 'teams';
+  'bind' | 'cot' | 'dissolve' | 'help' | 'stop' | 'teams';
+
+export interface FeishuCotStatus {
+  readonly enabled: boolean;
+  readonly source: 'explicit' | 'default' | 'default_no_mention';
+}
+
+export interface FeishuCotControl {
+  getTeamCotStatus(teamName: string, chatId?: string): Promise<FeishuCotStatus>;
+  setTeamCotEnabled(
+    teamName: string,
+    enabled: boolean,
+    chatId?: string,
+  ): Promise<{
+    enabled: boolean;
+    changed: boolean;
+    modeChangedOnly?: boolean;
+  }>;
+}
 
 export interface FeishuSlashCommandInvocation {
   readonly name: FeishuSlashCommandName;
@@ -26,6 +44,8 @@ export interface FeishuSlashCommandInvocation {
    * is already a string. A row that wants a named flag adds a typed field.
    */
   readonly args: readonly string[];
+  /** Named option flags parsed from the command line, present only when non-empty. */
+  readonly flags?: readonly string[];
 }
 
 const PARSER_CONFIG = {
@@ -47,6 +67,7 @@ export type FeishuSlashCommandReply =
 
 interface CommandContext {
   readonly args: readonly string[];
+  readonly flags?: readonly string[];
   readonly target: FeishuTarget;
   /** The message this command was parsed from. */
   readonly messageId: string;
@@ -55,6 +76,7 @@ interface CommandContext {
   readonly commands: FeishuCoreCommands;
   readonly bindings: readonly FeishuBindingView[];
   readonly bot: Pick<FeishuBot, 'resolveChatName'>;
+  readonly cotControl?: FeishuCotControl;
 }
 
 interface CommandDefinition {
@@ -68,10 +90,16 @@ const COMMANDS: Readonly<Record<FeishuSlashCommandName, CommandDefinition>> = {
     usage: '/bind <team_name>',
     summary: 'Route this group to a Team.',
     async execute(context) {
-      const [teamName] = context.args;
-      if (teamName === undefined) {
+      if ((context.flags?.length ?? 0) > 0) {
+        return {
+          kind: 'text',
+          text: `Unsupported options for /bind. Usage: ${COMMANDS.bind.usage}`,
+        };
+      }
+      if (context.args.length !== 1) {
         return { kind: 'text', text: `Usage: ${COMMANDS.bind.usage}` };
       }
+      const teamName = context.args[0]!;
       // Every way this bind can be refused — a direct chat, a missing or
       // closed Team, the chat a Collaboration Space is registered on — is
       // stated by the layer that owns the fact and arrives here as a thrown
@@ -92,6 +120,67 @@ const COMMANDS: Readonly<Record<FeishuSlashCommandName, CommandDefinition>> = {
         announceMessageId: context.messageId,
       });
       return { kind: 'silent' };
+    },
+  },
+  cot: {
+    usage: '/cot [on|off]',
+    summary: 'Show or toggle COT progress cards for this Team.',
+    async execute(context) {
+      if ((context.flags?.length ?? 0) > 0) {
+        return {
+          kind: 'text',
+          text: `Unsupported options for /cot. Usage: ${COMMANDS.cot.usage}`,
+        };
+      }
+      if (context.plan.kind !== 'bound') {
+        return { kind: 'text', text: 'This conversation has no bound Team.' };
+      }
+      if (context.cotControl === undefined) {
+        return {
+          kind: 'text',
+          text: 'COT control is unavailable in this session.',
+        };
+      }
+      const teamName = context.plan.teamName;
+      if (context.args.length === 0) {
+        const status = await context.cotControl.getTeamCotStatus(
+          teamName,
+          context.target.chatId,
+        );
+        if (!status.enabled && status.source === 'default_no_mention') {
+          return {
+            kind: 'text',
+            text: `COT cards for Team "${teamName}" are currently off (default when require_mention is false; use /cot on to enable).`,
+          };
+        }
+        return {
+          kind: 'text',
+          text: `COT cards for Team "${teamName}" are currently ${status.enabled ? 'on' : 'off'}.`,
+        };
+      }
+      if (context.args.length !== 1) {
+        return { kind: 'text', text: `Usage: ${COMMANDS.cot.usage}` };
+      }
+      const mode = context.args[0]!.toLocaleLowerCase('en-US');
+      if (mode !== 'on' && mode !== 'off') {
+        return { kind: 'text', text: `Usage: ${COMMANDS.cot.usage}` };
+      }
+      const desired = mode === 'on';
+      const result = await context.cotControl.setTeamCotEnabled(
+        teamName,
+        desired,
+        context.target.chatId,
+      );
+      if (desired && result.modeChangedOnly === true) {
+        return {
+          kind: 'text',
+          text: `COT cards for Team "${teamName}" are now on (public progress mode).`,
+        };
+      }
+      return {
+        kind: 'text',
+        text: `COT cards for Team "${teamName}" are ${result.changed ? 'now' : 'already'} ${desired ? 'on' : 'off'}.`,
+      };
     },
   },
   dissolve: {
@@ -192,24 +281,25 @@ export function detectFeishuSlashCommand(input: {
       (lower.length === token.length || /^\s/u.test(lower.slice(token.length)))
     );
   });
-  return name === undefined
-    ? null
-    : {
-        name,
-        args: parser(text.slice(name.length + 1), PARSER_CONFIG)._.map(
-          (value) => String(value),
-        ),
-      };
+  if (name === undefined) return null;
+  const parsed = parser(text.slice(name.length + 1), PARSER_CONFIG);
+  const flags = Object.keys(parsed).filter((key) => key !== '_');
+  return {
+    name,
+    args: parsed._.map((value) => String(value)),
+    ...(flags.length > 0 ? { flags } : {}),
+  };
 }
 
 export async function dispatchFeishuSlashCommand(
   invocation: FeishuSlashCommandInvocation,
-  context: Omit<CommandContext, 'args'>,
+  context: Omit<CommandContext, 'args' | 'flags'>,
 ): Promise<FeishuSlashCommandReply> {
   try {
     return await COMMANDS[invocation.name].execute({
       ...context,
       args: invocation.args,
+      ...(invocation.flags !== undefined ? { flags: invocation.flags } : {}),
     });
   } catch (error) {
     return {

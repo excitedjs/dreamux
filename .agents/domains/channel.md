@@ -1200,19 +1200,28 @@ Authorization is the caller-scoped catalog itself, not a check inside a shared
 handler. `bind_channel` and `unbind_channel` are registered twice, once per caller
 kind, with disjoint schemas:
 
-- the Dispatcher's take a `team_name` and may move any route;
+- the Dispatcher's take a `team_name` and may move or release any route;
 - the TeamLeader's have no team field at all — its Team is the one Core baked
-  into the lease — and reach only routes that are free or already its own.
+  into the lease. On whole-group `bind_channel` (no `thread_id`), a TeamLeader
+  may bind itself onto a chat even if another Team was previously routed there
+  (reporting `previous_team_name`, releasing the previous Team's COT fence, and
+  resetting omitted whole-group `trust_group` / `require_mention` overrides to
+  defaults rather than inheriting the previous Team's settings), except that
+  setting whole-group access options is refused when another Team owns an exact
+  topic in that chat. On topic `bind_channel` (`thread_id` supplied) and on
+  `unbind_channel`, a TeamLeader still reaches only routes that are unbound or
+  owned by its own Team (`requireOwner`, which also prevents a topic bind from
+  shadowing another Team's parent-group binding). Whole-group overrides apply
+  when an inbound target resolves to the whole-group binding itself or to an
+  exact topic owned by the same Team, never onto another Team's exact topic
+  binding.
 
-A TeamLeader therefore cannot address another Team, correctly or otherwise,
-because the argument that would say so does not exist. Proving which external
-platform identity created a target is out of scope on purpose: Core has no
-neutral creator fact, and these create-only route semantics prevent target
-takeover without inventing a provider-specific ownership model. A refusal says
-only that the route belongs to someone else — which Team owns a route is a
-Dispatcher read. `list_bindings` and every Collaboration Space tool stay
-Dispatcher-only: the channel-wide routing table and Space policy are operator
-work.
+A TeamLeader therefore cannot bind or unbind another Team by name, because the
+`team_name` argument does not exist on its catalog. On `unbind_channel`, a
+refusal says only that the route belongs to someone else — which Team owns a
+route is a Dispatcher read. `list_bindings` and every Collaboration Space tool
+stay Dispatcher-only: the channel-wide routing table and Space policy are
+operator work.
 
 The order of a bind is a concurrency contract, not an implementation detail.
 Target resolution from the selector, the bindability check, and the Core

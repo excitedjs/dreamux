@@ -177,6 +177,13 @@ other activity retains its existing redaction. COT updates are spaced at least
 500ms apart, and ordinary assistant text still appears as completed blocks.
 Some upstreams deliver reasoning increments only near block completion.
 
+To adjust the cooldown between aggregated unmentioned group flushes (when
+effective `require_mention` is `false`), set optional `unmentioned_cooldown_ms`
+(non-negative integer in milliseconds, default `60000` / 1 minute; `0` disables
+cooldown while keeping the 5s debounce) inside this channel's `config`. Receiving
+unmentioned group messages from Feishu also requires the app to hold the
+`im:message.group_msg` permission on Feishu Open Platform.
+
 The default access state pairs unapproved users, requires a group @-mention,
 and lets unlisted groups follow the sender's user authorization. Pairing is the
 normal way to approve a user. See [first-message setup](getting-started.md#5-pair-and-send-your-first-task).
@@ -195,7 +202,10 @@ Access policy lives at `~/.dreamux/state/<dispatcher-id>/access.json`:
 
 An unlisted `allowlist` group is dropped. An unlisted `follow-user` group uses
 the user authorization path. Explicitly trusting a group trusts its human
-membership, so choose groups accordingly.
+membership, so choose groups accordingly. Whole-group bindings created through
+`bind_channel` may also carry binding-scoped `trust_group` and `require_mention`
+overrides inside the channel's routing state without editing `access.json`;
+`group.policy: "block"` always takes precedence over binding overrides.
 
 For manual access maintenance, use an independent operator: stop the host,
 confirm process exit, re-read the file, apply only the intended policy or

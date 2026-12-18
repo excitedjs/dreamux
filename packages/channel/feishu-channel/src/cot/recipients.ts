@@ -209,10 +209,16 @@ export class CotOutbox {
  */
 export type CotOpenReasoningParts = Map<string, string>;
 
+export type CotPresentationMode = 'public_progress' | 'standard';
+
 export interface CotPresentation {
   readonly id: string;
   readonly chatId: string;
   readonly originMessageId: string;
+  /** Immutable display mode committed when this card opened. */
+  readonly mode: CotPresentationMode;
+  /** Recipient state generation when this presentation was created. */
+  readonly generation: number;
   phase: 'creating' | 'writing';
   cotId: string | null;
   messageId: string | null;
@@ -221,8 +227,35 @@ export interface CotPresentation {
   /** When this presentation's last append call started; null before the first. */
   lastAppendStartedAt: number | null;
   terminalIntent: FeishuCotTerminal | null;
+  /** True once mode/owner/trust changed; queued content events must be discarded. */
+  quarantined: boolean;
   flushQueued: boolean;
   closed: boolean;
+}
+
+export function createCotPresentation(input: {
+  id: string;
+  anchor: VisibleMessageAnchor;
+  mode: CotPresentationMode;
+  generation: number;
+}): CotPresentation {
+  return {
+    id: input.id,
+    chatId: input.anchor.chatId,
+    originMessageId: input.anchor.messageId,
+    mode: input.mode,
+    generation: input.generation,
+    phase: 'creating',
+    cotId: null,
+    messageId: null,
+    outbox: new CotOutbox(),
+    reasoningParts: new Map(),
+    lastAppendStartedAt: null,
+    terminalIntent: null,
+    quarantined: false,
+    flushQueued: false,
+    closed: false,
+  };
 }
 
 /**

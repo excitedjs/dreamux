@@ -101,3 +101,30 @@ it.each([null, '', 'wide', 1, true, {}])(
     );
   },
 );
+
+describe('Feishu channel config — unmentioned_cooldown_ms', () => {
+  it('defaults to 60000 ms (1 minute) when omitted', async () => {
+    expect((await read(credentials())).unmentionedCooldownMs).toBe(60_000);
+  });
+
+  it.each([0, 1_000, 120_000])(
+    'accepts explicit non-negative integer %s',
+    async (unmentioned_cooldown_ms) => {
+      expect(
+        (await read(credentials({ unmentioned_cooldown_ms })))
+          .unmentionedCooldownMs,
+      ).toBe(unmentioned_cooldown_ms);
+    },
+  );
+
+  it.each([-1, 1.5, NaN, Infinity, '60000', true, null, {}])(
+    'rejects invalid unmentioned_cooldown_ms %s',
+    async (unmentioned_cooldown_ms) => {
+      await expect(
+        read(credentials({ unmentioned_cooldown_ms })),
+      ).rejects.toThrow(
+        /unmentioned_cooldown_ms must be a non-negative integer/,
+      );
+    },
+  );
+});

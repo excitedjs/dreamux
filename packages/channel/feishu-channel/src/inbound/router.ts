@@ -5,12 +5,14 @@ import type { FeishuCoreCommands } from '../feishu-core-commands.js';
 import type { FeishuProvisioning } from '../feishu-provisioning.js';
 import {
   dispatchFeishuSlashCommand,
+  type FeishuCotControl,
   type FeishuSlashCommandInvocation,
   type FeishuSlashCommandReply,
 } from '../feishu-slash-commands.js';
 import {
   errorMessage,
   type FeishuChatSubmission,
+  type FeishuExpectedRoute,
   type FeishuInboundDelivery,
   type FeishuSubmitOutcome,
 } from '../feishu-submit.js';
@@ -32,8 +34,56 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
       bot: FeishuBot;
       provisioning: FeishuProvisioning;
       submitter: FeishuTeamSubmitter;
+      cotControl?: FeishuCotControl;
     },
   ) {}
+
+  boundTeamName(target: FeishuTarget): string | null {
+    const plan = this.opts.routing.plan(target, false);
+    return plan.kind === 'bound' ? plan.teamName : null;
+  }
+
+  isBoundTarget(target: FeishuTarget): boolean {
+    return this.boundTeamName(target) !== null;
+  }
+
+  expectedRoute(
+    target: FeishuTarget,
+    canProvision: boolean,
+  ): FeishuExpectedRoute {
+    const plan = this.opts.routing.plan(target, canProvision);
+    if (plan.kind === 'bound') {
+      return { kind: 'bound', teamName: plan.teamName };
+    }
+    if (plan.kind === 'provision') {
+      return { kind: 'provision', spaceId: plan.space.space_id };
+    }
+    return { kind: 'dispatcher' };
+  }
+
+  matchesExpectedRoute(
+    target: FeishuTarget,
+    canProvision: boolean,
+    expected: FeishuExpectedRoute,
+  ): boolean {
+    const plan = this.opts.routing.plan(target, canProvision);
+    switch (expected.kind) {
+      case 'bound':
+        return plan.kind === 'bound' && plan.teamName === expected.teamName;
+      case 'dispatcher':
+        return plan.kind === 'dispatcher';
+      case 'provision':
+        if (plan.kind === 'provision') {
+          return plan.space.space_id === expected.spaceId;
+        }
+        if (plan.kind === 'bound' && plan.matched.kind === 'topic') {
+          return (
+            this.opts.routing.bindingFor(target)?.space_id === expected.spaceId
+          );
+        }
+        return false;
+    }
+  }
 
   /**
    * An accepted message in a topic that has its own route is a message the
@@ -66,12 +116,23 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
   }
 
   /** Execute a recognized command after route projection, without submission. */
-  command(input: {
+  async command(input: {
     command: FeishuSlashCommandInvocation;
     target: FeishuTarget;
     canProvision: boolean;
     messageId: string;
+    expectedRoute?: FeishuExpectedRoute;
   }): Promise<FeishuSlashCommandReply> {
+    if (
+      input.expectedRoute !== undefined &&
+      !this.matchesExpectedRoute(
+        input.target,
+        input.canProvision,
+        input.expectedRoute,
+      )
+    ) {
+      return { kind: 'silent' };
+    }
     const plan = this.opts.routing.plan(input.target, input.canProvision);
     return dispatchFeishuSlashCommand(input.command, {
       plan,
@@ -90,6 +151,9 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
       // announce.
       commands: this.opts.commands,
       bot: this.opts.bot,
+      ...(this.opts.cotControl !== undefined
+        ? { cotControl: this.opts.cotControl }
+        : {}),
     });
   }
 
@@ -106,7 +170,20 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
     target: FeishuTarget;
     canProvision: boolean;
     submission: FeishuChatSubmission;
+    expectedRoute?: FeishuExpectedRoute;
+    allowDispatcherFallback?: boolean;
+    canFallbackToDispatcher?: () => Promise<boolean>;
   }): Promise<FeishuSubmitOutcome> {
+    if (
+      input.expectedRoute !== undefined &&
+      !this.matchesExpectedRoute(
+        input.target,
+        input.canProvision,
+        input.expectedRoute,
+      )
+    ) {
+      return { status: 'stopped' };
+    }
     const plan = this.opts.routing.plan(input.target, input.canProvision);
     const { submission } = input;
     if (plan.kind === 'dispatcher') {
@@ -126,15 +203,27 @@ export class FeishuInboundRouter implements FeishuInboundDelivery {
       plan.matched,
     );
     if (outcome.status !== 'rejected') return outcome;
-    // Nothing was admitted, so the message is safe to deliver once more: drop
-    // the stale routes and hand it to the Dispatcher Agent, as every
-    // conversation this Channel cannot route is. Past that fallback, an
-    // ambiguous admission or unknown failure proves nothing about a turn, so
-    // nothing is sent twice on a guess.
     await this.opts.bindings.forgetTeamRoutes(
       plan.teamName,
       rejectedDeliveryNotice(outcome.code),
     );
+    if (input.allowDispatcherFallback === false) {
+      return outcome;
+    }
+    if (input.expectedRoute !== undefined) {
+      // Never fall back to Dispatcher if another Team now owns the route,
+      // and never let removed binding-level trust authorize Dispatcher fallback.
+      const postPlan = this.opts.routing.plan(input.target, false);
+      if (postPlan.kind !== 'dispatcher') {
+        return outcome;
+      }
+      if (
+        input.canFallbackToDispatcher !== undefined &&
+        !(await input.canFallbackToDispatcher())
+      ) {
+        return outcome;
+      }
+    }
     return this.opts.submitter.submit(null, submission, null);
   }
 }

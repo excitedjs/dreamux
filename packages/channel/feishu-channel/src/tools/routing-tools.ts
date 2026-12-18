@@ -24,8 +24,12 @@
  * resolution: a topic that matches nothing is a topic with no row, not a topic
  * nobody answers in.
  */
-import { quoteModelValue } from '@excitedjs/dreamux-utils';
+import { PublicInvokeFailure, quoteModelValue } from '@excitedjs/dreamux-utils';
 
+import type {
+  FeishuGroupAccessPatch,
+  FeishuGroupAccessSnapshot,
+} from '../access/index.js';
 import type { FeishuBindingView } from '../routing/index.js';
 import {
   chatTarget,
@@ -41,7 +45,9 @@ import {
   asRecord,
   closedObjectSchema,
   nonEmptyString,
+  optionalBoolean,
   optionalLiteral,
+  optionalNullableBoolean,
   optionalString,
   requireString,
 } from './schema.js';
@@ -58,12 +64,23 @@ function targetPhrase(result: FeishuToolResult): string {
     : `whole chat ${quoteModelValue(String(result.chat_id))}`;
 }
 
+function formatGroupAccessSummary(snapshot: FeishuGroupAccessSnapshot): string {
+  const mention =
+    snapshot.require_mention === 'inherit'
+      ? `inherit (effective=${String(snapshot.effective_require_mention)})`
+      : String(snapshot.require_mention);
+  return ` Group access: trusted_group=${String(snapshot.trusted_group)}, require_mention=${mention}.`;
+}
+
 function bindSuccessText(result: FeishuToolResult): string {
+  const groupAccess = result.group_access as unknown as
+    FeishuGroupAccessSnapshot | undefined;
   return (
     `Bound ${targetPhrase(result)} to Team ${quoteModelValue(String(result.team_name))}.` +
     (result.previous_team_name !== null
       ? ` Previous binding: ${quoteModelValue(String(result.previous_team_name))}.`
       : '') +
+    (groupAccess !== undefined ? formatGroupAccessSummary(groupAccess) : '') +
     ` ${BINDING_NOTIFICATION_TEXT}`
   );
 }
@@ -84,6 +101,50 @@ interface TargetInput {
 interface BindInput extends TargetInput {
   teamName: string;
   display: string | null;
+  groupAccess?: FeishuGroupAccessPatch;
+}
+
+const groupAccessProperties = {
+  trust_group: {
+    type: 'boolean',
+    description:
+      'Optional whole-group trust opt-in for this binding (omit thread_id). ' +
+      'true lets ordinary human members in this group interact without ' +
+      'individual allow_users or pairing (unless access.json sets ' +
+      'group.policy="block"); false clears binding-level trust. Omitting ' +
+      'this never grants trust and does not inherit a previous Team’s setting ' +
+      'when binding a different Team.',
+  },
+  require_mention: {
+    type: ['boolean', 'null'],
+    description:
+      'Optional whole-group @mention requirement for this binding (omit ' +
+      'thread_id). true requires @mention, false allows unmentioned ordinary ' +
+      'human messages (aggregated per conversation), null explicitly clears ' +
+      'any binding override to inherit access.json group.require_mention. ' +
+      'Omitting this preserves the setting on a same-Team rebind and resets ' +
+      'to inherit access.json when binding a different Team.',
+  },
+};
+
+function parseGroupAccess(
+  obj: Record<string, unknown>,
+  threadId: string | null,
+): FeishuGroupAccessPatch | undefined {
+  const trustGroup = optionalBoolean(obj, 'trust_group');
+  const requireMention = optionalNullableBoolean(obj, 'require_mention');
+  if (trustGroup === undefined && requireMention === undefined) {
+    return undefined;
+  }
+  if (threadId !== null) {
+    throw new PublicInvokeFailure(
+      'trust_group and require_mention apply only to whole-group bindings (omit thread_id).',
+    );
+  }
+  return {
+    ...(trustGroup !== undefined ? { trustGroup } : {}),
+    ...(requireMention !== undefined ? { requireMention } : {}),
+  };
 }
 
 const targetProperties = {
@@ -137,19 +198,37 @@ function leaseTeamName(ctx: FeishuToolContext): string {
 async function runBind(
   ctx: FeishuToolContext,
   input: BindInput,
-  requireOwner?: string,
+  options?: { requireOwner?: string; forbidOtherTeamTopicsInChat?: boolean },
 ): Promise<FeishuToolResult> {
   const result = await ctx.session.bindings.bindChannel({
     target: bindTarget(input),
     teamName: input.teamName,
     display: input.display,
-    ...(requireOwner !== undefined ? { requireOwner } : {}),
+    ...(options?.requireOwner !== undefined
+      ? { requireOwner: options.requireOwner }
+      : {}),
+    ...(options?.forbidOtherTeamTopicsInChat === true
+      ? { forbidOtherTeamTopicsInChat: true }
+      : {}),
+    ...(input.groupAccess !== undefined
+      ? { groupAccess: input.groupAccess }
+      : {}),
   });
   return {
     chat_id: input.chatId,
     thread_id: input.threadId,
     team_name: result.team_name,
     previous_team_name: result.previous_team_name,
+    ...(result.group_access !== undefined
+      ? {
+          group_access: {
+            trusted_group: result.group_access.trusted_group,
+            require_mention: result.group_access.require_mention,
+            effective_require_mention:
+              result.group_access.effective_require_mention,
+          },
+        }
+      : {}),
   };
 }
 
@@ -188,6 +267,7 @@ export const bindChannelDef: FeishuToolDef<BindInput> = {
           'is refused and nothing changes.',
       },
       display: displayProperty,
+      ...groupAccessProperties,
     },
     ['chat_id', 'team_name'],
   ),
@@ -195,10 +275,13 @@ export const bindChannelDef: FeishuToolDef<BindInput> = {
   successText: bindSuccessText,
   parse(raw) {
     const obj = asRecord(raw, 'bind_channel arguments');
+    const target = parseTarget(obj);
+    const groupAccess = parseGroupAccess(obj, target.threadId);
     return {
-      ...parseTarget(obj),
+      ...target,
       teamName: requireString(obj, 'team_name'),
       display: optionalString(obj, 'display'),
+      ...(groupAccess !== undefined ? { groupAccess } : {}),
     };
   },
   async handle(ctx, input) {
@@ -207,32 +290,50 @@ export const bindChannelDef: FeishuToolDef<BindInput> = {
 };
 
 export const leaderBindChannelDef: FeishuToolDef<
-  TargetInput & { display: string | null }
+  TargetInput & { display: string | null; groupAccess?: FeishuGroupAccessPatch }
 > = {
   name: 'bind_channel',
   title: 'Bind a Feishu conversation to your Team',
   description:
     'Route a Feishu group or topic to your own Team, so messages there ' +
-    'reach you directly. Only a free conversation or one already routed ' +
-    'to your Team can be bound here; a conversation another Team answers ' +
-    "in is outside this caller's authority.",
+    'reach you directly. Whole-group binds may rebind a chat previously ' +
+    'routed to another Team (omitted trust_group and require_mention reset ' +
+    'to defaults rather than inheriting the previous Team’s settings). ' +
+    'Topic binds only claim topics that are unbound or already owned by ' +
+    'your Team, and whole-group access options are refused when another Team ' +
+    'owns an exact topic in the chat.',
   callers: ['team_leader'],
   inputSchema: closedObjectSchema(
-    { ...targetProperties, display: displayProperty },
+    {
+      ...targetProperties,
+      display: displayProperty,
+      ...groupAccessProperties,
+    },
     ['chat_id'],
   ),
   annotations: mutating,
   successText: bindSuccessText,
   parse(raw) {
     const obj = asRecord(raw, 'bind_channel arguments');
+    const target = parseTarget(obj);
+    const groupAccess = parseGroupAccess(obj, target.threadId);
     return {
-      ...parseTarget(obj),
+      ...target,
       display: optionalString(obj, 'display'),
+      ...(groupAccess !== undefined ? { groupAccess } : {}),
     };
   },
   async handle(ctx, input) {
     const teamName = leaseTeamName(ctx);
-    return runBind(ctx, { ...input, teamName }, teamName);
+    return runBind(
+      ctx,
+      { ...input, teamName },
+      input.threadId !== null
+        ? { requireOwner: teamName }
+        : input.groupAccess !== undefined
+          ? { forbidOtherTeamTopicsInChat: true }
+          : undefined,
+    );
   },
 };
 

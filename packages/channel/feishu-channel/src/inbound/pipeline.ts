@@ -25,20 +25,11 @@ import {
 import type { FeishuBot } from '../bot.js';
 import { CHANNEL_SENDER, type FeishuOutbound } from '../outbound/index.js';
 import type { FeishuLifecycle } from '../session/lifecycle.js';
-import { formatFeishuMessageForRuntime } from './attachments.js';
 import { isFeishuOperationError } from '../feishu-bounded-operation.js';
-import { enrichFeishuInbound } from './enrich.js';
-import {
-  createFeishuInboundWork,
-  runFeishuInboundWork,
-  type FeishuInboundWorkContext,
-} from './work.js';
+import { createFeishuInboundWork, runFeishuInboundWork } from './work.js';
 import type { FeishuInboundTargeting } from './target.js';
 import {
-  clearBaselineIfCurrent,
-  listChatBots,
   observeKnownBot,
-  pendingBaseline,
   trustIntroducedBots,
   trustedBotIds,
   type ChatBotsState,
@@ -54,18 +45,29 @@ import {
   type FeishuSlashCommandInvocation,
 } from '../feishu-slash-commands.js';
 import { PAIRING_TOKEN_REGEX } from '../access/state.js';
-import type { GateInbound } from '../access/gate.js';
+import type { GateInbound, GroupGateOverrides } from '../access/gate.js';
 import type { FeishuAccess } from '../access/index.js';
 import { buildPairingApprovalCard } from '../cards/pairing.js';
 import {
-  chatSubmission,
+  UNMENTIONED_GROUP_CHANNEL_REMINDER,
   describeSubmitOutcome,
-  type FeishuChatSubmission,
+  type FeishuExpectedRoute,
   type FeishuInboundDelivery,
   type FeishuSubmitOutcome,
   type SubmitOutcomeMessages,
 } from '../feishu-submit.js';
-import type { FeishuTarget } from '../routing/target.js';
+import { messageTarget, type FeishuTarget } from '../routing/target.js';
+import {
+  buildBatchedSubmission,
+  buildSubmission,
+  buildVerifiedMentionSubmission,
+} from './submission.js';
+import type {
+  DrainedUnmentionedMessages,
+  FeishuUnmentionedGroupBatcher,
+  UnmentionedBatch,
+  UnmentionedFlushHandle,
+} from './unmentioned-batcher.js';
 
 /**
  * The collaborators one accepted inbound event needs, and no more: this is
@@ -81,6 +83,8 @@ export interface FeishuInboundHandle {
   readonly attachmentCacheDir: string;
   readonly bot: FeishuBot;
   readonly access: FeishuAccess;
+  readonly groupAccessForTarget: (target: FeishuTarget) => GroupGateOverrides;
+  readonly unmentionedBatcher: FeishuUnmentionedGroupBatcher;
   readonly chatBotsStore: TransactionalStore<ChatBotsState>;
   readonly botDisplayName: string;
   readonly targetRouter: FeishuInboundTargeting;
@@ -90,7 +94,6 @@ export interface FeishuInboundHandle {
 }
 
 const log = (h: FeishuInboundHandle): DreamuxLogger => h.log;
-const FEISHU_USER_NAME_LOOKUP_TIMEOUT_MS = 2_000;
 
 type ClassifiedInbound =
   | { chatType: 'p2p' | 'group'; senderKind: 'human' | 'bot' }
@@ -188,11 +191,24 @@ export async function onMessage(
     return;
   }
 
-  const access = await h.access.inboundPolicy({
-    chatType: classification.chatType,
+  const inboundTarget = messageTarget({
     chatId: event.chatId,
-    senderId: event.senderId,
+    chatType: classification.chatType,
+    threadId: event.threadId,
   });
+  const groupOverrides =
+    classification.chatType === 'group'
+      ? h.groupAccessForTarget(inboundTarget)
+      : undefined;
+
+  const access = await h.access.inboundPolicy(
+    {
+      chatType: classification.chatType,
+      chatId: event.chatId,
+      senderId: event.senderId,
+    },
+    groupOverrides,
+  );
 
   if (
     classification.chatType === 'group' &&
@@ -252,7 +268,7 @@ export async function onMessage(
     bot_mentioned: botMentioned,
   };
 
-  const action = await h.access.gate(inbound);
+  const action = await h.access.gate(inbound, groupOverrides);
 
   if (action.action === 'drop') {
     log(h).info(
@@ -350,26 +366,254 @@ export async function onMessage(
     botMentioned,
     senderKind: classification.senderKind,
   });
-  await deliverAcceptedMessage(h, event, command);
+  await deliverAcceptedMessage(h, event, command, inbound, inboundTarget);
+}
+
+function unmentionedGroupInbound(event: FeishuInboundEvent): GateInbound {
+  return {
+    chat_type: 'group',
+    sender_id: event.senderId,
+    chat_id: event.chatId,
+    is_bot_sender: false,
+    trusted_bot: false,
+    bot_mentioned: false,
+  };
+}
+
+async function isCurrentlyAuthorized(
+  h: FeishuInboundHandle,
+  inbound: GateInbound,
+  target: FeishuTarget,
+): Promise<boolean> {
+  const overrides =
+    inbound.chat_type === 'group' ? h.groupAccessForTarget(target) : undefined;
+  const decision = await h.access.decide(inbound, overrides);
+  return decision.action === 'deliver';
+}
+
+async function filterAuthorizedUnmentioned(
+  h: FeishuInboundHandle,
+  events: readonly FeishuInboundEvent[],
+  target: FeishuTarget,
+): Promise<FeishuInboundEvent[]> {
+  const allowed: FeishuInboundEvent[] = [];
+  for (const event of events) {
+    if (
+      await isCurrentlyAuthorized(h, unmentionedGroupInbound(event), target)
+    ) {
+      allowed.push(event);
+    }
+  }
+  return allowed;
+}
+
+/** Flush an aggregated batch of unmentioned human group messages as one turn. */
+export async function deliverUnmentionedBatch(
+  h: FeishuInboundHandle,
+  batch: UnmentionedBatch,
+  handle: UnmentionedFlushHandle,
+): Promise<void> {
+  if (batch.events.length === 0) return;
+  const work = createFeishuInboundWork(h.lifecycle);
+  const canDeliverBatch = (): boolean =>
+    handle.isValid() &&
+    (batch.target.kind !== 'topic' || h.delivery.isBoundTarget(batch.target)) &&
+    h.delivery.boundTeamName(batch.target) === batch.expectedTeamName;
+  try {
+    work.assertSessionActive();
+    if (!canDeliverBatch()) return;
+    const authorized = await filterAuthorizedUnmentioned(
+      h,
+      batch.events,
+      batch.target,
+    );
+    work.assertSessionActive();
+    if (authorized.length === 0 || !canDeliverBatch()) return;
+    const latestEvent = authorized[authorized.length - 1]!;
+    const effectiveBatch: UnmentionedBatch = {
+      ...batch,
+      events: authorized,
+    };
+    const built =
+      authorized.length === 1 && batch.omittedCount === 0
+        ? await buildSubmission(
+            h,
+            latestEvent,
+            work,
+            batch.target,
+            UNMENTIONED_GROUP_CHANNEL_REMINDER,
+          )
+        : await buildBatchedSubmission(h, effectiveBatch, work);
+    work.assertSessionActive();
+    if (!canDeliverBatch()) return;
+    const stillAuthorized = await filterAuthorizedUnmentioned(
+      h,
+      authorized,
+      batch.target,
+    );
+    // Final synchronous guard right after the last async auth check: no await
+    // occurs between this check and `deliver` so route changes cannot race in.
+    work.assertSessionActive();
+    if (!canDeliverBatch() || stillAuthorized.length !== authorized.length) {
+      return;
+    }
+    const outcome = await h.delivery.deliver({
+      target: batch.target,
+      canProvision: false,
+      expectedRoute:
+        batch.expectedTeamName === null
+          ? { kind: 'dispatcher' }
+          : { kind: 'bound', teamName: batch.expectedTeamName },
+      allowDispatcherFallback: false,
+      submission: built.submission,
+    });
+    reportDelivery(h, latestEvent, outcome);
+    if (outcome.status === 'submitted' && built.clearBaseline !== null) {
+      await built.clearBaseline();
+    }
+  } catch (error) {
+    if (!isFeishuOperationError(error, 'aborted')) throw error;
+  } finally {
+    work.dispose();
+  }
+}
+
+async function isGroupStillValid(
+  h: FeishuInboundHandle,
+  event: FeishuInboundEvent,
+  inbound: GateInbound,
+  target: FeishuTarget,
+  canProvision: boolean,
+  expectedRoute: FeishuExpectedRoute | undefined,
+): Promise<boolean> {
+  if (inbound.chat_type !== 'group') return true;
+  if (
+    !(await isCurrentlyAuthorized(h, inbound, target)) ||
+    (expectedRoute !== undefined &&
+      !h.delivery.matchesExpectedRoute(target, canProvision, expectedRoute))
+  ) {
+    log(h).info(
+      {
+        chat_id: event.chatId,
+        sender_id: event.senderId,
+        message_id: event.messageId,
+        reason: 'authorization_changed_before_delivery',
+      },
+      'feishu inbound dropped',
+    );
+    return false;
+  }
+  return true;
+}
+
+async function restoreDrainedIfEligible(
+  h: FeishuInboundHandle,
+  target: FeishuTarget,
+  drained: DrainedUnmentionedMessages | null,
+): Promise<void> {
+  if (drained === null || drained.events.length === 0) return;
+  if (target.kind === 'topic' && !h.delivery.isBoundTarget(target)) return;
+  if (h.delivery.boundTeamName(target) !== drained.expectedTeamName) return;
+  const eligible = await filterAuthorizedUnmentioned(h, drained.events, target);
+  if (eligible.length === 0) return;
+  if (h.delivery.boundTeamName(target) !== drained.expectedTeamName) return;
+  h.unmentionedBatcher.restore(target, {
+    expectedTeamName: drained.expectedTeamName,
+    events: eligible,
+    ...(drained.entries !== undefined ? { entries: drained.entries } : {}),
+    omittedCount: drained.omittedCount,
+  });
 }
 
 async function deliverAcceptedMessage(
   h: FeishuInboundHandle,
   acceptedEvent: FeishuInboundEvent,
   command: FeishuSlashCommandInvocation | null,
+  inbound: GateInbound,
+  inboundTarget: FeishuTarget,
 ): Promise<void> {
   const work = createFeishuInboundWork(h.lifecycle);
+  const isUnmentionedGroupMessage =
+    command === null && inbound.chat_type === 'group' && !inbound.bot_mentioned;
+  const releasePendingEnqueue = isUnmentionedGroupMessage
+    ? h.unmentionedBatcher.beginPendingEnqueue(inboundTarget)
+    : null;
+  let drainedToRestore: DrainedUnmentionedMessages | null = null;
+  let restoreTarget: FeishuTarget = inboundTarget;
   try {
     work.assertSessionActive();
+    let drained: DrainedUnmentionedMessages | null = null;
+    if (
+      command === null &&
+      inbound.chat_type === 'group' &&
+      inbound.bot_mentioned
+    ) {
+      const earlierEnqueues =
+        h.unmentionedBatcher.snapshotPendingEnqueues(inboundTarget);
+      if (earlierEnqueues !== null) {
+        await runFeishuInboundWork(work, () => earlierEnqueues);
+        work.assertSessionActive();
+      }
+      drained = h.unmentionedBatcher.drain(inboundTarget);
+      drainedToRestore = drained;
+    }
     const route = await runFeishuInboundWork(work, () =>
       h.targetRouter.projectInbound(acceptedEvent, work.signal),
     );
+    restoreTarget = route.target;
     work.assertSessionActive();
+    if (
+      isUnmentionedGroupMessage &&
+      route.target.kind === 'topic' &&
+      !h.delivery.isBoundTarget(route.target)
+    ) {
+      log(h).debug(
+        {
+          chat_id: acceptedEvent.chatId,
+          thread_id: route.target.threadId,
+          sender_id: acceptedEvent.senderId,
+          message_id: acceptedEvent.messageId,
+          reason: 'group_unbound_topic_not_mentioned',
+        },
+        'feishu inbound dropped',
+      );
+      return;
+    }
+    if (
+      !(await isGroupStillValid(
+        h,
+        acceptedEvent,
+        inbound,
+        route.target,
+        route.canProvision,
+        undefined,
+      ))
+    ) {
+      return;
+    }
+    work.assertSessionActive();
+    const expectedRoute: FeishuExpectedRoute | undefined =
+      inbound.chat_type === 'group'
+        ? h.delivery.expectedRoute(route.target, route.canProvision)
+        : undefined;
     await h.delivery.learnTopicRoot({
       target: route.target,
       messageId: acceptedEvent.messageId,
       rootId: acceptedEvent.rootId,
     });
+    work.assertSessionActive();
+    if (
+      !(await isGroupStillValid(
+        h,
+        acceptedEvent,
+        inbound,
+        route.target,
+        route.canProvision,
+        expectedRoute,
+      ))
+    ) {
+      return;
+    }
     work.assertSessionActive();
     if (command !== null) {
       const reply = await h.delivery.command({
@@ -377,55 +621,94 @@ async function deliverAcceptedMessage(
         target: route.target,
         canProvision: route.canProvision,
         messageId: acceptedEvent.messageId,
+        ...(expectedRoute !== undefined ? { expectedRoute } : {}),
       });
       work.assertSessionActive();
-      // Switch rather than an `else`: a reply kind this does not name must
-      // fail to compile, not fall into whichever branch happens to be last.
-      switch (reply.kind) {
-        case 'text':
-          await h.outbound.sendText({
+      if (reply.kind === 'text') {
+        await h.outbound.sendText({
+          chatId: acceptedEvent.chatId,
+          text: reply.text,
+          messageId: acceptedEvent.messageId,
+          sender: CHANNEL_SENDER,
+        });
+      } else if (reply.kind === 'card') {
+        await h.outbound.sendCard({
+          target: {
             chatId: acceptedEvent.chatId,
-            text: reply.text,
-            messageId: acceptedEvent.messageId,
-            sender: CHANNEL_SENDER,
-          });
-          break;
-        case 'card':
-          await h.outbound.sendCard({
-            target: {
-              chatId: acceptedEvent.chatId,
-              replyToMessageId: acceptedEvent.messageId,
-            },
-            sender: CHANNEL_SENDER,
-            card: reply.card,
-            signal: work.signal,
-          });
-          break;
-        case 'silent':
-          break;
+            replyToMessageId: acceptedEvent.messageId,
+          },
+          sender: CHANNEL_SENDER,
+          card: reply.card,
+          signal: work.signal,
+        });
       }
       return;
     }
-    const built = await buildSubmission(h, acceptedEvent, work, route.target);
-    work.assertSessionActive();
+    if (isUnmentionedGroupMessage) {
+      h.unmentionedBatcher.enqueue(
+        route.target,
+        h.delivery.boundTeamName(route.target),
+        acceptedEvent,
+      );
+      return;
+    }
+    if (inbound.chat_type === 'group') {
+      await runFeishuInboundWork(work, () =>
+        h.unmentionedBatcher.waitForInFlight(route.target),
+      );
+      work.assertSessionActive();
+      if (
+        !(await isGroupStillValid(
+          h,
+          acceptedEvent,
+          inbound,
+          route.target,
+          route.canProvision,
+          expectedRoute,
+        ))
+      ) {
+        return;
+      }
+      work.assertSessionActive();
+    }
+    const built = await buildVerifiedMentionSubmission({
+      h,
+      acceptedEvent,
+      work,
+      target: route.target,
+      isGroup: inbound.chat_type === 'group',
+      drained,
+      currentTeam: h.delivery.boundTeamName(route.target),
+      routeEpoch: () => h.unmentionedBatcher.routeEpoch(),
+      filterAuthorized: (events) =>
+        filterAuthorizedUnmentioned(h, events, route.target),
+      isMentionStillValid: () =>
+        isGroupStillValid(
+          h,
+          acceptedEvent,
+          inbound,
+          route.target,
+          route.canProvision,
+          expectedRoute,
+        ),
+    });
+    if (built === null) return;
+    drainedToRestore = null;
     const outcome = await h.delivery.deliver({
       target: route.target,
       canProvision: route.canProvision,
+      ...(expectedRoute !== undefined ? { expectedRoute } : {}),
+      ...(inbound.chat_type === 'group'
+        ? {
+            canFallbackToDispatcher: () =>
+              isCurrentlyAuthorized(h, inbound, route.target),
+          }
+        : {}),
       submission: built.submission,
     });
 
-    // A stopped session says so in the outcome now, so this path reports what
-    // happened instead of asking the lifecycle a second time. The report is
-    // still made: a message this happened to is gone, and the ids on the line
-    // are how an operator finds it. What changes is the level — a shutdown is
-    // not a delivery failure — and `describeSubmitOutcome` already decides that.
     reportDelivery(h, acceptedEvent, outcome);
     if (outcome.status === 'unsubmitted' || outcome.status === 'rejected') {
-      // A Collaboration Space run that never produced a Team, or a submission
-      // the just-provisioned Team refused. No Dispatcher fallback: answer the
-      // triggering message in place. The notice names no reason — the raw
-      // failure text can carry this host's absolute state path, and the reason
-      // is already on reportDelivery's log line.
       await h.outbound.sendText({
         chatId: acceptedEvent.chatId,
         text:
@@ -442,65 +725,14 @@ async function deliverAcceptedMessage(
   } catch (error) {
     if (!isFeishuOperationError(error, 'aborted')) throw error;
   } finally {
+    releasePendingEnqueue?.();
+    if (drainedToRestore !== null && h.lifecycle.isLive()) {
+      await restoreDrainedIfEligible(h, restoreTarget, drainedToRestore).catch(
+        () => undefined,
+      );
+    }
     work.dispose();
   }
-}
-
-/**
- * Turn one accepted Feishu message into what Core is handed.
- *
- * Everything expensive lives here — sender lookup, attachment download,
- * group-bot baseline — and none of it decides anything: the pieces are
- * structured, never pre-rendered XML, because Core owns the provenance
- * envelope and renders the standing reminder as its final sibling.
- */
-async function buildSubmission(
-  h: FeishuInboundHandle,
-  acceptedEvent: FeishuInboundEvent,
-  work: FeishuInboundWorkContext,
-  target: FeishuTarget,
-): Promise<{
-  submission: FeishuChatSubmission;
-  clearBaseline: (() => Promise<void>) | null;
-}> {
-  const namedEvent = await enrichSenderName(h, acceptedEvent, work);
-  const event = await enrichFeishuInbound(namedEvent, h.bot, work, log(h));
-  work.assertSessionActive();
-  const pending =
-    event.chatType === 'group'
-      ? await pendingBaseline(h.chatBotsStore, event.chatId)
-      : null;
-  const injectBots =
-    pending !== null && pending.needsBaseline && pending.trusted.length > 0;
-  const formatted = await formatFeishuMessageForRuntime(event, {
-    cacheDir: h.attachmentCacheDir,
-    resourceFetcher: h.bot,
-    work,
-    ...(injectBots ? { trustedBots: pending.trusted } : {}),
-  });
-  work.assertSessionActive();
-  const clearBaseline =
-    injectBots && pending !== null && formatted.groupBotsRendered
-      ? async (): Promise<void> =>
-          clearBaselineIfCurrent(
-            h.chatBotsStore,
-            event.chatId,
-            pending.generation,
-          )
-      : null;
-  return {
-    submission: chatSubmission({
-      attrs: Object.fromEntries(formatted.attrs),
-      text: formatted.body,
-      sourceId: event.messageId,
-      anchor: {
-        chatId: event.chatId,
-        messageId: event.messageId,
-        target,
-      },
-    }),
-    clearBaseline,
-  };
 }
 
 /**
@@ -540,42 +772,3 @@ const INBOUND_DELIVERY_MESSAGES: SubmitOutcomeMessages = {
   failed: 'failed to submit feishu inbound',
   not_attempted: 'feishu inbound was not attempted; the session closed',
 };
-
-async function enrichSenderName(
-  h: FeishuInboundHandle,
-  event: FeishuInboundEvent,
-  work: FeishuInboundWorkContext,
-): Promise<FeishuInboundEvent> {
-  work.assertSessionActive();
-  if (event.senderName !== '') return event;
-
-  if (isBotSenderType(event.senderType)) {
-    const listing = await listChatBots(h.chatBotsStore, event.chatId);
-    work.assertSessionActive();
-    const known = [...listing.trusted, ...listing.known].find(
-      (bot) => bot.openId === event.senderId && bot.name !== undefined,
-    );
-    return known?.name === undefined
-      ? event
-      : { ...event, senderName: known.name };
-  }
-
-  if (event.senderId === '' || h.bot.resolveUserName === undefined)
-    return event;
-  const remaining = work.remainingTimeMs();
-  if (remaining === 0) return event;
-  try {
-    const name = await runFeishuInboundWork(
-      work,
-      () =>
-        h.bot.resolveUserName?.(event.senderId) ?? Promise.resolve(undefined),
-      Date.now() + Math.min(FEISHU_USER_NAME_LOOKUP_TIMEOUT_MS, remaining),
-    );
-    return name === undefined || name === ''
-      ? event
-      : { ...event, senderName: name };
-  } catch (error) {
-    if (isFeishuOperationError(error, 'aborted')) throw error;
-    return event;
-  }
-}

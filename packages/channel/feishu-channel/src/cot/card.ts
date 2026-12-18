@@ -87,26 +87,28 @@ export const COT_REASONING_PREFIX = 'Thinking...';
 const SCHEDULED_SOURCE = 'cron';
 const SYSTEM_SOURCE = 'system';
 
-export function inputDisplayContent(event: TeammateInputEvent): string {
+export function publicInputDisplayContent(
+  event: TeammateInputEvent,
+): string | null {
   if (event.notice !== null) {
     switch (event.notice.kind) {
       case 'teammate_completion':
         return `TEAMMATE CALLBACK · ${event.notice.producer}`;
       case 'teammate_message':
-        // A member's explicit send reaches its leader as the model's input.
-        // Only that recipient reads it as a message from the member; any other
-        // recipient sees the body as written, because the label names a
-        // direction, not a message kind.
         return event.role === 'team_leader'
           ? `TEAMMATE MESSAGE FROM ${event.notice.producer}`
-          : event.content;
+          : null;
       case 'workflow_completion':
         return 'WORKFLOW FINISHED';
     }
   }
   if (event.source === SCHEDULED_SOURCE) return 'CRON TRIGGERED';
   if (event.source === SYSTEM_SOURCE) return 'SYSTEM RESTARTED';
-  return event.content;
+  return null;
+}
+
+export function inputDisplayContent(event: TeammateInputEvent): string {
+  return publicInputDisplayContent(event) ?? event.content;
 }
 
 type CotTokenUsage = Extract<RuntimeActivity, { kind: 'token.usage' }>;
@@ -592,6 +594,51 @@ function preserveSpacing(text: string): string {
   return text.replace(/^ +| {2,}/gmu, (run) =>
     NO_BREAK_SPACE.repeat(run.length),
   );
+}
+
+/**
+ * Allowlisted public-progress tool-start projection: emits only the opaque
+ * call id, the public action/tool label, and its icon — never runtime
+ * summaries, file paths, commands, or raw arguments.
+ */
+export function publicToolCallStartEvents(
+  event: CotToolCallActivity,
+): FeishuCotEventInput[] {
+  const toolCallId = opaqueDisplayId('call', event.id);
+  const toolCallName =
+    event.action === null ? event.toolName : ACTION_TOOL_NAMES[event.action];
+  const icon: CotToolIcon =
+    event.action === null ? 'app-default_outlined' : ACTION_ICONS[event.action];
+  return [
+    checkedEvent({
+      eventType: 'TOOL_CALL_START',
+      content: { toolCallId, toolCallName, icon },
+    }),
+    checkedEvent({
+      eventType: 'TOOL_CALL_END',
+      content: { toolCallId },
+    }),
+  ];
+}
+
+/** Allowlisted public-progress tool-result projection: status word only. */
+export function publicToolCallResultEvents(
+  event: CotToolCallActivity,
+): FeishuCotEventInput[] {
+  return [
+    checkedEvent({
+      eventType: 'TOOL_CALL_RESULT',
+      content: {
+        messageId: opaqueDisplayId('result', event.id),
+        toolCallId: opaqueDisplayId('call', event.id),
+        content: {
+          type: 'text',
+          text: event.status === 'failed' ? 'Failed' : 'Completed',
+        },
+        role: 'tool',
+      },
+    }),
+  ];
 }
 
 export function toolCallStartEvents(

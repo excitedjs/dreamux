@@ -48,6 +48,10 @@ export interface FeishuBindingRecord {
   team_name: string;
   space_id: string | null;
   root_message_id: string | null;
+  /** Optional whole-group trust opt-in set at `bind_channel` time (`true` only; omitted when off). */
+  trust_group?: boolean;
+  /** Optional whole-group `@mention` override set at `bind_channel` time (`true` | `false`; omitted when inheriting `access.json`). */
+  require_mention?: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -120,6 +124,8 @@ export interface FeishuRoutingDocument {
   bindings: FeishuBindingRecord[];
   spaces: FeishuSpaceRecord[];
   subscriptions: FeishuDocSubscriptionRecord[];
+  /** Optional explicit per-Team COT overrides (`true` = on, `false` = off). Omitted on disk when empty. */
+  cot_preferences?: Record<string, boolean>;
   updated_at: number;
 }
 

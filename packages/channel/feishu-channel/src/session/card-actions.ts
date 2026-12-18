@@ -23,7 +23,7 @@ import {
 } from '@excitedjs/feishu-transport';
 
 import type { FeishuAccess } from '../access/index.js';
-import type { GateInbound } from '../access/gate.js';
+import type { GateInbound, GroupGateOverrides } from '../access/gate.js';
 import { PAIRING_TOKEN_REGEX } from '../access/state.js';
 import type {
   AskUserRegistry,
@@ -51,7 +51,11 @@ import {
 } from '../feishu-submit.js';
 import type { FeishuInboundTargeting } from '../inbound/target.js';
 import type { FeishuOutbound, FeishuSender } from '../outbound/index.js';
-import { messageTarget, type FeishuTarget } from '../routing/target.js';
+import {
+  chatTarget,
+  messageTarget,
+  type FeishuTarget,
+} from '../routing/target.js';
 
 /** The card-action callback's own answer, or nothing for a key it does not own. */
 export type FeishuCardActionResult =
@@ -118,6 +122,8 @@ export interface FeishuCardActionsOptions {
   readonly log: DreamuxLogger;
   readonly bot: FeishuBot;
   readonly access: FeishuAccess;
+  readonly groupAccessForTarget?: (target: FeishuTarget) => GroupGateOverrides;
+  readonly hasExactTopicBindingsInChat?: (chatId: string) => boolean;
   readonly extensions: FeishuSessionExtensions;
   readonly askUser: AskUserRegistry;
   readonly targetRouter: FeishuInboundTargeting;
@@ -378,10 +384,42 @@ export class FeishuCardActions {
       ...facts,
       chat_type: 'p2p',
     });
-    const asGroup = await this.opts.access.decide({
+    const baseAsGroup = await this.opts.access.decide({
       ...facts,
       chat_type: 'group',
     });
+    let asGroup = baseAsGroup;
+    if (
+      baseAsGroup.action !== 'deliver' &&
+      this.opts.groupAccessForTarget !== undefined
+    ) {
+      const chatOverrides = this.opts.groupAccessForTarget(
+        chatTarget(openChatId, 'group'),
+      );
+      if (chatOverrides.trustGroup === true) {
+        let cardTarget: FeishuTarget | undefined = chatTarget(
+          openChatId,
+          'group',
+        );
+        if (this.opts.hasExactTopicBindingsInChat?.(openChatId) === true) {
+          if (event.openMessageId === undefined) {
+            cardTarget = undefined;
+          } else {
+            try {
+              cardTarget = await this.opts.outbound.locate(event.openMessageId);
+            } catch {
+              cardTarget = undefined;
+            }
+          }
+        }
+        if (cardTarget !== undefined) {
+          asGroup = await this.opts.access.decide(
+            { ...facts, chat_type: 'group' },
+            this.opts.groupAccessForTarget(cardTarget),
+          );
+        }
+      }
+    }
     let decision = asDirect;
     let chatType: 'p2p' | 'group' | undefined;
     if ((asDirect.action === 'deliver') !== (asGroup.action === 'deliver')) {

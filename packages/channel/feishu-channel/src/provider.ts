@@ -25,6 +25,7 @@ import type {
 import { RuleViolation } from '@excitedjs/dreamux-utils';
 
 import { FeishuExtensionRegistry } from './feishu-extensions.js';
+import { DEFAULT_UNMENTIONED_COOLDOWN_MS } from './inbound/unmentioned-batcher.js';
 import { FeishuChannelSession } from './session/session.js';
 import { feishuToolRegistrations } from './tools/registry.js';
 import { createFeishuSessionMcp } from './tools/session-mcp.js';
@@ -52,6 +53,8 @@ export interface FeishuChannelConfig {
   appSecret: string;
   readonly cot?: FeishuCotConfig;
   readonly cardMode?: FeishuCardMode;
+  /** Minimum interval (ms) between consecutive unmentioned group flushes per conversation. */
+  readonly unmentionedCooldownMs?: number;
 }
 
 const DEFAULT_COT: FeishuCotConfig = { reasoning: false };
@@ -123,7 +126,26 @@ export function buildFeishuChannelProvider(
             'feishu channel config field card_mode must be interactive or post',
           );
         }
-        return { appId, appSecret, cot: readCotConfig(obj['cot']), cardMode };
+        const rawCooldown = obj['unmentioned_cooldown_ms'];
+        if (
+          rawCooldown !== undefined &&
+          (typeof rawCooldown !== 'number' ||
+            !Number.isInteger(rawCooldown) ||
+            rawCooldown < 0)
+        ) {
+          throw new RuleViolation(
+            'feishu channel config field unmentioned_cooldown_ms must be a non-negative integer',
+          );
+        }
+        const unmentionedCooldownMs =
+          rawCooldown ?? DEFAULT_UNMENTIONED_COOLDOWN_MS;
+        return {
+          appId,
+          appSecret,
+          cot: readCotConfig(obj['cot']),
+          cardMode,
+          unmentionedCooldownMs,
+        };
       },
     },
     identity: {
@@ -202,6 +224,9 @@ export function buildFeishuChannelProvider(
         log,
         cotReasoning: context.config.cot?.reasoning ?? false,
         cardMode: context.config.cardMode ?? 'interactive',
+        unmentionedCooldownMs:
+          context.config.unmentionedCooldownMs ??
+          DEFAULT_UNMENTIONED_COOLDOWN_MS,
         extensions,
       });
       return {

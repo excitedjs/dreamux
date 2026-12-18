@@ -203,13 +203,18 @@ P2P:
 Group evaluation order is exact:
 
 1. A bot sender is decided first, before any human policy applies.
-2. If `group.require_mention` is true and the bot is not mentioned, drop
-   `group_bot_not_mentioned`.
+2. Resolve effective `require_mention` as the active whole-group binding's
+   optional `require_mention` override (passed via `GroupGateOverrides`) when
+   present, otherwise `group.require_mention`. If true and the bot is not
+   mentioned, drop `group_bot_not_mentioned`.
 3. If `group.policy` is `block`, drop `group_policy_block`.
 4. If the shallow V3 reader has surfaced any other policy string besides
    `allowlist` or `follow-user`, fail closed as `internal` before consulting
-   `allow_chats`.
-5. Resolve `chat_trusted = group.allow_chats.includes(chat_id)` once.
+   `allow_chats` or binding overrides.
+5. Resolve `chat_trusted = group.allow_chats.includes(chat_id) || overrides?.trustGroup === true`
+   once. Binding-level `trust_group` and `require_mention` live on the
+   whole-group binding row in `feishu-routing.<slug>.<digest>.json` rather than
+   mutating `access.json`.
 6. Under `allowlist`, drop an untrusted chat as `group_not_on_allowlist`;
    deliver a trusted chat immediately.
 7. Under `follow-user`, deliver a trusted chat immediately; an untrusted chat

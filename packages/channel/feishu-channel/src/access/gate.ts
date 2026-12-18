@@ -52,6 +52,21 @@ export interface GateInbound {
   bot_mentioned: boolean;
 }
 
+/**
+ * Optional binding-scoped overrides for ordinary human group messages.
+ *
+ * Passed beside `GateInbound` rather than inside it so the public gate input
+ * ABI stays unchanged. Ignored for P2P chats, ignored for peer-bot senders,
+ * and never able to bypass `group.policy === 'block'` or an unrecognized
+ * `group.policy`.
+ */
+export interface GroupGateOverrides {
+  /** Whole-group trust granted by the active binding (`true` opts ordinary humans in). */
+  readonly trustGroup?: boolean;
+  /** Whole-group `@mention` override from the active binding (`undefined` inherits `access.json`). */
+  readonly requireMention?: boolean;
+}
+
 export type DropReason =
   | 'dm_disabled'
   | 'dm_not_on_allowlist'
@@ -270,6 +285,7 @@ export function dreamuxFeishuGate(
   state: DispatcherAccessStateV3,
   input: GateInbound,
   now: number = Date.now(),
+  overrides?: GroupGateOverrides,
 ): GateResult {
   const logs: GateResult['logs'] = [];
 
@@ -336,7 +352,9 @@ export function dreamuxFeishuGate(
     // Human sender — mention gate (applies before policy logic; still
     // short-circuits silently when the bot isn't addressed, regardless of
     // allowlist status.)
-    if (working.group.require_mention && !input.bot_mentioned) {
+    const effectiveRequireMention =
+      overrides?.requireMention ?? working.group.require_mention;
+    if (effectiveRequireMention && !input.bot_mentioned) {
       return finish({ action: 'drop', reason: 'group_bot_not_mentioned' });
     }
 
@@ -353,10 +371,12 @@ export function dreamuxFeishuGate(
     }
 
     // Resolve the operator's group-trust decision once. A trusted chat admits
-    // every exactly-classified human after the global mention and block gates;
-    // it deliberately bypasses dm_policy, allow_users, and pairing. /introduce
+    // every exactly-classified human after the mention and block gates; it
+    // deliberately bypasses dm_policy, allow_users, and pairing. /introduce
     // remains sender-scoped and performs its own allow_users check.
-    const chatTrusted = working.group.allow_chats.includes(input.chat_id);
+    const chatTrusted =
+      working.group.allow_chats.includes(input.chat_id) ||
+      overrides?.trustGroup === true;
 
     if (policy === 'allowlist' && !chatTrusted) {
       return finish({
