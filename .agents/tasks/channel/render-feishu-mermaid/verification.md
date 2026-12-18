@@ -178,6 +178,32 @@ full local Rush gates (`update`, `build`, `smoke-built-cli`, `typecheck`,
 `typecheck:tests`, `lint`, `test`, `change --verify`), `node .agents/scripts/check.mjs`,
 and `git diff --check` all passed.
 
+## Alpha HiDPI sharpness follow-up
+
+After trying the published alpha (`0.31.0-alpha.g2c96b921dae0`), the operator
+reported blurry/low-resolution inline Mermaid images.
+
+- **Upload vs raster density check**: Downloading a live flowchart uploaded via
+  `im.v1.image.create` (`image_type: 'message'`) returned exact byte-for-byte
+  identical PNG dimensions and bytes (`1122 × 344`, 21,757 bytes), confirming
+  Feishu does not resize on upload; the blur came from low source raster density.
+- **Reproduction on the exact 3-node flowchart** (`A[安装 alpha] --> B[重启服务] --> C[健康检查通过]`):
+  Pele laid out a `476 × 84` SVG. At `2x` zoom, the exported PNG was `952 × 168`
+  (10.4 KiB), giving only ~1.0–1.3 physical pixels per CSS pixel across a
+  ~700–950 CSS px fill-width card on a 2x HiDPI display.
+- **Fix**: Raised the maximum raster zoom in `flowchart-worker.ts` from `2` to
+  `4` while clamping both maximum side (`4096 px`) and total surface area
+  (`8,000,000 px`, ~30.5 MiB RGBA, lower than the previous 64 MiB worst case)
+  and keeping `scale < 1` fallback to source. The 3-node flowchart now exports
+  at `1904 × 336` (23.9 KiB, ~2.0–2.7× density across a fill-width card on HiDPI
+  displays) with identical layout proportions; a 10-node horizontal chain
+  (`1237 × 84`) clamps cleanly to `4096 × 278` (40.6 KiB) and a 60-node chain
+  still falls back to source.
+- **Verification**: Added HiDPI pixel-dimension, pixel-area, and byte-size
+  regression assertions to `feishu-flowchart-worker.test.ts` (including the
+  exact 3-node diagram), visually inspected before (`952 × 168`) and after
+  (`1904 × 336`) PNGs, and re-ran full local Rush, KB, and diff checks.
+
 ## Knowledge closeout
 
 The unified Transport Markdown scanning/edit ownership and Channel rendering

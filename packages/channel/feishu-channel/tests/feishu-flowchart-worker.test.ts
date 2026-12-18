@@ -145,11 +145,18 @@ describe('compiled flowchart worker integration', () => {
       for (const png of pngs) {
         expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
       }
-      // LR diagram is wider than tall; TD diagram is taller than wide.
-      expect(pngs[0]!.readUInt32BE(16)).toBeGreaterThan(
-        pngs[0]!.readUInt32BE(20),
-      );
-      expect(pngs[1]!.readUInt32BE(16)).toBeLessThan(pngs[1]!.readUInt32BE(20));
+      // LR diagram is wider than tall at HiDPI raster density; TD diagram is taller than wide.
+      const lrWidth = pngs[0]!.readUInt32BE(16);
+      const lrHeight = pngs[0]!.readUInt32BE(20);
+      const tdWidth = pngs[1]!.readUInt32BE(16);
+      const tdHeight = pngs[1]!.readUInt32BE(20);
+      expect(lrWidth).toBeGreaterThan(lrHeight);
+      expect(lrWidth).toBeGreaterThanOrEqual(1400);
+      expect(lrWidth).toBeLessThanOrEqual(4096);
+      expect(lrWidth * lrHeight).toBeLessThanOrEqual(8_000_000);
+      expect(tdWidth).toBeLessThan(tdHeight);
+      expect(tdHeight).toBeGreaterThanOrEqual(500);
+      expect(tdHeight).toBeLessThanOrEqual(4096);
       // Repeated identical diagram shares one rasterization inside the batch.
       expect(pngs[2]).toEqual(pngs[0]);
 
@@ -176,14 +183,14 @@ describe('compiled flowchart worker integration', () => {
   );
 
   it(
-    'renders a real oversized-source flowchart alongside a local image in post replies',
+    'renders a crisp HiDPI PNG for a small 3-node flowchart with oversized comment source alongside a local image in post replies',
     async () => {
       const f = await fixture('post', ['img_chart', 'img_shot']);
       const body = [
         '```mermaid',
         'flowchart LR',
         '%% ' + 'x'.repeat(30_000),
-        '  A-->B',
+        '  A[安装 alpha] --> B[重启服务] --> C[健康检查通过]',
         '```',
         '',
         `![shot](${f.imagePath})`,
@@ -194,9 +201,17 @@ describe('compiled flowchart worker integration', () => {
       const uploaded = f.image.mock.calls.map(
         ([call]) => (call as { data: { image: Buffer } }).data.image,
       );
-      expect(uploaded[0]!.subarray(0, 8).toString('hex')).toBe(
-        '89504e470d0a1a0a',
-      );
+      const chartPng = uploaded[0]!;
+      expect(chartPng.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      const width = chartPng.readUInt32BE(16);
+      const height = chartPng.readUInt32BE(20);
+      // Small 3-node flowchart (~476x84 SVG) rasterizes at 4x (~1904x336) for
+      // crisp Retina/HiDPI display inside fill-width Feishu cards while staying compact.
+      expect(width).toBeGreaterThanOrEqual(1600);
+      expect(width).toBeLessThanOrEqual(4096);
+      expect(height).toBeGreaterThanOrEqual(300);
+      expect(width * height).toBeLessThanOrEqual(8_000_000);
+      expect(chartPng.length).toBeLessThan(100_000);
       expect(uploaded[1]).toEqual(await readFile(f.imagePath));
       expect(f.request.mock.calls[0]![0]).toMatchObject({
         data: {

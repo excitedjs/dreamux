@@ -37,9 +37,14 @@ function rasterize(source: string): Buffer | null {
     });
     // A header with only comments yields an empty canvas with just padding.
     if (width <= 2 * padding || height <= 2 * padding) return null;
-    // A short chain of wide nodes can still allocate an enormous RGBA
-    // surface. Stay within 4096 square (64 MiB) without shrinking labels.
-    const scale = Math.min(2, 4096 / Math.max(width, height));
+    // Rasterize small diagrams at up to 4x so fill-width Feishu cards stay
+    // crisp on high-DPI displays, while bounding each side at 4096 px and
+    // total surface at 8M px (~32 MiB RGBA) without shrinking labels below 1x.
+    const scale = Math.min(
+      4,
+      4096 / Math.max(width, height),
+      Math.sqrt(8_000_000 / (width * height)),
+    );
     if (scale < 1) return null;
     const printable = svg.replace(/<[^>]+>/g, (tag) =>
       tag

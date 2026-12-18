@@ -69,11 +69,12 @@ keep the source when a diagram cannot be rendered.
    Resolve the flowchart's generated presentation attributes to concrete
    colors and font values before rendering, leaving label text untouched.
    Keep this conversion local to the pinned renderer. Do not build a CSS
-   engine. Rasterize to an opaque PNG using system fonts in memory. If the
-   local renderer fails, including a missing native binary, leave the
-   affected block intact. Skip empty layouts and those that cannot fit
-   within 4096 pixels per side at native scale. This caps a single RGBA
-   surface at 64 MiB. Do not log diagram content or raw parser errors.
+   engine. Rasterize to an opaque PNG using system fonts in memory at up to
+   4x scale so small diagrams remain sharp inside fill-width cards on high-DPI
+   displays. If the local renderer fails, including a missing native binary,
+   leave the affected block intact. Skip empty layouts and those that cannot
+   fit within 4096 pixels per side and 8 million total pixels (~32 MiB RGBA)
+   at native 1x scale. Do not log diagram content or raw parser errors.
 5. Upload each successful PNG through `bot.uploadImage`, followed by the
    original local images and artifacts before any message send. Apply all
    image and diagram edits together in source order through Transport's
