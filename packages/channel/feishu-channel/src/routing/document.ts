@@ -52,6 +52,8 @@ export interface FeishuBindingRecord {
   trust_group?: boolean;
   /** Optional whole-group `@mention` override set at `bind_channel` time (`true` | `false`; omitted when inheriting `access.json`). */
   require_mention?: boolean;
+  /** Optional whole-group unmentioned aggregation cooldown override in ms set at `bind_channel` time (omitted when inheriting channel config). */
+  unmentioned_cooldown_ms?: number;
   created_at: number;
   updated_at: number;
 }

@@ -24,7 +24,10 @@ import {
   CHANNEL_REMINDER,
   UNMENTIONED_GROUP_CHANNEL_REMINDER,
   chatSubmission,
+  describeSubmitOutcome,
   type FeishuChatSubmission,
+  type FeishuSubmitOutcome,
+  type SubmitOutcomeMessages,
 } from '../feishu-submit.js';
 import type { FeishuTarget } from '../routing/target.js';
 import { formatFeishuMessageForRuntime } from './attachments.js';
@@ -175,6 +178,7 @@ export async function buildVerifiedMentionSubmission(input: {
   work: FeishuInboundWorkContext;
   target: FeishuTarget;
   isGroup: boolean;
+  mentioned?: boolean;
   drained: DrainedUnmentionedMessages | null;
   currentTeam: string | null;
   routeEpoch: () => number;
@@ -184,6 +188,7 @@ export async function buildVerifiedMentionSubmission(input: {
   isMentionStillValid: () => Promise<boolean>;
 }): Promise<BuiltFeishuSubmission | null> {
   const { h, acceptedEvent, work, target, drained, currentTeam } = input;
+  const mentioned = input.mentioned === true;
   let validDrained: DrainedUnmentionedMessages | null =
     drained !== null && drained.expectedTeamName === currentTeam
       ? {
@@ -202,6 +207,7 @@ export async function buildVerifiedMentionSubmission(input: {
     target,
     CHANNEL_REMINDER,
     validDrained,
+    mentioned,
   );
   work.assertSessionActive();
   let verifiedAtEpoch = input.routeEpoch();
@@ -226,6 +232,7 @@ export async function buildVerifiedMentionSubmission(input: {
         target,
         CHANNEL_REMINDER,
         validDrained,
+        mentioned,
       );
       work.assertSessionActive();
       if (validDrained !== null && validDrained.events.length > 0) {
@@ -244,6 +251,7 @@ export async function buildVerifiedMentionSubmission(input: {
             target,
             CHANNEL_REMINDER,
             null,
+            mentioned,
           );
           work.assertSessionActive();
           verifiedAtEpoch = input.routeEpoch();
@@ -268,6 +276,7 @@ export async function buildVerifiedMentionSubmission(input: {
       target,
       CHANNEL_REMINDER,
       null,
+      mentioned,
     );
     work.assertSessionActive();
     if (!(await input.isMentionStillValid())) return null;
@@ -282,6 +291,7 @@ export async function buildSubmission(
   target: FeishuTarget,
   reminder: string = CHANNEL_REMINDER,
   drained?: DrainedUnmentionedMessages | null,
+  mentioned: boolean = false,
 ): Promise<BuiltFeishuSubmission> {
   const pending =
     acceptedEvent.chatType === 'group'
@@ -322,6 +332,7 @@ export async function buildSubmission(
       text: `${prefix}${entry.body}`,
       sourceId: entry.event.messageId,
       reminder,
+      ...(mentioned ? { mentioned: true } : {}),
       anchor: {
         chatId: entry.event.chatId,
         messageId: entry.event.messageId,
@@ -330,4 +341,34 @@ export async function buildSubmission(
     }),
     clearBaseline,
   };
+}
+
+const INBOUND_DELIVERY_MESSAGES: SubmitOutcomeMessages = {
+  submitted: 'feishu inbound submitted',
+  appended: 'feishu inbound was appended without opening a turn',
+  not_admitted: 'feishu inbound not admitted',
+  rejected: 'feishu inbound was rejected before admission',
+  ambiguous: 'feishu inbound admission was ambiguous; not replaying',
+  failed: 'failed to submit feishu inbound',
+  not_attempted: 'feishu inbound was not attempted; the session closed',
+};
+
+export function reportInboundDelivery(
+  h: Pick<FeishuSubmissionBuilderHandle, 'log'> & {
+    readonly dispatcherId: string;
+  },
+  event: FeishuInboundEvent,
+  outcome: FeishuSubmitOutcome,
+): void {
+  const scope = {
+    dispatcher_id: h.dispatcherId,
+    chat_id: event.chatId,
+    sender_id: event.senderId,
+    message_id: event.messageId,
+  };
+  const report = describeSubmitOutcome(outcome);
+  h.log[report.level](
+    { ...scope, ...report.fields },
+    INBOUND_DELIVERY_MESSAGES[report.kind],
+  );
 }

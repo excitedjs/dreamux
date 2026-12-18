@@ -50,17 +50,15 @@ import type { FeishuAccess } from '../access/index.js';
 import { buildPairingApprovalCard } from '../cards/pairing.js';
 import {
   UNMENTIONED_GROUP_CHANNEL_REMINDER,
-  describeSubmitOutcome,
   type FeishuExpectedRoute,
   type FeishuInboundDelivery,
-  type FeishuSubmitOutcome,
-  type SubmitOutcomeMessages,
 } from '../feishu-submit.js';
 import { messageTarget, type FeishuTarget } from '../routing/target.js';
 import {
   buildBatchedSubmission,
   buildSubmission,
   buildVerifiedMentionSubmission,
+  reportInboundDelivery,
 } from './submission.js';
 import type {
   DrainedUnmentionedMessages,
@@ -84,6 +82,9 @@ export interface FeishuInboundHandle {
   readonly bot: FeishuBot;
   readonly access: FeishuAccess;
   readonly groupAccessForTarget: (target: FeishuTarget) => GroupGateOverrides;
+  readonly unmentionedCooldownMsForTarget?: (
+    target: FeishuTarget,
+  ) => number | undefined;
   readonly unmentionedBatcher: FeishuUnmentionedGroupBatcher;
   readonly chatBotsStore: TransactionalStore<ChatBotsState>;
   readonly botDisplayName: string;
@@ -467,7 +468,7 @@ export async function deliverUnmentionedBatch(
       allowDispatcherFallback: false,
       submission: built.submission,
     });
-    reportDelivery(h, latestEvent, outcome);
+    reportInboundDelivery(h, latestEvent, outcome);
     if (outcome.status === 'submitted' && built.clearBaseline !== null) {
       await built.clearBaseline();
     }
@@ -517,11 +518,13 @@ async function restoreDrainedIfEligible(
   const eligible = await filterAuthorizedUnmentioned(h, drained.events, target);
   if (eligible.length === 0) return;
   if (h.delivery.boundTeamName(target) !== drained.expectedTeamName) return;
+  const cooldownMs = h.unmentionedCooldownMsForTarget
+    ? h.unmentionedCooldownMsForTarget(target)
+    : drained.cooldownMs;
   h.unmentionedBatcher.restore(target, {
-    expectedTeamName: drained.expectedTeamName,
+    ...drained,
     events: eligible,
-    ...(drained.entries !== undefined ? { entries: drained.entries } : {}),
-    omittedCount: drained.omittedCount,
+    cooldownMs,
   });
 }
 
@@ -649,6 +652,7 @@ async function deliverAcceptedMessage(
         route.target,
         h.delivery.boundTeamName(route.target),
         acceptedEvent,
+        h.unmentionedCooldownMsForTarget?.(route.target),
       );
       return;
     }
@@ -677,6 +681,7 @@ async function deliverAcceptedMessage(
       work,
       target: route.target,
       isGroup: inbound.chat_type === 'group',
+      mentioned: inbound.bot_mentioned,
       drained,
       currentTeam: h.delivery.boundTeamName(route.target),
       routeEpoch: () => h.unmentionedBatcher.routeEpoch(),
@@ -707,7 +712,7 @@ async function deliverAcceptedMessage(
       submission: built.submission,
     });
 
-    reportDelivery(h, acceptedEvent, outcome);
+    reportInboundDelivery(h, acceptedEvent, outcome);
     if (outcome.status === 'unsubmitted' || outcome.status === 'rejected') {
       await h.outbound.sendText({
         chatId: acceptedEvent.chatId,
@@ -734,41 +739,3 @@ async function deliverAcceptedMessage(
     work.dispose();
   }
 }
-
-/**
- * What this Channel says about a message it accepted.
- *
- * Every non-provisioning plan is delivered to someone — a bound Team's
- * TeamLeader, or the Dispatcher Agent — so what is reported here is only how
- * Core answered, never whether the message found a recipient. A provisioning
- * run that produced no recipient is reported here with its reason; the caller
- * posts the fixed failure notice separately, without echoing that reason.
- */
-function reportDelivery(
-  h: FeishuInboundHandle,
-  event: FeishuInboundEvent,
-  outcome: FeishuSubmitOutcome,
-): void {
-  const scope = {
-    dispatcher_id: h.dispatcherId,
-    chat_id: event.chatId,
-    sender_id: event.senderId,
-    message_id: event.messageId,
-  };
-  const report = describeSubmitOutcome(outcome);
-  log(h)[report.level](
-    { ...scope, ...report.fields },
-    INBOUND_DELIVERY_MESSAGES[report.kind],
-  );
-}
-
-/** The chat path's words for each outcome. The classification is shared. */
-const INBOUND_DELIVERY_MESSAGES: SubmitOutcomeMessages = {
-  submitted: 'feishu inbound submitted',
-  appended: 'feishu inbound was appended without opening a turn',
-  not_admitted: 'feishu inbound not admitted',
-  rejected: 'feishu inbound was rejected before admission',
-  ambiguous: 'feishu inbound admission was ambiguous; not replaying',
-  failed: 'failed to submit feishu inbound',
-  not_attempted: 'feishu inbound was not attempted; the session closed',
-};

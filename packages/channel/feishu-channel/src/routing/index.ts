@@ -19,7 +19,20 @@ import {
 } from '@excitedjs/dreamux-utils';
 
 import type { GroupGateOverrides } from '../access/gate.js';
-import type { FeishuGroupAccessPatch } from '../access/index.js';
+import {
+  MAX_UNMENTIONED_COOLDOWN_MS,
+  isValidUnmentionedCooldownMs,
+} from '../inbound/unmentioned-batcher.js';
+import {
+  applyBindMutation,
+  boundPlan,
+  fromTargetRecord as fromRecord,
+  groupOverridesFromRow,
+  wholeGroupBindingForChat,
+  wholeGroupBindingForTarget,
+  type BindMutationInput,
+  type BindMutationOutcome,
+} from './bindings.js';
 import {
   updateRoutingDocument,
   readRoutingDocument,
@@ -35,13 +48,7 @@ import type {
   FeishuTargetRecord,
 } from './document.js';
 import { spaceId as deriveSpaceId } from './naming.js';
-import {
-  containingChat,
-  isBindableTarget,
-  resolutionChain,
-  targetKey,
-  type FeishuTarget,
-} from './target.js';
+import { isBindableTarget, targetKey, type FeishuTarget } from './target.js';
 
 export interface FeishuRoutingPlanBound {
   readonly kind: 'bound';
@@ -203,18 +210,15 @@ export class FeishuRouting {
 
   /** Whole-group binding access overrides for `chatId`, if any. */
   groupAccessForChat(chatId: string): GroupGateOverrides {
-    const row = this.store.current.bindings.find(
-      (candidate) =>
-        candidate.target.kind === 'group' &&
-        candidate.target.chat_id === chatId,
+    return groupOverridesFromRow(
+      wholeGroupBindingForChat(this.store.current.bindings, chatId),
     );
-    if (row === undefined) return {};
-    return {
-      ...(row.trust_group === true ? { trustGroup: true } : {}),
-      ...(row.require_mention !== undefined
-        ? { requireMention: row.require_mention }
-        : {}),
-    };
+  }
+
+  /** Whole-group binding unmentioned cooldown override (ms) for `chatId`, if any. */
+  unmentionedCooldownMsForChat(chatId: string): number | undefined {
+    return wholeGroupBindingForChat(this.store.current.bindings, chatId)
+      ?.unmentioned_cooldown_ms;
   }
 
   /**
@@ -227,16 +231,19 @@ export class FeishuRouting {
    * different Team stay strictly isolated and never inherit parent overrides.
    */
   groupAccessForTarget(target: FeishuTarget): GroupGateOverrides {
-    const plan = this.plan(target, false);
-    if (plan.kind !== 'bound') return {};
-    if (plan.matched.kind === 'group') {
-      return this.groupAccessForChat(plan.matched.chatId);
-    }
-    const parent = this.bindingFor(containingChat(target));
-    if (parent !== undefined && parent.team_name === plan.teamName) {
-      return this.groupAccessForChat(parent.target.chat_id);
-    }
-    return {};
+    return groupOverridesFromRow(
+      wholeGroupBindingForTarget(this.store.current.bindings, target),
+    );
+  }
+
+  /**
+   * Binding-level unmentioned cooldown override (ms) for `target`, following
+   * the same whole-group / same-Team exact-topic inheritance and cross-Team
+   * exact-topic isolation rule as `groupAccessForTarget`.
+   */
+  unmentionedCooldownMsForTarget(target: FeishuTarget): number | undefined {
+    return wholeGroupBindingForTarget(this.store.current.bindings, target)
+      ?.unmentioned_cooldown_ms;
   }
 
   /** Whether any exact topic binding exists in `chatId`. */
@@ -316,178 +323,52 @@ export class FeishuRouting {
    * same reason — a precondition read outside the commit is a precondition
    * about a document that has moved on.
    */
-  async bind(input: {
-    target: FeishuTarget;
-    teamName: string;
-    display: string | null;
-    spaceId: string | null;
-    rootMessageId: string | null;
-    requireOwner?: string;
-    forbidOtherTeamTopicsInChat?: boolean;
-    groupAccess?: FeishuGroupAccessPatch;
-  }): Promise<{
+  async bind(input: BindMutationInput): Promise<{
     previousTeamName: string | null;
     previousServingTeamName: string | null;
     rootMessageId: string | null;
+    unmentionedCooldownMs?: number;
+    unmentionedCooldownChanged?: boolean;
     groupAccessTransition?: {
       previous: GroupGateOverrides;
       next: GroupGateOverrides;
     };
   }> {
-    if (input.groupAccess !== undefined && input.target.kind !== 'group') {
+    if (
+      (input.groupAccess !== undefined ||
+        input.unmentionedCooldownMs !== undefined) &&
+      input.target.kind !== 'group'
+    ) {
       throw new PublicInvokeFailure(
-        'trust_group and require_mention apply only to whole-group bindings (omit thread_id).',
+        'trust_group, require_mention, and unmentioned_cooldown_ms apply only to whole-group bindings (omit thread_id).',
       );
     }
-    const displaced: {
-      teamName: string | null;
-      servingTeamName: string | null;
-    } = { teamName: null, servingTeamName: null };
-    const committed: {
-      rootMessageId: string | null;
-      groupAccessTransition?: {
-        previous: GroupGateOverrides;
-        next: GroupGateOverrides;
-      };
-    } = {
-      rootMessageId: null,
-    };
+    if (
+      input.unmentionedCooldownMs !== undefined &&
+      input.unmentionedCooldownMs !== null &&
+      !isValidUnmentionedCooldownMs(input.unmentionedCooldownMs)
+    ) {
+      throw new PublicInvokeFailure(
+        `unmentioned_cooldown_ms must be an integer between 0 and ${MAX_UNMENTIONED_COOLDOWN_MS}, or null.`,
+      );
+    }
+    let outcome!: BindMutationOutcome;
     await updateRoutingDocument(this.store, this.opts.stateDir, (document) => {
-      const key = targetKey(input.target);
-      displaced.servingTeamName =
-        boundPlan(document.bindings, input.target)?.teamName ?? null;
-      const now = Date.now();
-      if (
-        input.target.kind === 'group' &&
-        document.spaces.some(
-          (row) => row.container_chat_id === input.target.chatId,
-        )
-      ) {
-        throw new PublicInvokeFailure(
-          'This Feishu chat is a Collaboration Space, which gives each of ' +
-            'its topics its own Team. Binding the chat itself would take ' +
-            'over every topic in it and stop new ones from getting a Team. ' +
-            'Bind a chat that is not a Collaboration Space.',
-        );
-      }
-      if (
-        input.forbidOtherTeamTopicsInChat === true &&
-        input.target.kind === 'group' &&
-        document.bindings.some(
-          (row) =>
-            row.target.kind === 'topic' &&
-            row.target.chat_id === input.target.chatId &&
-            row.team_name !== input.teamName,
-        )
-      ) {
-        throw new PublicInvokeFailure(
-          'This Feishu chat has topic bindings owned by another Team. ' +
-            'Ask the Dispatcher to apply whole-group access options here.',
-        );
-      }
-      const existing = document.bindings.find(
-        (row) => targetKey(fromRecord(row.target)) === key,
-      );
-      if (
-        input.requireOwner !== undefined &&
-        ((existing !== undefined &&
-          existing.team_name !== input.requireOwner) ||
-          (displaced.servingTeamName !== null &&
-            displaced.servingTeamName !== input.requireOwner))
-      ) {
-        throw new PublicInvokeFailure(
-          'This Feishu conversation is already routed to another Team. ' +
-            'Ask the Dispatcher to move it.',
-        );
-      }
-      const prevAccess: GroupGateOverrides =
-        input.target.kind === 'group' && existing !== undefined
-          ? {
-              ...(existing.trust_group === true ? { trustGroup: true } : {}),
-              ...(existing.require_mention !== undefined
-                ? { requireMention: existing.require_mention }
-                : {}),
-            }
-          : {};
-      if (existing !== undefined) {
-        displaced.teamName = existing.team_name;
-        const rootMessageId = input.rootMessageId ?? existing.root_message_id;
-        const sameTeam = existing.team_name === input.teamName;
-        const nextAccess = resolveBindingGroupAccess(
-          sameTeam ? existing : undefined,
-          input.groupAccess,
-        );
-        if (
-          input.target.kind === 'group' &&
-          ((prevAccess.trustGroup === true) !==
-            (nextAccess.trustGroup === true) ||
-            prevAccess.requireMention !== nextAccess.requireMention)
-        ) {
-          committed.groupAccessTransition = {
-            previous: prevAccess,
-            next: nextAccess,
-          };
-        }
-        committed.rootMessageId = rootMessageId;
-        const nextTrust = nextAccess.trustGroup === true ? true : undefined;
-        const nextMention = nextAccess.requireMention;
-        if (
-          existing.team_name === input.teamName &&
-          existing.display === input.display &&
-          existing.space_id === input.spaceId &&
-          existing.root_message_id === rootMessageId &&
-          existing.trust_group === nextTrust &&
-          existing.require_mention === nextMention
-        ) {
-          return false;
-        }
-        existing.team_name = input.teamName;
-        existing.display = input.display;
-        existing.space_id = input.spaceId;
-        existing.root_message_id = rootMessageId;
-        if (nextTrust === true) existing.trust_group = true;
-        else delete existing.trust_group;
-        if (nextMention !== undefined) existing.require_mention = nextMention;
-        else delete existing.require_mention;
-        existing.updated_at = now;
-        return true;
-      }
-      const nextAccess = resolveBindingGroupAccess(
-        undefined,
-        input.groupAccess,
-      );
-      if (
-        input.target.kind === 'group' &&
-        (nextAccess.trustGroup === true ||
-          nextAccess.requireMention !== undefined)
-      ) {
-        committed.groupAccessTransition = {
-          previous: prevAccess,
-          next: nextAccess,
-        };
-      }
-      committed.rootMessageId = input.rootMessageId;
-      document.bindings.push({
-        target: toRecord(input.target),
-        display: input.display,
-        team_name: input.teamName,
-        space_id: input.spaceId,
-        root_message_id: input.rootMessageId,
-        ...(nextAccess.trustGroup === true ? { trust_group: true } : {}),
-        ...(nextAccess.requireMention !== undefined
-          ? { require_mention: nextAccess.requireMention }
-          : {}),
-        created_at: now,
-        updated_at: now,
-      });
-      return true;
+      outcome = applyBindMutation(document, input, Date.now());
+      return outcome.changed;
     });
     return {
-      previousTeamName: displaced.teamName,
-      previousServingTeamName: displaced.servingTeamName,
-      rootMessageId: committed.rootMessageId,
-      ...(committed.groupAccessTransition !== undefined
-        ? { groupAccessTransition: committed.groupAccessTransition }
+      previousTeamName: outcome.previousTeamName,
+      previousServingTeamName: outcome.previousServingTeamName,
+      rootMessageId: outcome.rootMessageId,
+      ...(outcome.unmentionedCooldownMs !== undefined
+        ? { unmentionedCooldownMs: outcome.unmentionedCooldownMs }
+        : {}),
+      ...(outcome.unmentionedCooldownChanged
+        ? { unmentionedCooldownChanged: true }
+        : {}),
+      ...(outcome.groupAccessTransition !== undefined
+        ? { groupAccessTransition: outcome.groupAccessTransition }
         : {}),
     };
   }
@@ -841,61 +722,4 @@ export class FeishuRouting {
   listSpaces(): readonly FeishuSpaceRecord[] {
     return this.store.current.spaces;
   }
-}
-
-/** Resolve against the document being read or committed, including inheritance. */
-function boundPlan(
-  bindings: readonly FeishuBindingRecord[],
-  target: FeishuTarget,
-): FeishuRoutingPlanBound | null {
-  for (const candidate of resolutionChain(target)) {
-    const key = targetKey(candidate);
-    const binding = bindings.find(
-      (row) => targetKey(fromRecord(row.target)) === key,
-    );
-    if (binding !== undefined) {
-      return { kind: 'bound', teamName: binding.team_name, matched: candidate };
-    }
-  }
-  return null;
-}
-
-function resolveBindingGroupAccess(
-  existingForSameTeam: FeishuBindingRecord | undefined,
-  patch: FeishuGroupAccessPatch | undefined,
-): GroupGateOverrides {
-  const trustGroup =
-    patch?.trustGroup === undefined
-      ? existingForSameTeam?.trust_group === true
-        ? true
-        : undefined
-      : patch.trustGroup
-        ? true
-        : undefined;
-  const requireMention =
-    patch?.requireMention === undefined
-      ? existingForSameTeam?.require_mention
-      : patch.requireMention === null
-        ? undefined
-        : patch.requireMention;
-  return {
-    ...(trustGroup === true ? { trustGroup: true } : {}),
-    ...(requireMention !== undefined ? { requireMention } : {}),
-  };
-}
-
-function toRecord(target: FeishuTarget): FeishuTargetRecord {
-  return {
-    kind: target.kind,
-    chat_id: target.chatId,
-    ...(target.threadId !== undefined ? { thread_id: target.threadId } : {}),
-  };
-}
-
-function fromRecord(record: FeishuTargetRecord): FeishuTarget {
-  return {
-    kind: record.kind,
-    chatId: record.chat_id,
-    ...(record.thread_id !== undefined ? { threadId: record.thread_id } : {}),
-  };
 }

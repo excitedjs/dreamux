@@ -30,6 +30,7 @@ import {
   type TransactionalStore,
 } from '@excitedjs/dreamux-utils';
 
+import { isValidUnmentionedCooldownMs } from '../inbound/unmentioned-batcher.js';
 import {
   FEISHU_ROUTING_DOCUMENT_VERSION,
   emptyRoutingDocument,
@@ -222,10 +223,10 @@ function validatedCotPreferences(
 }
 
 /**
- * `root_message_id`, `trust_group`, and `require_mention` are optional
- * binding-row fields a released build may not have written. Absent loses no
- * fact; present with the wrong type (or access overrides on a non-`group`
- * target) fails loud as corruption.
+ * `root_message_id`, `trust_group`, `require_mention`, and
+ * `unmentioned_cooldown_ms` are optional binding-row fields a released build
+ * may not have written. Absent loses no fact; present with the wrong type (or
+ * whole-group overrides on a non-`group` target) fails loud as corruption.
  *
  * This is also the write projection: it copies out only `FeishuBindingRecord`'s
  * own fields, so a row still carrying a retired field (for example a previous
@@ -240,6 +241,7 @@ function validatedBinding(
   const rawRoot = rawRow['root_message_id'];
   const rawTrust = rawRow['trust_group'];
   const rawMention = rawRow['require_mention'];
+  const rawCooldown = rawRow['unmentioned_cooldown_ms'];
   const isGroup = row.target?.kind === 'group';
   if (
     typeof row.team_name !== 'string' ||
@@ -247,7 +249,10 @@ function validatedBinding(
       rawRoot !== null &&
       typeof rawRoot !== 'string') ||
     (rawTrust !== undefined && (typeof rawTrust !== 'boolean' || !isGroup)) ||
-    (rawMention !== undefined && (typeof rawMention !== 'boolean' || !isGroup))
+    (rawMention !== undefined &&
+      (typeof rawMention !== 'boolean' || !isGroup)) ||
+    (rawCooldown !== undefined &&
+      (!isValidUnmentionedCooldownMs(rawCooldown) || !isGroup))
   ) {
     throw new Error(`${path}: a binding row is malformed. ${INCOMPATIBLE}`);
   }
@@ -259,6 +264,9 @@ function validatedBinding(
     root_message_id: (rawRoot as string | null | undefined) ?? null,
     ...(rawTrust === true ? { trust_group: true } : {}),
     ...(typeof rawMention === 'boolean' ? { require_mention: rawMention } : {}),
+    ...(typeof rawCooldown === 'number'
+      ? { unmentioned_cooldown_ms: rawCooldown }
+      : {}),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };

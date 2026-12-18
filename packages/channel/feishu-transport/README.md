@@ -5,7 +5,7 @@ place that imports the Feishu SDK.
 
 ## Scope
 
-- **transport** — connect / receive / send / `addReaction` /
+- **transport** — connect / receive / send / `addReaction` / optional `removeReaction` /
   chain-of-thought message I/O / `getChatMode` / `fetchDocMeta` /
   `resolveWikiNode` / `fetchDocCommentText` / bot open_id resolution / auth via
   the `@larksuiteoapi/node-sdk` SDK, plus the serialized message-`content`
@@ -29,7 +29,8 @@ on `transport.start(routes)`; inbound events are parsed on arrival and projected
 into the `parse/`-normalized shapes before being forwarded.
 
 Outbound and lookup calls (`transport.send`, `transport.addReaction`,
-`transport.cot`, `transport.getChatMode`, `transport.fetchDocMeta`,
+`transport.removeReaction`, `transport.cot`, `transport.getChatMode`,
+`transport.fetchDocMeta`,
 `transport.resolveWikiNode`, `transport.fetchDocCommentText`,
 `transport.downloadMessageResource`) are thin wrappers around the corresponding
 Lark SDK endpoints. They accept platform-native

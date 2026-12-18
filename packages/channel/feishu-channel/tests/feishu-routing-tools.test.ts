@@ -528,13 +528,15 @@ describe.each([dispatcher, teamLeader])('$kind binding receipts', (caller) => {
     });
   });
 
-  it('refuses trust_group or require_mention on topic-only binds without calling bindChannel', async () => {
+  it('refuses trust_group, require_mention, or unmentioned_cooldown_ms on topic-only binds without calling bindChannel', async () => {
     const session = fakeSession();
     const spy = vi.spyOn(session.bindings, 'bindChannel');
     for (const extra of [
       { trust_group: true },
       { require_mention: false },
       { require_mention: null },
+      { unmentioned_cooldown_ms: 10_000 },
+      { unmentioned_cooldown_ms: null },
     ]) {
       const result = await mcpFor(session).invoke(
         {
@@ -552,6 +554,92 @@ describe.each([dispatcher, teamLeader])('$kind binding receipts', (caller) => {
         ok: false,
         message: expect.stringContaining('whole-group bindings'),
       });
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('forwards optional unmentioned_cooldown_ms (int/null), validates bounds, and formats summary', async () => {
+    const session = fakeSession();
+    const spy = vi.spyOn(session.bindings, 'bindChannel').mockResolvedValue({
+      team_name: 'my-team',
+      previous_team_name: null,
+      unmentioned_cooldown_ms: 15_000,
+      effective_unmentioned_cooldown_ms: 15_000,
+    });
+    const setRes = await mcpFor(session).invoke(
+      {
+        name: 'bind_channel',
+        arguments: {
+          chat_id: 'oc_target',
+          ...(caller.kind === 'dispatcher' ? { team_name: 'my-team' } : {}),
+          unmentioned_cooldown_ms: 15_000,
+        },
+      },
+      context,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: { kind: 'group', chatId: 'oc_target' },
+        teamName: 'my-team',
+        unmentionedCooldownMs: 15_000,
+        ...(caller.kind === 'team_leader'
+          ? { forbidOtherTeamTopicsInChat: true }
+          : {}),
+      }),
+    );
+    expect(setRes).toMatchObject({
+      ok: true,
+      value: {
+        unmentioned_cooldown_ms: 15_000,
+        effective_unmentioned_cooldown_ms: 15_000,
+      },
+      text: expect.stringContaining(
+        'Unmentioned cooldown: 15000ms (effective=15000ms).',
+      ),
+    });
+
+    spy.mockResolvedValueOnce({
+      team_name: 'my-team',
+      previous_team_name: 'my-team',
+      unmentioned_cooldown_ms: 'inherit',
+      effective_unmentioned_cooldown_ms: 60_000,
+    });
+    const clearRes = await mcpFor(session).invoke(
+      {
+        name: 'bind_channel',
+        arguments: {
+          chat_id: 'oc_target',
+          ...(caller.kind === 'dispatcher' ? { team_name: 'my-team' } : {}),
+          unmentioned_cooldown_ms: null,
+        },
+      },
+      context,
+    );
+    expect(clearRes).toMatchObject({
+      ok: true,
+      value: {
+        unmentioned_cooldown_ms: 'inherit',
+        effective_unmentioned_cooldown_ms: 60_000,
+      },
+      text: expect.stringContaining(
+        'Unmentioned cooldown: inherit (effective=60000ms).',
+      ),
+    });
+
+    spy.mockClear();
+    for (const bad of [-1, 1.5, 2_147_483_648, '1000']) {
+      const badRes = await mcpFor(session).invoke(
+        {
+          name: 'bind_channel',
+          arguments: {
+            chat_id: 'oc_target',
+            ...(caller.kind === 'dispatcher' ? { team_name: 'my-team' } : {}),
+            unmentioned_cooldown_ms: bad,
+          },
+        },
+        context,
+      );
+      expect(badRes).toMatchObject({ ok: false });
     }
     expect(spy).not.toHaveBeenCalled();
   });

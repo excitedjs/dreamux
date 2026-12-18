@@ -98,6 +98,14 @@ type FeishuOutboundRouting = Pick<
   'spaceForContainer' | 'topicBindingsFor' | 'fillTopicRoot'
 >;
 
+export interface FeishuReplySentNotice {
+  readonly chatId: string;
+  readonly replyToMessageId: string | undefined;
+  /** True only when the caller explicitly named a `message_id` to reply under. */
+  readonly explicitReply: boolean;
+  readonly teamName: string | null;
+}
+
 export interface FeishuOutboundOptions {
   readonly bot: FeishuBot;
   readonly log: DreamuxLogger;
@@ -106,6 +114,8 @@ export interface FeishuOutboundOptions {
   /** This handle's session lifecycle; a send after it ends aborts. */
   readonly lifecycle: FeishuLifecycle;
   readonly routing: FeishuOutboundRouting;
+  /** Optional observer called once a visible reply lands in a conversation. */
+  readonly onReplySent?: (notice: FeishuReplySentNotice) => void;
 }
 
 export class FeishuOutbound {
@@ -239,6 +249,7 @@ export class FeishuOutbound {
     messageType?: FeishuTextMessageType;
     artifacts?: readonly string[];
   }): Promise<{ messages: readonly FeishuSentMessage[] }> {
+    const explicitReply = input.messageId !== undefined;
     const target = this.resolveTarget(
       {
         chatId: input.chatId,
@@ -289,6 +300,15 @@ export class FeishuOutbound {
           : { messageType: input.messageType },
       );
       messages.push(...result.messages);
+      if (messages.length > 0) {
+        this.opts.onReplySent?.({
+          chatId: target.chatId,
+          replyToMessageId: target.replyToMessageId,
+          explicitReply,
+          teamName:
+            input.sender.kind === 'agent' ? input.sender.teamName : null,
+        });
+      }
       for (const file of files) {
         failedPart = `artifact ${file.path}`;
         const sent = await this.opts.bot.sendFile(target, file.key);
@@ -304,7 +324,18 @@ export class FeishuOutbound {
         },
         'feishu send failed',
       );
-      if (err instanceof FeishuPartialSendError) messages.push(...err.messages);
+      if (err instanceof FeishuPartialSendError) {
+        messages.push(...err.messages);
+        if (messages.length > 0) {
+          this.opts.onReplySent?.({
+            chatId: target.chatId,
+            replyToMessageId: target.replyToMessageId,
+            explicitReply,
+            teamName:
+              input.sender.kind === 'agent' ? input.sender.teamName : null,
+          });
+        }
+      }
       if (messages.length === 0) throw err;
       const failure = err instanceof FeishuPartialSendError ? err.cause : err;
       throw new PublicInvokeFailure(
@@ -368,6 +399,7 @@ export class FeishuOutbound {
     mode?: 'inbound' | 'background';
   }): Promise<{ messages: readonly FeishuSentMessage[] }> {
     this.opts.lifecycle.assertLive();
+    const explicitReply = input.target.replyToMessageId !== undefined;
     const target = this.resolveTarget(input.target, input.sender);
     let result: FeishuSendResult;
     try {
@@ -392,6 +424,12 @@ export class FeishuOutbound {
     }
     this.opts.lifecycle.assertLive();
     if (input.mode !== 'background') {
+      this.opts.onReplySent?.({
+        chatId: target.chatId,
+        replyToMessageId: target.replyToMessageId,
+        explicitReply,
+        teamName: input.sender.kind === 'agent' ? input.sender.teamName : null,
+      });
       this.opts.log.info(
         {
           dispatcher_id: this.opts.dispatcherId,

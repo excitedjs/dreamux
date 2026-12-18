@@ -302,6 +302,8 @@ export interface FeishuTransport {
   /** Optional best-effort lookup of a chat's current Feishu name. */
   resolveChatName?(chatId: string): Promise<string | undefined>;
   addReaction(messageId: string, emoji: string): Promise<string>;
+  /** Optional reaction removal; custom transports that omit it degrade fail-open. */
+  removeReaction?(messageId: string, reactionId: string): Promise<void>;
   /** Repaint an already-sent card in place, by message id. */
   editCard(messageId: string, card: unknown): Promise<void>;
   fetchDocMeta(
@@ -545,6 +547,12 @@ export function createFeishuTransport(
         data: { reaction_type: { emoji_type: emoji } },
       });
       return res.data?.reaction_id ?? '';
+    },
+
+    async removeReaction(messageId: string, reactionId: string): Promise<void> {
+      await client.im.messageReaction.delete({
+        path: { message_id: messageId, reaction_id: reactionId },
+      });
     },
 
     async editCard(messageId: string, card: unknown): Promise<void> {

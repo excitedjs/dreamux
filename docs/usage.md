@@ -55,7 +55,8 @@ single topic or when setting whole-group binding options. Direct messages cannot
 be bound to a Team.
 
 When binding a **whole group** through `bind_channel` (available to both the
-Dispatcher and a TeamLeader binding itself), you can pass two optional settings:
+Dispatcher and a TeamLeader binding itself), you can pass three optional
+settings:
 
 - `trust_group` (`boolean`): `true` lets ordinary human members in that group
   interact without individual `allow_users` entries or pairing (subject to
@@ -67,11 +68,17 @@ Dispatcher and a TeamLeader binding itself), you can pass two optional settings:
   the override so the group inherits `access.json`. Receiving unmentioned group
   messages on Feishu requires the app to hold the `im:message.group_msg`
   permission on Feishu Open Platform.
+- `unmentioned_cooldown_ms` (`integer | null`): overrides the minimum interval
+  (in milliseconds, `0`–`2147483647`) between consecutive automatic flushes of
+  unmentioned human group messages for this group (`0` disables cooldown while
+  keeping the 5s burst debounce); `null` clears the binding override so the
+  group inherits channel config `unmentioned_cooldown_ms` (default `60000`).
 
 When `require_mention` is `false`:
 - Unmentioned ordinary human group messages are aggregated and throttled per
   conversation (5s quiet-window debounce, 15s max-wait, 60s default cooldown
-  overridable via `unmentioned_cooldown_ms`, max 20 messages / 24,000 chars) and
+  overridable globally in channel config or per group via
+  `bind_channel.unmentioned_cooldown_ms`, max 20 messages / 24,000 chars) and
   include a reminder instructing the model to stay silent unless a reply is
   genuinely needed. An arriving `@-mention` flushes buffered messages into that
   single turn immediately.
@@ -79,25 +86,32 @@ When `require_mention` is `false`:
   never auto-provision Teams or flood the Dispatcher; bound topics (exact or
   inherited from a whole-group binding) aggregate per topic.
 - A Team bound to a `require_mention: false` group defaults its COT progress
-  cards to **off** until toggled with `/cot on`. When enabled with `/cot on`
-  (or for Teams with whole-group `trust_group: true`), COT cards use an
-  allowlisted public progress projection (opening status, public tool labels
-  with `Completed`/`Failed`, compaction/interrupt/token-usage summaries, and
-  automated notice labels) and never emit private reasoning, raw tool
-  arguments/results/summaries, raw assistant text, or raw error reasons.
+  cards to **off** until toggled with `/cot on`. Whenever a Team's COT cards are
+  **off** (default or via `/cot off`), explicit `@-mentioned` messages show an
+  automatic `Get` → `OnIt` reaction receipt (cleared on targeted reply — or on
+  a Team reply omitting `message_id` for settled `OnIt` and uncertain `Get`
+  receipts while keeping still-in-flight pre-admission `Get` intact — proven
+  non-turn submission, `/cot on`, or Team/session close),
+  while unmentioned batches stay reaction-free.
+  When enabled with `/cot on` (or for Teams with whole-group `trust_group: true`),
+  COT cards use an allowlisted public progress projection (opening status,
+  public tool labels with `Completed`/`Failed`, compaction/interrupt/token-usage
+  summaries, and automated notice labels) and never emit private reasoning, raw
+  tool arguments/results/summaries, raw assistant text, or raw error reasons.
 - Peer bots, `/introduce`, and group slash commands (including `/cot`) continue
   to require their normal `@-mention` and sender-authorization rules.
 
 These options belong to the whole-group binding itself: rebinding a group to a
-**different Team** without passing `trust_group` or `require_mention` resets
-both to defaults rather than inheriting the previous Team's settings, and
-unbinding or dissolving the Team removes them without modifying manual
-`access.json` entries. Topic-only binds refuse both options; whole-group
-overrides apply to the group, topics inheriting it, and exact topics owned by
-the **same Team** (never to another Team's exact topic binding in the same
-chat), and TeamLeader whole-group binds with access options are refused when
-another Team owns an exact topic in that chat. TeamLeader topic binds remain
-restricted to unbound topics or topics already owned by the calling Team.
+**different Team** without passing `trust_group`, `require_mention`, or
+`unmentioned_cooldown_ms` resets all three to defaults rather than inheriting
+the previous Team's settings, and unbinding or dissolving the Team removes them
+without modifying manual `access.json` entries. Topic-only binds refuse all
+three options; whole-group overrides apply to the group, topics inheriting it,
+and exact topics owned by the **same Team** (never to another Team's exact topic
+binding in the same chat), and TeamLeader whole-group binds with these options
+are refused when another Team owns an exact topic in that chat. TeamLeader topic
+binds remain restricted to unbound topics or topics already owned by the calling
+Team.
 
 **Unbinding and dissolving are different.** Unbinding removes a route and leaves
 the Team alive. Dissolving closes the Team and removes its bindings. A dissolved

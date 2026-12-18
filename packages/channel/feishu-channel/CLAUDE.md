@@ -27,14 +27,15 @@ never on `@excitedjs/dreamux` core.
   with another Team's exact topic, while topic binds and `unbind_channel`
   remain restricted to unbound or self-owned routes via `requireOwner`) —
   because the catalog a caller is offered _is_ the authorization. Both
-  `bind_channel` definitions accept optional whole-group `trust_group` and
-  `require_mention` overrides (refused on topic-only binds and refused when
-  loosening under `group.policy: "block"`), stored on the binding row itself
-  and applied to targets matching the whole-group binding or exact topics owned
-  by the same Team (never onto another Team's exact topic bindings), so
-  rebinding to a different Team without passing them
-  resets both to defaults rather than inheriting the previous Team's settings,
-  and unbinding or Team dissolution removes them without touching `access.json`.
+  `bind_channel` definitions accept optional whole-group `trust_group`,
+  `require_mention`, and `unmentioned_cooldown_ms` overrides (refused on
+  topic-only binds; access-loosening patches are refused under
+  `group.policy: "block"`), stored on the binding row itself and applied to
+  targets matching the whole-group binding or exact topics owned by the same
+  Team (never onto another Team's exact topic bindings), so rebinding to a
+  different Team without passing them resets them to defaults rather than
+  inheriting the previous Team's settings, and unbinding or Team dissolution
+  removes them without touching `access.json`.
   The document tools need no second definition for the same reason: none of them
   takes a recipient, so the caller is the recipient and can reach nobody else's
   rows. Core owns only the stdio transport; see Boundaries.
@@ -70,12 +71,21 @@ never on `@excitedjs/dreamux` core.
   with whole-group `trust_group: true`), `FeishuCotAdapter` uses an allowlisted
   `public_progress` projection that omits private reasoning, raw tool
   arguments/results/summaries, raw assistant text, raw input content, and raw
-  turn-end reasons. `/bind` and `/cot` reject unsupported flags and extra
-  arguments before mutating state. Unmentioned ordinary human group messages
-  under effective `require_mention: false` are aggregated/throttled per
-  conversation by `FeishuUnmentionedGroupBatcher` (`unmentioned_cooldown_ms`
-  default `60000` ms) with `UNMENTIONED_GROUP_CHANNEL_REMINDER`, while unbound
-  topics drop unmentioned messages (`group_unbound_topic_not_mentioned`).
+  turn-end reasons. When a Team's effective COT mode is `off`, explicit
+  `@-mentioned` group messages use `FeishuInboundReactions` (`Get` → `OnIt`
+  add-then-cancel, cleared on targeted `message_id` reply, on a Team reply
+  omitting `message_id` for settled `OnIt` / uncertain `Get` receipts while
+  preserving still-in-flight pre-admission `Get`, on proven non-turn submission,
+  `/cot on`, Team close, or session close — see `.agents/domains/channel.md` —
+  leaving standing reminders unchanged and unmentioned batches
+  reaction-free).
+  `/bind` and `/cot` reject unsupported flags and extra arguments before
+  mutating state. Unmentioned ordinary human group messages under effective
+  `require_mention: false` are aggregated/throttled per conversation by
+  `FeishuUnmentionedGroupBatcher` (`unmentioned_cooldown_ms` default `60000` ms,
+  overridable per whole-group binding) with `UNMENTIONED_GROUP_CHANNEL_REMINDER`,
+  while unbound topics drop unmentioned messages
+  (`group_unbound_topic_not_mentioned`).
 - Normalize inbound Feishu content into agent-facing channel results.
 - Own document-comment delivery: one submission per subscriber, fanned out
   concurrently. The event payload carries no text, so a delivered event reads
