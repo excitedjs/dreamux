@@ -88,16 +88,22 @@ describe('flowchart source preservation', () => {
   });
 
   it('keeps the original message and terminates when the worker exceeds its deadline', async () => {
-    vi.useFakeTimers();
     const upload = vi.fn();
     const fallbacks: FlowchartFallbackInfo[] = [];
     const terminate = vi.fn();
-    worker.mockImplementationOnce(() =>
-      Object.assign(new EventEmitter(), { terminate }),
-    );
+    let workerStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      workerStarted = resolve;
+    });
+    worker.mockImplementationOnce(() => {
+      vi.useFakeTimers();
+      workerStarted();
+      return Object.assign(new EventEmitter(), { terminate });
+    });
     const pending = inlineFlowcharts(diagram, upload, (info) =>
       fallbacks.push(info),
     );
+    await started;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await pending).toBe(diagram);
     expect(terminate).toHaveBeenCalledOnce();
