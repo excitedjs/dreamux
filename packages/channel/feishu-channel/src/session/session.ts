@@ -222,9 +222,7 @@ export class FeishuChannelSession {
         this.teamCotMode(teamName, chatId) === 'off',
     });
     this.unmentionedBatcher = new FeishuUnmentionedGroupBatcher({
-      ...(opts.unmentionedCooldownMs !== undefined
-        ? { cooldownMs: opts.unmentionedCooldownMs }
-        : {}),
+      cooldownMs: opts.unmentionedCooldownMs,
       onFlush: (batch, handle) => {
         if (!this.lifecycle.isLive()) return;
         const last = batch.events[batch.events.length - 1];
@@ -248,9 +246,7 @@ export class FeishuChannelSession {
       cot: this.cot,
       commands: this.commands,
       access: this.access,
-      ...(opts.unmentionedCooldownMs !== undefined
-        ? { defaultUnmentionedCooldownMs: opts.unmentionedCooldownMs }
-        : {}),
+      defaultUnmentionedCooldownMs: opts.unmentionedCooldownMs,
       onRouteChanged: (chatId) => this.unmentionedBatcher.clearChat(chatId),
       onCooldownChanged: (chatId, teamName, effectiveCooldownMs) =>
         this.unmentionedBatcher.updateChatCooldown(

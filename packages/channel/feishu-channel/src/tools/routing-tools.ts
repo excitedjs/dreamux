@@ -180,17 +180,20 @@ function parseWholeGroupOptions(
       'trust_group, require_mention, and unmentioned_cooldown_ms apply only to whole-group bindings (omit thread_id).',
     );
   }
-  return {
-    ...(hasGroupAccess
-      ? {
-          groupAccess: {
-            ...(trustGroup !== undefined ? { trustGroup } : {}),
-            ...(requireMention !== undefined ? { requireMention } : {}),
-          },
-        }
-      : {}),
-    ...(unmentionedCooldownMs !== undefined ? { unmentionedCooldownMs } : {}),
-  };
+  const options: {
+    groupAccess?: FeishuGroupAccessPatch;
+    unmentionedCooldownMs?: number | null;
+  } = {};
+  if (hasGroupAccess) {
+    const patch: { trustGroup?: boolean; requireMention?: boolean | null } = {};
+    if (trustGroup !== undefined) patch.trustGroup = trustGroup;
+    if (requireMention !== undefined) patch.requireMention = requireMention;
+    options.groupAccess = patch;
+  }
+  if (unmentionedCooldownMs !== undefined) {
+    options.unmentionedCooldownMs = unmentionedCooldownMs;
+  }
+  return options;
 }
 
 const targetProperties = {

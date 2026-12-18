@@ -35,10 +35,10 @@ export interface BindMutationInput {
   readonly display: string | null;
   readonly spaceId: string | null;
   readonly rootMessageId: string | null;
-  readonly requireOwner?: string;
-  readonly forbidOtherTeamTopicsInChat?: boolean;
-  readonly groupAccess?: FeishuGroupAccessPatch;
-  readonly unmentionedCooldownMs?: number | null;
+  readonly requireOwner?: string | undefined;
+  readonly forbidOtherTeamTopicsInChat?: boolean | undefined;
+  readonly groupAccess?: FeishuGroupAccessPatch | undefined;
+  readonly unmentionedCooldownMs?: number | null | undefined;
 }
 
 export interface BindMutationOutcome {

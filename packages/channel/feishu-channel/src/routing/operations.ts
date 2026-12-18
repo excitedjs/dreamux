@@ -94,7 +94,7 @@ export interface FeishuBindingOperationsOptions {
     | 'groupAccessSnapshot'
     | 'groupRequireMentionIfLoaded'
   >;
-  readonly defaultUnmentionedCooldownMs?: number;
+  readonly defaultUnmentionedCooldownMs?: number | undefined;
   readonly onRouteChanged?: (chatId: string) => void;
   readonly onCooldownChanged?: (
     chatId: string,
@@ -209,18 +209,10 @@ export class FeishuBindingOperations {
       display: input.display,
       spaceId: null,
       rootMessageId: null,
-      ...(input.requireOwner !== undefined
-        ? { requireOwner: input.requireOwner }
-        : {}),
-      ...(input.forbidOtherTeamTopicsInChat === true
-        ? { forbidOtherTeamTopicsInChat: true }
-        : {}),
-      ...(input.groupAccess !== undefined
-        ? { groupAccess: input.groupAccess }
-        : {}),
-      ...(input.unmentionedCooldownMs !== undefined
-        ? { unmentionedCooldownMs: input.unmentionedCooldownMs }
-        : {}),
+      requireOwner: input.requireOwner,
+      forbidOtherTeamTopicsInChat: input.forbidOtherTeamTopicsInChat,
+      groupAccess: input.groupAccess,
+      unmentionedCooldownMs: input.unmentionedCooldownMs,
     });
     const committedOverrides =
       target.kind === 'group'

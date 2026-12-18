@@ -518,22 +518,13 @@ async function restoreDrainedIfEligible(
   const eligible = await filterAuthorizedUnmentioned(h, drained.events, target);
   if (eligible.length === 0) return;
   if (h.delivery.boundTeamName(target) !== drained.expectedTeamName) return;
-  const resolvedCooldownMs =
-    h.unmentionedCooldownMsForTarget !== undefined
-      ? h.unmentionedCooldownMsForTarget(target)
-      : drained.cooldownMs;
+  const cooldownMs = h.unmentionedCooldownMsForTarget
+    ? h.unmentionedCooldownMsForTarget(target)
+    : drained.cooldownMs;
   h.unmentionedBatcher.restore(target, {
-    expectedTeamName: drained.expectedTeamName,
+    ...drained,
     events: eligible,
-    ...(drained.entries !== undefined ? { entries: drained.entries } : {}),
-    ...(resolvedCooldownMs !== undefined
-      ? { cooldownMs: resolvedCooldownMs }
-      : {}),
-    ...(drained.previousFlushAt !== undefined
-      ? { previousFlushAt: drained.previousFlushAt }
-      : {}),
-    ...(drained.drainId !== undefined ? { drainId: drained.drainId } : {}),
-    omittedCount: drained.omittedCount,
+    cooldownMs,
   });
 }
 
