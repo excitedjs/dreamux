@@ -204,6 +204,28 @@ reported blurry/low-resolution inline Mermaid images.
   exact 3-node diagram), visually inspected before (`952 × 168`) and after
   (`1904 × 336`) PNGs, and re-ran full local Rush, KB, and diff checks.
 
+## Devbox review follow-up
+
+Addressed all findings from Devbox review `pullrequestreview-6410476224`:
+
+- **Frontmatter flowcharts (`discussion_r4977410139`)**: Replaced the regex
+  pre-filter in `flowcharts.ts` with a lazy `pele/core` `detectType` call (only
+  imported when a reply contains a closed top-level `mermaid` fence), so YAML
+  frontmatter flowcharts render cleanly while frontmatter non-flowcharts still
+  skip worker startup. Added unit and compiled-worker regression coverage.
+- **Sanitized fallback diagnostics & macOS CI (`discussion_r4977410146`)**:
+  Confirmed the macOS CI jobs in [Actions run 50293874225](https://github.com/excitedjs/dreamux/actions/runs/50293874225)
+  were cancelled by GitHub Actions after 15m queued due to macOS arm64 runner
+  capacity (never executed). Added sanitized fallback reason reporting
+  (`deadline`, `worker-error`, `render-null` + diagram count, zero diagram text
+  or raw parser errors) to `flowchartEdits`, wired to `FeishuOutbound` warning
+  logs and asserted in `flowcharts.test.ts` and `feishu-flowchart-worker.test.ts`.
+- **Scanner entropy simplification (`discussion_r4977410153`)**: Simplified
+  `scanMarkdownMedia` in `feishu-transport` to track only top-level token start
+  offsets (clamping each top-level end to `Math.min(nextStart, start + token.raw.length)`),
+  removing `extendLast`, the merge-mirroring overrides, the redundant `fenced`
+  set, and the duplicate top-level child dispatch.
+
 ## Knowledge closeout
 
 The unified Transport Markdown scanning/edit ownership and Channel rendering

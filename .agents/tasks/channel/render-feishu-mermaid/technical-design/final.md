@@ -48,11 +48,13 @@ keep the source when a diagram cannot be rendered.
    exact top-level block spans so omitted link reference definitions cannot skew
    either local image destinations or closed top-level fenced code blocks, and
    both sets are disjoint by construction. For agent replies, Channel filters
-   those closed top-level fences for standalone `mermaid` blocks containing
-   supported `flowchart` or `graph` syntax. Processing either replacement first
-   can expose code to the other scan, and splitting positioning across two
-   packages caused overlapping edits when a reference definition duplicated a
-   fence containing an image example.
+   closed top-level `mermaid` fences lazily with `pele/core`'s `detectType`
+   (pure JS, no diagram layout or rasterizer loaded) so YAML frontmatter,
+   leading comments and flowchart aliases match the pinned renderer without
+   spawning a worker for unsupported diagram families. Processing either
+   replacement first can expose code to the other scan, and splitting
+   positioning across two packages caused overlapping edits when a reference
+   definition duplicated a fence containing an image example.
 3. Load the renderer only for a matching flowchart. Use `pele/core` and
    `pele/diagrams/flowchart`. Disable links, image loading and direction
    changes. Do not supply icon, math or network resolvers. Keep the
@@ -74,7 +76,9 @@ keep the source when a diagram cannot be rendered.
    displays. If the local renderer fails, including a missing native binary,
    leave the affected block intact. Skip empty layouts and those that cannot
    fit within 4096 pixels per side and 8 million total pixels (~32 MiB RGBA)
-   at native 1x scale. Do not log diagram content or raw parser errors.
+   at native 1x scale. Do not log diagram content or raw parser errors; log
+   only a sanitized fallback reason (`deadline`, `worker-error`, or
+   `render-null`) and diagram count when rendering falls back to source.
 5. Upload each successful PNG through `bot.uploadImage`, followed by the
    original local images and artifacts before any message send. Apply all
    image and diagram edits together in source order through Transport's

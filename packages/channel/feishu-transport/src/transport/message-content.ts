@@ -306,59 +306,42 @@ export function scanMarkdownMedia(body: string): MarkdownMediaSources {
   }
   offsets.push(body.length);
 
-  const spans = new Map<Token, { start: number; end: number }>();
-  const fenced = new Set<Token>();
+  const starts = new Map<Token, number>();
   let topDepth = 0;
 
   class PositionedTokenizer extends Tokenizer {
-    private record<T extends Token | undefined>(
-      src: string,
-      token: T,
-      isFence = false,
-    ): T {
+    private record<T extends Token | undefined>(src: string, token: T): T {
       if (token !== undefined && topDepth === 0) {
-        const start = source.length - src.length;
-        spans.set(token, { start, end: start + token.raw.length });
-        if (isFence) fenced.add(token);
+        starts.set(token, source.length - src.length);
       }
       return token;
     }
 
-    private extendLast(src: string, rawLength: number): void {
-      const last = this.lexer.tokens.at(-1);
-      const span = last === undefined ? undefined : spans.get(last);
-      if (span !== undefined) {
-        span.end = source.length - src.length + rawLength;
+    private recordContainer<T extends Token | undefined>(
+      src: string,
+      parse: () => T,
+    ): T {
+      const start = topDepth === 0 ? source.length - src.length : -1;
+      topDepth += 1;
+      try {
+        const token = parse();
+        if (token !== undefined && start >= 0) starts.set(token, start);
+        return token;
+      } finally {
+        topDepth -= 1;
       }
     }
 
     override space(src: string) {
-      const token = super.space(src);
-      if (token !== undefined && topDepth === 0) {
-        if (token.raw.length === 1 && this.lexer.tokens.length > 0) {
-          this.extendLast(src, token.raw.length);
-        } else {
-          this.record(src, token);
-        }
-      }
-      return token;
+      return this.record(src, super.space(src));
     }
 
     override code(src: string) {
-      const token = super.code(src);
-      if (token !== undefined && topDepth === 0) {
-        const last = this.lexer.tokens.at(-1);
-        if (last?.type === 'paragraph' || last?.type === 'text') {
-          this.extendLast(src, token.raw.length);
-        } else {
-          this.record(src, token);
-        }
-      }
-      return token;
+      return this.record(src, super.code(src));
     }
 
     override fences(src: string) {
-      return this.record(src, super.fences(src), true);
+      return this.record(src, super.fences(src));
     }
 
     override heading(src: string) {
@@ -370,46 +353,15 @@ export function scanMarkdownMedia(body: string): MarkdownMediaSources {
     }
 
     override blockquote(src: string) {
-      const start = topDepth === 0 ? source.length - src.length : -1;
-      topDepth += 1;
-      try {
-        const token = super.blockquote(src);
-        if (token !== undefined && start >= 0) {
-          spans.set(token, { start, end: start + token.raw.length });
-        }
-        return token;
-      } finally {
-        topDepth -= 1;
-      }
+      return this.recordContainer(src, () => super.blockquote(src));
     }
 
     override list(src: string) {
-      const start = topDepth === 0 ? source.length - src.length : -1;
-      topDepth += 1;
-      try {
-        const token = super.list(src);
-        if (token !== undefined && start >= 0) {
-          spans.set(token, { start, end: start + token.raw.length });
-        }
-        return token;
-      } finally {
-        topDepth -= 1;
-      }
+      return this.recordContainer(src, () => super.list(src));
     }
 
     override html(src: string) {
       return this.record(src, super.html(src));
-    }
-
-    override def(src: string) {
-      const token = super.def(src);
-      if (token !== undefined && topDepth === 0) {
-        const last = this.lexer.tokens.at(-1);
-        if (last?.type === 'paragraph' || last?.type === 'text') {
-          this.extendLast(src, token.raw.length);
-        }
-      }
-      return token;
     }
 
     override table(src: string) {
@@ -425,16 +377,7 @@ export function scanMarkdownMedia(body: string): MarkdownMediaSources {
     }
 
     override text(src: string) {
-      const token = super.text(src);
-      if (token !== undefined && topDepth === 0) {
-        const last = this.lexer.tokens.at(-1);
-        if (last?.type === 'text') {
-          this.extendLast(src, token.raw.length);
-        } else {
-          this.record(src, token);
-        }
-      }
-      return token;
+      return this.record(src, super.text(src));
     }
   }
 
@@ -445,6 +388,24 @@ export function scanMarkdownMedia(body: string): MarkdownMediaSources {
 
   const images: LocalMarkdownImage[] = [];
   const fences: TopLevelFencedBlock[] = [];
+
+  function visitChildren(token: Token, from: number, to: number): void {
+    if (token.type === 'table') {
+      const table = token as Tokens.Table;
+      visit(
+        [
+          ...table.header.flatMap((cell) => cell.tokens),
+          ...table.rows.flatMap((row) => row.flatMap((cell) => cell.tokens)),
+        ],
+        from,
+        to,
+      );
+    } else if (token.type === 'list') {
+      visit(token.items, from, to);
+    } else if ('tokens' in token && Array.isArray(token.tokens)) {
+      visit(token.tokens, from, to);
+    }
+  }
 
   function visit(childTokens: Token[], start: number, end: number): void {
     let cursor = start;
@@ -468,32 +429,21 @@ export function scanMarkdownMedia(body: string): MarkdownMediaSources {
             suffix: destination.suffix,
           });
         }
-      } else if (token.type === 'table') {
-        const table = token as Tokens.Table;
-        visit(
-          [
-            ...table.header.flatMap((cell) => cell.tokens),
-            ...table.rows.flatMap((row) => row.flatMap((cell) => cell.tokens)),
-          ],
-          from,
-          to,
-        );
-      } else if (token.type === 'list') {
-        visit(token.items, from, to);
-      } else if ('tokens' in token && Array.isArray(token.tokens)) {
-        visit(token.tokens, from, to);
+      } else {
+        visitChildren(token, from, to);
       }
       if (located) cursor = to;
     }
   }
 
-  for (const token of tokens) {
-    const span = spans.get(token);
-    if (span === undefined) continue;
-    if (fenced.has(token) && token.type === 'code') {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    const start = starts.get(token);
+    if (start === undefined) continue;
+    if (token.type === 'code') {
       // marked accepts unclosed fences and closes fences with trailing spaces
-      // only. Include trailing spaces on the closing line in the replacement,
-      // leaving the line ending intact.
+      // only. Indented code starts with 4+ spaces or a tab, so the 0-3 space
+      // opening check excludes indented code without extra tracking.
       const raw = token.raw.replace(/\n+$/, '');
       const open = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
       const close = /\n {0,3}(`{3,}|~{3,}) *$/.exec(raw);
@@ -501,27 +451,17 @@ export function scanMarkdownMedia(body: string): MarkdownMediaSources {
         fences.push({
           lang: token.lang ?? '',
           text: token.text,
-          start: offsets[span.start]!,
-          end: offsets[span.start + raw.length]!,
+          start: offsets[start]!,
+          end: offsets[start + raw.length]!,
         });
       }
       continue;
     }
-    if (token.type === 'table') {
-      const table = token as Tokens.Table;
-      visit(
-        [
-          ...table.header.flatMap((cell) => cell.tokens),
-          ...table.rows.flatMap((row) => row.flatMap((cell) => cell.tokens)),
-        ],
-        span.start,
-        span.end,
-      );
-    } else if (token.type === 'list') {
-      visit(token.items, span.start, span.end);
-    } else if ('tokens' in token && Array.isArray(token.tokens)) {
-      visit(token.tokens, span.start, span.end);
-    }
+    const nextStart =
+      i + 1 < tokens.length
+        ? (starts.get(tokens[i + 1]!) ?? source.length)
+        : source.length;
+    visitChildren(token, start, Math.min(nextStart, start + token.raw.length));
   }
   return { images, fences };
 }

@@ -269,15 +269,30 @@ export class FeishuOutbound {
       // original Markdown so neither replacement can expose content to the other.
       const { images, fences } = scanMarkdownMedia(input.text);
       const edits = isReply
-        ? await flowchartEdits(input.text, fences, async (png) => {
-            try {
-              return await this.opts.bot.uploadImage(png);
-            } catch (err) {
-              throw new PublicInvokeFailure(
-                `Feishu flowchart upload failed: ${errorMessage(err)}`,
+        ? await flowchartEdits(
+            input.text,
+            fences,
+            async (png) => {
+              try {
+                return await this.opts.bot.uploadImage(png);
+              } catch (err) {
+                throw new PublicInvokeFailure(
+                  `Feishu flowchart upload failed: ${errorMessage(err)}`,
+                );
+              }
+            },
+            ({ reason, count }) => {
+              this.opts.log.warn(
+                {
+                  dispatcher_id: this.opts.dispatcherId,
+                  channel_id: this.opts.channelId,
+                  reason,
+                  diagram_count: count,
+                },
+                'Feishu flowchart rendering fell back to source',
               );
-            }
-          })
+            },
+          )
         : [];
       for (const image of images) {
         try {

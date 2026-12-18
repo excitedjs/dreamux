@@ -1,4 +1,4 @@
-/** The only entry point that loads Pele and the platform-specific rasterizer. */
+/** The only entry point that loads the flowchart layout module and native rasterizer. */
 import { parentPort, workerData } from 'node:worker_threads';
 import { Resvg } from '@resvg/resvg-js';
 import { register, render } from 'pele/core';

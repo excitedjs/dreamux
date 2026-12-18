@@ -43,6 +43,16 @@ async function fixture(
   const root = await mkdtemp(join(tmpdir(), 'feishu-flowchart-worker-'));
   const imagePath = join(root, 'shot.png');
   await writeFile(imagePath, Buffer.from([0, 17, 255]));
+  const warnings: Array<Record<string, unknown>> = [];
+  const fixtureLog: DreamuxLogger = {
+    ...log,
+    warn(obj) {
+      if (obj && typeof obj === 'object') {
+        warnings.push(obj as Record<string, unknown>);
+      }
+    },
+    child: () => fixtureLog,
+  };
   const image = vi.fn(async (_input: unknown) => ({
     image_key: imageKeys.shift() ?? 'img_uploaded',
   }));
@@ -78,7 +88,7 @@ async function fixture(
     appSecret: 'fake',
     stateDir: root,
     attachmentCacheDir: root,
-    log,
+    log: fixtureLog,
     cardMode,
   });
   held.push({ root, session });
@@ -90,7 +100,7 @@ async function fixture(
     session.tools,
     session.extensions,
     session.lifecycle,
-    log,
+    fixtureLog,
   );
   const reply = (args: Record<string, JsonValue>) =>
     mcp.invoke(
@@ -105,7 +115,7 @@ async function fixture(
         },
       },
     );
-  return { reply, image, request, imagePath };
+  return { reply, image, request, imagePath, warnings };
 }
 
 describe('compiled flowchart worker integration', () => {
@@ -126,7 +136,7 @@ describe('compiled flowchart worker integration', () => {
         '```',
       ].join('\n');
       const down =
-        '~~~mermaid\n%% leading comment\n\n  %% second comment\ngraph TD\nA-->B\n~~~';
+        '~~~mermaid\n---\ntitle: Deploy\n---\n%% leading comment\n\n  %% second comment\ngraph TD\nA-->B\n~~~';
       const invalid = '```mermaid\ngraph TD\nA[invalid\n```';
       const empty = '```mermaid\ngraph LR\n%% No nodes\n```';
       const chain = Array.from({ length: 60 }, (_, i) => 'x' + i).join('-->');
@@ -137,6 +147,12 @@ describe('compiled flowchart worker integration', () => {
 
       const result = await f.reply({ chat_id: 'chat', text: body });
       expect(result).toMatchObject({ ok: true });
+      expect(f.warnings.filter((w) => w['reason'] !== 'render-null')).toEqual(
+        [],
+      );
+      expect(f.warnings).toContainEqual(
+        expect.objectContaining({ reason: 'render-null', diagram_count: 3 }),
+      );
       expect(f.image).toHaveBeenCalledTimes(3);
 
       const pngs = f.image.mock.calls.map(
@@ -197,6 +213,7 @@ describe('compiled flowchart worker integration', () => {
       ].join('\n');
       const result = await f.reply({ chat_id: 'chat', text: body });
       expect(result).toMatchObject({ ok: true });
+      expect(f.warnings).toEqual([]);
       expect(f.image).toHaveBeenCalledTimes(2);
       const uploaded = f.image.mock.calls.map(
         ([call]) => (call as { data: { image: Buffer } }).data.image,

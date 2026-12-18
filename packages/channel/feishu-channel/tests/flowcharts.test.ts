@@ -4,7 +4,10 @@ import {
   applyMarkdownEdits,
   scanMarkdownMedia,
 } from '@excitedjs/feishu-transport';
-import { flowchartEdits } from '../src/outbound/flowcharts.js';
+import {
+  flowchartEdits,
+  type FlowchartFallbackInfo,
+} from '../src/outbound/flowcharts.js';
 
 const diagram = '```mermaid\nflowchart LR\nA-->B\n```';
 const worker = vi.hoisted(() => vi.fn());
@@ -18,9 +21,13 @@ afterEach(() => {
 async function inlineFlowcharts(
   body: string,
   upload: (png: Buffer) => Promise<string>,
+  onFallback?: (info: FlowchartFallbackInfo) => void,
 ) {
   const { fences } = scanMarkdownMedia(body);
-  return applyMarkdownEdits(body, await flowchartEdits(body, fences, upload));
+  return applyMarkdownEdits(
+    body,
+    await flowchartEdits(body, fences, upload, onFallback),
+  );
 }
 
 describe('flowchart source preservation', () => {
@@ -32,6 +39,7 @@ describe('flowchart source preservation', () => {
     diagram.replaceAll(/^/gm, '> '),
     '- example\n\n' + diagram.replaceAll(/^/gm, '  '),
     '```mermaid\nsequenceDiagram\nA->>B: hello\n```',
+    '```mermaid\n---\ntitle: Seq\n---\nsequenceDiagram\nA->>B: hello\n```',
     '```mermaid\n%% flowchart example\nsequenceDiagram\nA->>B: hello\n```',
     diagram.slice(0, -3),
     diagram + '\t',
@@ -47,17 +55,22 @@ describe('flowchart source preservation', () => {
 
   it('keeps the original message if the worker cannot load the renderer', async () => {
     const upload = vi.fn();
+    const fallbacks: FlowchartFallbackInfo[] = [];
     worker.mockImplementationOnce(() => {
       throw new Error('worker unavailable');
     });
     const body = ['before', diagram, 'after'].join('\r\n');
-    expect(await inlineFlowcharts(body, upload)).toBe(body);
+    expect(
+      await inlineFlowcharts(body, upload, (info) => fallbacks.push(info)),
+    ).toBe(body);
     expect(worker).toHaveBeenCalledOnce();
     expect(upload).not.toHaveBeenCalled();
+    expect(fallbacks).toEqual([{ reason: 'worker-error', count: 1 }]);
   });
 
   it('keeps the original message and terminates on an async worker error', async () => {
     const upload = vi.fn();
+    const fallbacks: FlowchartFallbackInfo[] = [];
     const terminate = vi.fn();
     worker.mockImplementationOnce(() => {
       const instance = Object.assign(new EventEmitter(), { terminate });
@@ -66,23 +79,58 @@ describe('flowchart source preservation', () => {
       );
       return instance;
     });
-    expect(await inlineFlowcharts(diagram, upload)).toBe(diagram);
+    expect(
+      await inlineFlowcharts(diagram, upload, (info) => fallbacks.push(info)),
+    ).toBe(diagram);
     expect(terminate).toHaveBeenCalledOnce();
     expect(upload).not.toHaveBeenCalled();
+    expect(fallbacks).toEqual([{ reason: 'worker-error', count: 1 }]);
   });
 
   it('keeps the original message and terminates when the worker exceeds its deadline', async () => {
     vi.useFakeTimers();
     const upload = vi.fn();
+    const fallbacks: FlowchartFallbackInfo[] = [];
     const terminate = vi.fn();
     worker.mockImplementationOnce(() =>
       Object.assign(new EventEmitter(), { terminate }),
     );
-    const pending = inlineFlowcharts(diagram, upload);
+    const pending = inlineFlowcharts(diagram, upload, (info) =>
+      fallbacks.push(info),
+    );
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await pending).toBe(diagram);
     expect(terminate).toHaveBeenCalledOnce();
     expect(upload).not.toHaveBeenCalled();
+    expect(fallbacks).toEqual([{ reason: 'deadline', count: 1 }]);
+  });
+
+  it('recognizes YAML frontmatter flowcharts and reports per-block render-null fallbacks', async () => {
+    const frontmatter = [
+      '```mermaid',
+      '---',
+      'title: Deploy',
+      '---',
+      'flowchart TD',
+      '  A --> B',
+      '```',
+    ].join('\n');
+    const upload = vi.fn(async () => 'img_fm');
+    const fallbacks: FlowchartFallbackInfo[] = [];
+    worker.mockImplementationOnce(() => {
+      const instance = Object.assign(new EventEmitter(), {
+        terminate: vi.fn(),
+      });
+      setImmediate(() => instance.emit('message', [Buffer.from('png'), null]));
+      return instance;
+    });
+    expect(
+      await inlineFlowcharts(frontmatter + '\n\n' + diagram, upload, (info) =>
+        fallbacks.push(info),
+      ),
+    ).toBe('![Flowchart](img_fm)\n\n' + diagram);
+    expect(upload).toHaveBeenCalledOnce();
+    expect(fallbacks).toEqual([{ reason: 'render-null', count: 1 }]);
   });
 
   it('selects the real fence even when a definition title contains an identical copy', async () => {

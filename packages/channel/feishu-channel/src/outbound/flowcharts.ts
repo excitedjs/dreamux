@@ -4,7 +4,18 @@ import type {
   MarkdownEdit,
   TopLevelFencedBlock,
 } from '@excitedjs/feishu-transport';
-import { runFeishuBoundedOperation } from '../feishu-bounded-operation.js';
+import {
+  isFeishuOperationError,
+  runFeishuBoundedOperation,
+} from '../feishu-bounded-operation.js';
+
+export type FlowchartFallbackReason =
+  'deadline' | 'worker-error' | 'render-null';
+
+export interface FlowchartFallbackInfo {
+  readonly reason: FlowchartFallbackReason;
+  readonly count: number;
+}
 
 async function renderDiagrams(
   blocks: readonly TopLevelFencedBlock[],
@@ -34,26 +45,43 @@ export async function flowchartEdits(
   body: string,
   fences: readonly TopLevelFencedBlock[],
   upload: (png: Buffer) => Promise<string>,
+  onFallback?: (info: FlowchartFallbackInfo) => void,
 ): Promise<MarkdownEdit[]> {
-  const blocks = fences.filter(
-    (fence) =>
-      fence.lang.toLowerCase() === 'mermaid' &&
-      /^\s*(?:%%[^\n]*\n\s*)*(?:flowchart|graph)\b/i.test(fence.text),
+  const mermaidFences = fences.filter(
+    (fence) => fence.lang.toLowerCase() === 'mermaid',
+  );
+  if (!mermaidFences.length) return [];
+  // Reuse Pele's own detector lazily (pure JS, no diagram/rasterizer load) so
+  // YAML frontmatter, comments and flowchart aliases match the pinned renderer
+  // without spawning a worker for unsupported diagram families.
+  const { detectType } = await import('pele/core');
+  const blocks = mermaidFences.filter(
+    (fence) => detectType(fence.text) === 'flowchart',
   );
   if (!blocks.length) return [];
   let images;
   try {
     images = await renderDiagrams(blocks);
-  } catch {
-    // The host may lack a matching native binary. Never log parser errors
-    // here: they can include private diagram text.
+  } catch (err) {
+    // The host may lack a matching native binary or hit the worker deadline.
+    // Never log parser errors or diagram text here.
+    onFallback?.({
+      reason: isFeishuOperationError(err, 'deadline')
+        ? 'deadline'
+        : 'worker-error',
+      count: blocks.length,
+    });
     return [];
   }
   const edits: MarkdownEdit[] = [];
   let previousEnd = 0;
+  let nullCount = 0;
   for (const [i, block] of blocks.entries()) {
     const png = images[i];
-    if (!png) continue;
+    if (!png) {
+      nullCount += 1;
+      continue;
+    }
     const key = await upload(Buffer.from(png));
     // A Markdown image is a paragraph. An empty line separates it from
     // tables and indented code (a tab-only line can continue a paragraph).
@@ -69,6 +97,9 @@ export async function flowchartEdits(
       text: prefix + '![Flowchart](' + key + ')' + suffix,
     });
     previousEnd = end;
+  }
+  if (nullCount > 0) {
+    onFallback?.({ reason: 'render-null', count: nullCount });
   }
   return edits;
 }
