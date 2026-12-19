@@ -33,8 +33,7 @@ The six official package-root defaults implement the neutral provider factory
 contracts, so configured bare `npm:@excitedjs/agent-runtime-codex`,
 `npm:@excitedjs/agent-runtime-claude-code`,
 `npm:@excitedjs/agent-runtime-antigravity`, `npm:@excitedjs/agent-runtime-pi`,
-`npm:@excitedjs/agent-runtime-unagent` (currently unpublished / source-only
-under `shouldPublish: false` until npm bootstrap), and
+`npm:@excitedjs/agent-runtime-unagent`, and
 `npm:@excitedjs/feishu-channel`
 refs load providers directly. Named bare constructors keep their own options.
 Each builtin package also exports its explicit plugin factory (`createCodexPlugin`,
@@ -1405,8 +1404,7 @@ Source:
 ## unAgent External Provider
 
 `@excitedjs/agent-runtime-unagent` is an external provider loaded through
-`npm:@excitedjs/agent-runtime-unagent` (currently source-only / unpublished
-with `shouldPublish: false` in `rush.json` until npm bootstrap); it is not a
+`npm:@excitedjs/agent-runtime-unagent`; it is not a
 builtin plugin and Core has no unAgent branch. Each agent runs one supervised
 headless `unagent-daemon` subprocess listening on a volatile Unix-domain socket
 (allocated from `paths.runtimeSocketDirs()` within the `sun_path` budget, or a
@@ -1421,7 +1419,7 @@ Host customizations (`systemPrompt`, Core-injected `mcpServers` namespaced as
 `dreamux-<name>`, and Core `skillSources` forwarded as `skillDirs`) are sent
 ephemerally on `session.create` and re-supplied on `session.resume` using
 unAgent's additive `session.options` capability
-([unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3)); daemons
+(shipped in `@unagent/cli@0.1.6+`, [unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3)); daemons
 in setup mode or lacking `session.options` when host options are present fail
 loudly at startup. `outputSchema` fails loudly with
 `UnsupportedAgentRuntimeFeatureError`. Private reasoning (`session.reasoning`

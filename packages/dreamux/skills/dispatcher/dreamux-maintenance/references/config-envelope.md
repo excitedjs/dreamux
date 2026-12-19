@@ -96,11 +96,9 @@ Channel's own surface rather than in this envelope.
 The official published `npm:@excitedjs/agent-runtime-codex`,
 `npm:@excitedjs/agent-runtime-claude-code`,
 `npm:@excitedjs/agent-runtime-antigravity`,
-`npm:@excitedjs/agent-runtime-pi`, and `npm:@excitedjs/feishu-channel`
-provider refs use the package-root default provider factories (the workspace
-package `@excitedjs/agent-runtime-unagent` uses the same package-root default
-shape but is currently unpublished / source-only with `shouldPublish: false`
-until npm bootstrap and upstream `unagent-dev/unagent#3`). The current
+`npm:@excitedjs/agent-runtime-pi`, `npm:@excitedjs/agent-runtime-unagent`,
+and `npm:@excitedjs/feishu-channel`
+provider refs use the package-root default provider factories. The current
 builtin catalog selects named plugin factories for Codex, Claude Code and
 Feishu, and the default factory for `builtin:bootstrap`. Explicit official plugin refs still conflict
 with the same-name always-loaded plugins; third-party plugin refs use default

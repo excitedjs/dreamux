@@ -1,11 +1,11 @@
 /**
  * Version parser for `unagent-daemon --version` output.
  *
- * Released `@unagent/cli@0.1.5` does not yet ship `unagent-daemon`,
- * `--version`, or the `session.options` capability (submitted in
- * `unagent-dev/unagent#3`). Therefore, this module validates the `--version`
- * format only (semver or `dev`), while the real compatibility gate is the
- * daemon `initialize` capability check (`session.options`) during startup.
+ * `unagent-daemon`, `--version`, and the `session.options` capability shipped
+ * in `@unagent/cli@0.1.6` (`unagent-dev/unagent#3`). This module validates the
+ * `--version` syntax (semver or `dev`), while the authoritative compatibility
+ * gate is the daemon `initialize` capability check (`session.options`) during
+ * startup.
  */
 const SEMVER_PATTERN = /\b(\d+)\.(\d+)\.(\d+)\b/;
 
