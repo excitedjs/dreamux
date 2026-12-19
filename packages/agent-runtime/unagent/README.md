@@ -11,19 +11,15 @@ provider factory for `npm:@excitedjs/agent-runtime-unagent`.
 This provider uses unAgent's headless daemon binary (`unagent-daemon` with
 `--version`) and the additive `session.options` RPC capability (ephemeral
 per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
-`session.create` / `session.resume`), submitted upstream in
-[unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3).
+`session.create` / `session.resume`), shipped in `@unagent/cli@0.1.6+`
+([unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3)).
 
-- **Packaging status**: `@excitedjs/agent-runtime-unagent` is currently
-  source-only / unpublished (`"shouldPublish": false` in `rush.json`) until npm
-  package bootstrap and OIDC Trusted Publisher configuration are completed.
-- **Installable `@unagent/cli@0.1.5` today**: does **not** yet expose the
-  `unagent-daemon` binary, `--version`, or the `session.options` capability.
-  Running this provider against an unpatched daemon fails loudly at startup
-  instead of silently dropping host prompt, skill, or MCP configuration.
-- **With unagent-dev/unagent#3 (or a subsequent `@unagent/cli` release
-  containing it)**: `unagent-daemon` works headlessly on Linux, macOS, and
-  Windows without launching or scraping the Rust TUI.
+- **With `@unagent/cli@0.1.6+`**: `unagent-daemon` works headlessly on Linux,
+  macOS, and Windows without launching or scraping the Rust TUI.
+- **Older builds (`<= 0.1.5`)**: lack the `unagent-daemon` binary, `--version`,
+  and the `session.options` capability. Running this provider against an older
+  or unpatched daemon fails loudly at startup instead of silently dropping host
+  prompt, skill, or MCP configuration.
 
 ## Configuration
 

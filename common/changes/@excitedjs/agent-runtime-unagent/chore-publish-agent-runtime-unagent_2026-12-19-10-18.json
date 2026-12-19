@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/agent-runtime-unagent",
+      "comment": "Enable npm publishing (shouldPublish: true) for @excitedjs/agent-runtime-unagent now that the package is bootstrapped on npm and @unagent/cli@0.1.6 ships unagent-daemon and session.options.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-unagent"
+}

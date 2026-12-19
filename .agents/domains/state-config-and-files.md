@@ -70,8 +70,7 @@ transcripts under the resolved Pi session directory (`--session-dir`,
 `<agentDir>/settings.json`, or `<agentDir>/sessions/<encoded-cwd>`), and Pi
 subprocess stderr logs live under `logsDir()/pi/`.
 
-The external unAgent provider (currently workspace/source-only with
-`shouldPublish: false`) likewise writes no Dreamux state or secret files into
+The external unAgent provider likewise writes no Dreamux state or secret files into
 the workspace or unAgent's operator state root (`~/.unAgent` or
 `UNAGENT_HOME`): Core `systemPrompt`, `mcpServers`, and `skillSources`
 (`skillDirs`) pass ephemerally over JSON-RPC `session.options` on
