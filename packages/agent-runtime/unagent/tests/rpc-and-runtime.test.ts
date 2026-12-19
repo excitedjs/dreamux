@@ -13,6 +13,7 @@ import type {
 
 import { UnagentLiveActivity } from '../src/activity-live.js';
 import { defaultUnagentConfig, type UnagentConfig } from '../src/config.js';
+import { deliveryForTrigger } from '../src/rpc.js';
 import { UnagentRuntime } from '../src/runtime.js';
 
 const silentLogger: AgentRuntimeLogger = {
@@ -124,11 +125,12 @@ if (values.version) {
 }
 
 const mode = process.env.FAKE_MODE || 'normal';
-const recorded = { approvals: [], userInputs: [], createParams: null, resumeParams: null };
+const recorded = { approvals: [], userInputs: [], createParams: null, resumeParams: null, submitParams: [] };
 let seq = 1;
 let activeSocket = null;
 let activeTurnTimer = null;
 let currentTurnId = null;
+let steerActive = false;
 
 function notify(socket, method, params) {
   socket.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\\n');
@@ -165,6 +167,8 @@ const server = createServer((socket) => {
           reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['setup'], setupRequired: true });
         } else if (mode === 'no_session_options') {
           reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['session.resume'] });
+        } else if (mode === 'steer_fold') {
+          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.7' }, capabilities: ['session.resume', 'session.options', 'turn.steer'] });
         } else {
           reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['session.resume', 'session.options'] });
         }
@@ -182,6 +186,37 @@ const server = createServer((socket) => {
         const sid = msg.params.sessionId;
         const inputId = 'in-' + seq;
         reply({ inputId });
+        recorded.submitParams.push(msg.params);
+        if (mode === 'steer_fold') {
+          if (msg.params.delivery === 'steer' && steerActive) {
+            // unAgent folds the steer into the live turn via turn/steered and
+            // settles only once, on the existing turn id.
+            sendEvent(socket, sid, { type: 'turn/steered', turnId: currentTurnId, inputIds: [inputId] });
+            setTimeout(() => {
+              sendEvent(socket, sid, {
+                type: 'model/message',
+                turnId: currentTurnId,
+                step: 2,
+                partial: false,
+                message: { text: 'STEERED_ANSWER', toolCalls: [] },
+              });
+              sendEvent(socket, sid, {
+                type: 'turn/completed',
+                turnId: currentTurnId,
+                outcome: { status: 'completed' },
+              });
+            }, 20);
+          } else {
+            steerActive = true;
+            currentTurnId = 'turn-steer-1';
+            sendEvent(socket, sid, {
+              type: 'turn/started',
+              turnId: currentTurnId,
+              inputIds: [inputId],
+            });
+          }
+          return;
+        }
         currentTurnId = 'turn-' + seq;
         sendEvent(socket, sid, { type: 'turn/started', turnId: currentTurnId, inputIds: [inputId] });
 
@@ -352,6 +387,57 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
       status: 'interrupted',
       reason: 'user',
     });
+
+    await runtime.stop();
+  });
+
+  it('maps Dreamux triggers to unAgent delivery modes', () => {
+    expect(deliveryForTrigger(undefined)).toBe('steer');
+    expect(deliveryForTrigger('user')).toBe('steer');
+    expect(deliveryForTrigger('scheduled')).toBe('followUp');
+    expect(deliveryForTrigger('completion')).toBe('followUp');
+    expect(deliveryForTrigger('agent-task')).toBe('followUp');
+    expect(deliveryForTrigger('system')).toBe('followUp');
+  });
+
+  it('folds a delivery steer into the active turn and settles both on one completion', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-steer-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+    const { context, events } = makeContext(dir, bin, {
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'steer_fold' },
+      },
+    });
+
+    const runtime = new UnagentRuntime(context);
+    await runtime.start();
+
+    const first = await runtime.submit({ text: 'long task' });
+    if (first.status !== 'submitted') throw new Error('expected submitted');
+    // Let turn/started establish the active turn before steering.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const steer = await runtime.submit({ text: 'redirect', trigger: 'user' });
+    if (steer.status !== 'submitted') throw new Error('expected submitted');
+
+    const steerSettlement = await steer.submission.settled;
+    const firstSettlement = await first.submission.settled;
+    expect(steerSettlement).toEqual(firstSettlement);
+    expect(steerSettlement.kind).toBe('completion');
+    if (
+      steerSettlement.kind === 'completion' &&
+      steerSettlement.completion.status === 'completed'
+    ) {
+      expect(steerSettlement.completion.resultText).toBe('STEERED_ANSWER');
+    } else {
+      throw new Error('expected a completed completion with result text');
+    }
+    // Two submissions folded into one native turn: exactly one terminal result.
+    expect(events.filter((e) => e.kind === 'turn.result')).toHaveLength(1);
+    expect(events.some((e) => e.kind === 'turn.interrupted')).toBe(false);
 
     await runtime.stop();
   });

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Support mid-turn steering: map trigger user/unset to unAgent turn.submit delivery \"steer\" (others to \"followUp\") when the daemon advertises turn.steer, and fold turn/steered input ids into the active turn so steer submissions settle on the single turn/completed. Falls back to plain turn.submit on older daemons.",
+      "type": "minor",
+      "packageName": "@excitedjs/agent-runtime-unagent"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-unagent"
+}
