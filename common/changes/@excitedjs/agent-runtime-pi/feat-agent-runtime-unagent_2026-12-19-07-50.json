@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/agent-runtime-pi",
+      "comment": "Use shared readJsonlTailWindow from @excitedjs/dreamux-utils in cold activity reader.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-pi"
+}

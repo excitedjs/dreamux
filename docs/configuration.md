@@ -239,7 +239,11 @@ object. The following is a format example, not an existing package to install:
 
 A provider can also be selected through `npm:<package>` or
 `npm:<package>#<export>`, for example `npm:@excitedjs/agent-runtime-pi` or
-`npm:@excitedjs/agent-runtime-antigravity`. The package must already be
+`npm:@excitedjs/agent-runtime-antigravity` (plus the currently unpublished
+workspace-only package `@excitedjs/agent-runtime-unagent`, which is
+source-only until npm bootstrap and upstream
+[unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3) ship).
+The package must already be
 installed where Dreamux's loader can resolve it; a config entry does not
 install dependencies. Only load packages you intend to execute in the host
 process.

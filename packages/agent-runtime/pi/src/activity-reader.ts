@@ -9,11 +9,12 @@ import type {
 import {
   ActivityError,
   activityQueryFingerprint,
-  createScanBudget,
   isScanDigest,
+  type JsonlTailLine,
   openActivityFile,
   type OpenedActivityFile,
   readBytesAt,
+  readJsonlTailWindow,
   scanDigest,
 } from '@excitedjs/dreamux-utils';
 
@@ -46,11 +47,7 @@ interface PiCursor {
   readonly seek?: string;
 }
 
-interface NativeLine {
-  readonly start: number;
-  readonly boundaryBytes: Buffer;
-  readonly entry: Record<string, unknown>;
-}
+type NativeLine = JsonlTailLine;
 
 interface PositionedRecord {
   readonly start: number;
@@ -220,80 +217,6 @@ async function verifyCursorBoundary(
     scanPos += chunk.length;
   }
   return scanPos;
-}
-
-/**
- * Parse lines backwards from the end of `bytes`, preserving the newest
- * `MAX_NATIVE_RECORDS` entries so hitting the record budget drops oldest
- * history rather than newest records.
- */
-function parseJsonlTailWindow(
-  bytes: Buffer,
-  windowStart: number,
-  skipFirstPartialLine: boolean,
-): { lines: NativeLine[]; boundReached: boolean } {
-  const budget = createScanBudget({
-    maxEntries: MAX_NATIVE_RECORDS,
-    maxElapsedMs: MAX_ELAPSED_MS,
-    limitError: () =>
-      new ActivityError(
-        'scan_unsupported',
-        'Pi activity read exceeded scan budget',
-      ),
-  });
-  let minOffset = 0;
-  let boundReached = windowStart > 0;
-  if (skipFirstPartialLine) {
-    const firstNewline = bytes.indexOf(0x0a);
-    if (firstNewline === -1) {
-      return { lines: [], boundReached: true };
-    }
-    minOffset = firstNewline + 1;
-  }
-
-  const reversed: NativeLine[] = [];
-  let cursorEnd = bytes.length;
-  while (cursorEnd > minOffset) {
-    let lineEnd = cursorEnd;
-    if (bytes[lineEnd - 1] === 0x0a) {
-      lineEnd -= 1;
-    }
-    const prevNewline =
-      lineEnd > minOffset ? bytes.lastIndexOf(0x0a, lineEnd - 1) : -1;
-    const lineStartInBuf =
-      prevNewline >= minOffset ? prevNewline + 1 : minOffset;
-    cursorEnd = lineStartInBuf;
-
-    let sliceEnd = lineEnd;
-    if (sliceEnd > lineStartInBuf && bytes[sliceEnd - 1] === 0x0d) {
-      sliceEnd -= 1;
-    }
-    const lineBytes = bytes.subarray(lineStartInBuf, sliceEnd);
-    if (lineBytes.length === 0) continue;
-    const raw = lineBytes.toString('utf8').trim();
-    if (raw === '') continue;
-
-    try {
-      budget.inspect();
-    } catch {
-      boundReached = true;
-      break;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    if (!isRecord(parsed)) continue;
-    reversed.push({
-      start: windowStart + lineStartInBuf,
-      boundaryBytes: lineBytes,
-      entry: parsed,
-    });
-  }
-  reversed.reverse();
-  return { lines: reversed, boundReached };
 }
 
 /**
@@ -510,22 +433,18 @@ export async function readPiRecentActivity(
       cursor !== null
         ? await verifyCursorBoundary(opened, cursor)
         : opened.size;
-    const windowStart = Math.max(0, windowEnd - MAX_DECODED_BYTES);
-    // Peek 1 byte before `windowStart` when non-zero so a byte-aligned window
-    // starting right after a newline does not discard a valid first line.
-    const readStart = windowStart > 0 ? windowStart - 1 : 0;
-    const rawBytes = await readBytesAt(
-      opened.handle,
-      readStart,
-      windowEnd - readStart,
-    );
-    const skipFirstPartialLine = windowStart > 0 && rawBytes[0] !== 0x0a;
-    const bytes = windowStart > 0 ? rawBytes.subarray(1) : rawBytes;
-    const parsed = parseJsonlTailWindow(
-      bytes,
-      windowStart,
-      skipFirstPartialLine,
-    );
+    const parsed = await readJsonlTailWindow({
+      reader: opened.handle,
+      windowEnd,
+      maxBytes: MAX_DECODED_BYTES,
+      maxEntries: MAX_NATIVE_RECORDS,
+      maxElapsedMs: MAX_ELAPSED_MS,
+      limitError: () =>
+        new ActivityError(
+          'scan_unsupported',
+          'Pi activity read exceeded scan budget',
+        ),
+    });
     const { branch, missingParentId, hasTreeIds } = selectActiveBranch(
       parsed.lines,
       cursor?.pos ?? null,

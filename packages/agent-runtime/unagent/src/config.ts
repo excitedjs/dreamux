@@ -1,0 +1,97 @@
+import {
+  readOptionalBoolean,
+  readOptionalString,
+  readStringArray,
+  readStringRecord,
+  RuleViolation,
+} from '@excitedjs/dreamux-utils';
+
+/**
+ * Operator configuration for `npm:@excitedjs/agent-runtime-unagent`.
+ *
+ * `bin` selects the headless `unagent-daemon` executable; `data_dir`,
+ * `settings`, and `profile` map to `--data-dir`, `--settings`, and `--profile`
+ * (`null` uses unAgent's own defaults under `$UNAGENT_HOME` or `~/.unAgent`);
+ * `auto_approve_injected_mcp` is opt-in (default `false`) and, when enabled,
+ * auto-approves only Dreamux-injected MCP tools (`dreamux-<name>.*`) while
+ * continuing to deny all other unattended approval prompts.
+ */
+export interface UnagentConfig {
+  bin: string;
+  data_dir: string | null;
+  settings: string | null;
+  profile: string | null;
+  auto_approve_injected_mcp: boolean;
+  extra_args: string[];
+  extra_env: Record<string, string>;
+}
+
+export const DEFAULT_UNAGENT_BIN = 'unagent-daemon';
+
+export function defaultUnagentConfig(): UnagentConfig {
+  return {
+    bin: DEFAULT_UNAGENT_BIN,
+    data_dir: null,
+    settings: null,
+    profile: null,
+    auto_approve_injected_mcp: false,
+    extra_args: [],
+    extra_env: {},
+  };
+}
+
+function readOptionalNonEmptyString(
+  raw: Record<string, unknown>,
+  key: string,
+  file: string,
+  prefix: string,
+): string | null {
+  const value = readOptionalString(raw, key, file, prefix);
+  if (value !== null && value.trim() === '') {
+    throw new RuleViolation(
+      `dreamux config error in ${file}: ${prefix}${key} must be a non-empty string`,
+    );
+  }
+  return value;
+}
+
+export function readUnagentConfig(
+  raw: Record<string, unknown>,
+  file: string,
+  prefix: string,
+): UnagentConfig {
+  const defaults = defaultUnagentConfig();
+  const bin = readOptionalString(raw, 'bin', file, prefix) ?? defaults.bin;
+  if (bin.trim() === '') {
+    throw new RuleViolation(
+      `dreamux config error in ${file}: ${prefix}bin must be a non-empty string`,
+    );
+  }
+  return {
+    bin,
+    data_dir: readOptionalNonEmptyString(raw, 'data_dir', file, prefix),
+    settings: readOptionalNonEmptyString(raw, 'settings', file, prefix),
+    profile: readOptionalNonEmptyString(raw, 'profile', file, prefix),
+    auto_approve_injected_mcp: readOptionalBoolean(
+      raw,
+      'auto_approve_injected_mcp',
+      defaults.auto_approve_injected_mcp,
+      file,
+      prefix,
+    ),
+    extra_args: readStringArray(
+      raw,
+      'extra_args',
+      defaults.extra_args,
+      file,
+      prefix,
+    ),
+    extra_env: readStringRecord(
+      raw,
+      'extra_env',
+      defaults.extra_env,
+      file,
+      prefix,
+    ),
+  };
+}

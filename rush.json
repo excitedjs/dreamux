@@ -85,6 +85,11 @@
       "shouldPublish": true
     },
     {
+      "packageName": "@excitedjs/agent-runtime-unagent",
+      "projectFolder": "packages/agent-runtime/unagent",
+      "shouldPublish": false
+    },
+    {
       "packageName": "@excitedjs/dreamux-plugin-bootstrap",
       "projectFolder": "packages/plugins/bootstrap",
       "shouldPublish": true
