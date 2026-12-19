@@ -10,14 +10,17 @@ provider factory for `npm:@excitedjs/agent-runtime-unagent`.
 
 This provider uses unAgent's headless daemon binary (`unagent-daemon` with
 `--version`) and the additive `session.options` RPC capability (ephemeral
-per-session `systemPrompt` and isolated `mcpServers` on `session.create` /
-`session.resume`), submitted upstream in
+per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
+`session.create` / `session.resume`), submitted upstream in
 [unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3).
 
+- **Packaging status**: `@excitedjs/agent-runtime-unagent` is currently
+  source-only / unpublished (`"shouldPublish": false` in `rush.json`) until npm
+  package bootstrap and OIDC Trusted Publisher configuration are completed.
 - **Installable `@unagent/cli@0.1.5` today**: does **not** yet expose the
   `unagent-daemon` binary, `--version`, or the `session.options` capability.
   Running this provider against an unpatched daemon fails loudly at startup
-  instead of silently dropping host prompt or MCP configuration.
+  instead of silently dropping host prompt, skill, or MCP configuration.
 - **With unagent-dev/unagent#3 (or a subsequent `@unagent/cli` release
   containing it)**: `unagent-daemon` works headlessly on Linux, macOS, and
   Windows without launching or scraping the Rust TUI.
@@ -61,17 +64,18 @@ per-session `systemPrompt` and isolated `mcpServers` on `session.create` /
   `identity.sessionId` calls `session.resume` and fails loudly on mismatch or
   missing session logs (never silently starting fresh).
 - **Host customizations**:
-  - `systemPrompt` and `mcpServers` are passed ephemerally over RPC on
-    `session.create` and re-supplied on `session.resume` without mutating
-    `~/.unAgent/settings.toml` or persisting credentials into `events.jsonl`.
+  - `systemPrompt`, `mcpServers`, and `skillSources` (`skillDirs`) are passed
+    ephemerally over RPC on `session.create` and re-supplied on `session.resume`
+    without mutating `~/.unAgent/settings.toml`, copying skills into the
+    workspace or `~/.unAgent/skills`, or persisting credentials into
+    `events.jsonl`.
   - Core MCP servers are namespaced as `dreamux-<name>` and run inside
     unAgent's session-scoped `McpHub` (with OS sandbox confinement on Linux via
     `bubblewrap` and macOS via `sandbox-exec`).
+  - Core `skillSources` are exposed per session via `skillDirs` (`host:<slug>`
+    in unAgent's `# Skills` prompt section, session commands, and `skill` tool).
   - `outputSchema` is not supported natively by unAgent and fails loudly with
     `UnsupportedFeatureError`.
-  - unAgent discovers workspace (`skills/`, `.agents/skills/`, `.claude/skills/`)
-    and `$UNAGENT_HOME/skills` skills natively; out-of-workspace Dreamux
-    `skillSources` are not copied into the workspace or `~/.unAgent/skills`.
 - **Privacy & turn settlement**:
   - Private reasoning (`session.reasoning` notifications and
     `model/message.message.reasoning`) is never forwarded as progress or final

@@ -20,6 +20,7 @@ import {
 import { unagentAgentRuntimeDiagnostic } from '../src/diagnostic.js';
 import {
   allocateUnagentSocketPath,
+  normalizedUnagentSpawnEnv,
   resolveUnagentDataDir,
   resolveUnagentHome,
   resolveUnagentSessionFile,
@@ -30,11 +31,7 @@ import {
   buildUnagentHostOptions,
   buildUnagentMcpServers,
 } from '../src/runtime.js';
-import {
-  MIN_UNAGENT_VERSION,
-  parseUnagentVersion,
-  unagentVersionSatisfies,
-} from '../src/version.js';
+import { isValidUnagentVersion, parseUnagentVersion } from '../src/version.js';
 
 const silentLogger: AgentRuntimeLogger = {
   trace: () => undefined,
@@ -126,10 +123,9 @@ describe('config, paths, version, and provider contracts', () => {
       minor: 1,
       patch: 5,
     });
-    expect(unagentVersionSatisfies(MIN_UNAGENT_VERSION)).toBe(true);
-    expect(unagentVersionSatisfies('0.2.0')).toBe(true);
-    expect(unagentVersionSatisfies('dev')).toBe(true);
-    expect(unagentVersionSatisfies('0.1.4')).toBe(false);
+    expect(isValidUnagentVersion('0.1.6')).toBe(true);
+    expect(isValidUnagentVersion('dev')).toBe(true);
+    expect(isValidUnagentVersion('not-a-version')).toBe(false);
 
     const ok = await unagentAgentRuntimeDiagnostic.runDiagnostic(
       {
@@ -138,10 +134,11 @@ describe('config, paths, version, and provider contracts', () => {
         scope: 'runtime',
       } as never,
       {
-        capture: async () => '0.1.5\n',
+        capture: async () => '0.1.6\n',
       } as never,
     );
     expect(ok.ok).toBe(true);
+    expect(ok.detail).toContain('session.options');
 
     const bad = await unagentAgentRuntimeDiagnostic.runDiagnostic(
       {
@@ -150,14 +147,14 @@ describe('config, paths, version, and provider contracts', () => {
         scope: 'runtime',
       } as never,
       {
-        capture: async () => '0.1.0\n',
+        capture: async () => 'unknown\n',
       } as never,
     );
     expect(bad.ok).toBe(false);
-    expect(bad.errors[0]).toContain(MIN_UNAGENT_VERSION);
+    expect(bad.errors[0]).toContain('session.options');
   });
 
-  it('namespaces Core MCP servers, prefers systemPrompt.append over replace, and builds daemon args', () => {
+  it('namespaces Core MCP servers, forwards skillSources, prefers systemPrompt.append, and normalizes daemon paths identically to reads', () => {
     const servers = buildUnagentMcpServers([
       {
         name: 'team',
@@ -177,32 +174,50 @@ describe('config, paths, version, and provider contracts', () => {
     ]);
     expect(servers[0]?.config.env).toEqual({ DREAMUX_MCP_LEASE: 'tok-1' });
 
+    const skillRoot = resolve('/opt/dreamux/skills');
     const { hostOptions, injectedMcpPrefixes } = buildUnagentHostOptions({
       systemPrompt: { replace: 'IGNORED_WHEN_APPEND', append: ['SEC_1'] },
       mcpServers: [{ name: 'team', command: 'node', args: [] }],
+      skillSources: [
+        { name: 'core', path: skillRoot, source: 'dreamux-core' },
+        { name: 'dup', path: skillRoot, source: 'dreamux-core' },
+      ],
     });
     expect(hostOptions?.systemPrompt).toEqual({ append: ['SEC_1'] });
+    expect(hostOptions?.skillDirs).toEqual([skillRoot]);
     expect(injectedMcpPrefixes).toEqual(['dreamux-team.']);
 
+    const exampleHome = resolve('/home/example');
+    const spawnEnv = normalizedUnagentSpawnEnv(
+      { UNAGENT_HOME: '~/ua-home' },
+      resolve('/work'),
+      { HOME: exampleHome },
+    );
+    expect(spawnEnv['UNAGENT_HOME']).toBe(join(exampleHome, 'ua-home'));
+
+    const cfgWithTilde = {
+      ...defaultUnagentConfig(),
+      data_dir: '~/ua-data',
+      settings: '~/ua-settings.toml',
+      profile: './profile.json',
+      extra_args: ['--flag'],
+    };
+    const workDir = resolve('/work');
     const args = buildUnagentDaemonArgs(
-      {
-        ...defaultUnagentConfig(),
-        data_dir: '/tmp/d',
-        settings: '/tmp/s.toml',
-        profile: '/tmp/p.json',
-        extra_args: ['--flag'],
-      },
+      cfgWithTilde,
       '/tmp/ua.sock',
+      workDir,
+      spawnEnv,
     );
     expect(args).toEqual([
       '--socket',
       '/tmp/ua.sock',
       '--data-dir',
-      '/tmp/d',
+      resolveUnagentDataDir(cfgWithTilde, spawnEnv, workDir),
       '--settings',
-      '/tmp/s.toml',
+      join(exampleHome, 'ua-settings.toml'),
       '--profile',
-      '/tmp/p.json',
+      resolve(workDir, './profile.json'),
       '--flag',
     ]);
   });

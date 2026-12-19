@@ -11,9 +11,11 @@ import {
   activityQueryFingerprint,
   createScanBudget,
   isScanDigest,
+  type JsonlTailLine,
   openActivityFile,
   type OpenedActivityFile,
   readBytesAt,
+  readJsonlTailWindow,
   scanDigest,
 } from '@excitedjs/dreamux-utils';
 
@@ -26,6 +28,7 @@ import {
 } from './paths.js';
 
 const MAX_DECODED_BYTES = 8_388_608;
+const MAX_FORWARD_OUTCOME_BYTES = 2_097_152;
 const MAX_NATIVE_RECORDS = 20_000;
 const MAX_ELAPSED_MS = 2_000;
 const HEADER_PROBE_BYTES = 65_536;
@@ -49,11 +52,7 @@ interface UnagentCursor {
   readonly bd: string;
 }
 
-interface NativeLine {
-  readonly start: number;
-  readonly boundaryBytes: Buffer;
-  readonly entry: Record<string, unknown>;
-}
+type NativeLine = JsonlTailLine;
 
 interface PositionedRecord {
   readonly start: number;
@@ -223,73 +222,71 @@ async function verifyCursorBoundary(
   return scanPos;
 }
 
-function parseJsonlTailWindow(
-  bytes: Buffer,
-  windowStart: number,
-  skipFirstPartialLine: boolean,
-): { lines: NativeLine[]; boundReached: boolean } {
+/**
+ * Bounded forward lookup for `tool/result` events whose `tool/requested`
+ * appeared before a cursor boundary (e.g. parallel tool calls where an earlier
+ * request's result was logged after a later request's anchor).
+ */
+async function scanForwardToolOutcomes(
+  opened: OpenedActivityFile,
+  fromOffset: number,
+  unresolvedCallIds: Set<string>,
+  outcomes: Map<string, 'completed' | 'failed'>,
+): Promise<void> {
+  if (unresolvedCallIds.size === 0 || fromOffset >= opened.size) return;
+  const maxEnd = Math.min(opened.size, fromOffset + MAX_FORWARD_OUTCOME_BYTES);
   const budget = createScanBudget({
     maxEntries: MAX_NATIVE_RECORDS,
     maxElapsedMs: MAX_ELAPSED_MS,
     limitError: () =>
       new ActivityError(
         'scan_unsupported',
-        'unAgent activity read exceeded scan budget',
+        'unAgent activity forward outcome lookup exceeded scan budget',
       ),
   });
-  let minOffset = 0;
-  let boundReached = windowStart > 0;
-  if (skipFirstPartialLine) {
-    const firstNewline = bytes.indexOf(0x0a);
-    if (firstNewline === -1) {
-      return { lines: [], boundReached: true };
+  let pos = fromOffset;
+  let carry = '';
+  while (pos < maxEnd && unresolvedCallIds.size > 0) {
+    const chunk = await readBytesAt(
+      opened.handle,
+      pos,
+      Math.min(65_536, maxEnd - pos),
+    );
+    if (chunk.length === 0) break;
+    pos += chunk.length;
+    const text = carry + chunk.toString('utf8');
+    const parts = text.split('\n');
+    carry = pos < maxEnd ? (parts.pop() ?? '') : '';
+    for (const rawLine of parts) {
+      const trimmed = rawLine.trim();
+      if (trimmed === '') continue;
+      try {
+        budget.inspect();
+      } catch {
+        return;
+      }
+      if (!trimmed.includes('"tool/result"')) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+      if (!isRecord(parsed) || parsed['type'] !== 'tool/result') continue;
+      const callId = parsed['callId'];
+      const result = parsed['result'];
+      if (
+        typeof callId !== 'string' ||
+        !unresolvedCallIds.has(callId) ||
+        !isRecord(result)
+      ) {
+        continue;
+      }
+      outcomes.set(callId, result['status'] === 'ok' ? 'completed' : 'failed');
+      unresolvedCallIds.delete(callId);
+      if (unresolvedCallIds.size === 0) return;
     }
-    minOffset = firstNewline + 1;
   }
-
-  const reversed: NativeLine[] = [];
-  let cursorEnd = bytes.length;
-  while (cursorEnd > minOffset) {
-    let lineEnd = cursorEnd;
-    if (bytes[lineEnd - 1] === 0x0a) {
-      lineEnd -= 1;
-    }
-    const prevNewline =
-      lineEnd > minOffset ? bytes.lastIndexOf(0x0a, lineEnd - 1) : -1;
-    const lineStartInBuf =
-      prevNewline >= minOffset ? prevNewline + 1 : minOffset;
-    cursorEnd = lineStartInBuf;
-
-    let sliceEnd = lineEnd;
-    if (sliceEnd > lineStartInBuf && bytes[sliceEnd - 1] === 0x0d) {
-      sliceEnd -= 1;
-    }
-    const lineBytes = bytes.subarray(lineStartInBuf, sliceEnd);
-    if (lineBytes.length === 0) continue;
-    const raw = lineBytes.toString('utf8').trim();
-    if (raw === '') continue;
-
-    try {
-      budget.inspect();
-    } catch {
-      boundReached = true;
-      break;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    if (!isRecord(parsed)) continue;
-    reversed.push({
-      start: windowStart + lineStartInBuf,
-      boundaryBytes: lineBytes,
-      entry: parsed,
-    });
-  }
-  reversed.reverse();
-  return { lines: reversed, boundReached };
 }
 
 function isoTimestamp(raw: unknown): string | undefined {
@@ -297,24 +294,40 @@ function isoTimestamp(raw: unknown): string | undefined {
   return new Date(raw).toISOString();
 }
 
+function collectToolOutcomes(lines: readonly NativeLine[]): {
+  outcomes: Map<string, 'completed' | 'failed'>;
+  unresolvedCallIds: Set<string>;
+} {
+  const outcomes = new Map<string, 'completed' | 'failed'>();
+  const requested = new Set<string>();
+  for (const line of lines) {
+    const type = line.entry['type'];
+    if (type === 'tool/requested') {
+      const callId = line.entry['callId'];
+      if (typeof callId === 'string') requested.add(callId);
+    } else if (type === 'tool/result') {
+      const callId = line.entry['callId'];
+      const result = line.entry['result'];
+      if (typeof callId === 'string' && isRecord(result)) {
+        outcomes.set(
+          callId,
+          result['status'] === 'ok' ? 'completed' : 'failed',
+        );
+      }
+    }
+  }
+  const unresolvedCallIds = new Set<string>();
+  for (const callId of requested) {
+    if (!outcomes.has(callId)) unresolvedCallIds.add(callId);
+  }
+  return { outcomes, unresolvedCallIds };
+}
+
 function projectEvents(
   lines: readonly NativeLine[],
   includeTools: boolean,
+  toolOutcomes: ReadonlyMap<string, 'completed' | 'failed'>,
 ): PositionedRecord[] {
-  const toolOutcomes = new Map<string, 'completed' | 'failed'>();
-  if (includeTools) {
-    for (const line of lines) {
-      if (line.entry['type'] !== 'tool/result') continue;
-      const callId = line.entry['callId'];
-      const result = line.entry['result'];
-      if (typeof callId !== 'string' || !isRecord(result)) continue;
-      toolOutcomes.set(
-        callId,
-        result['status'] === 'ok' ? 'completed' : 'failed',
-      );
-    }
-  }
-
   const records: PositionedRecord[] = [];
   for (const line of lines) {
     const entry = line.entry;
@@ -389,18 +402,32 @@ export async function readUnagentRecentActivity(
       cursor !== null
         ? await verifyCursorBoundary(opened, cursor)
         : opened.size;
-    const windowStart = Math.max(0, windowEnd - MAX_DECODED_BYTES);
-    const bytes = await readBytesAt(
-      opened.handle,
-      windowStart,
-      windowEnd - windowStart,
-    );
-    const { lines, boundReached } = parseJsonlTailWindow(
-      bytes,
-      windowStart,
-      windowStart > 0,
-    );
-    let projected = projectEvents(lines, includeTools);
+    const { lines, boundReached } = await readJsonlTailWindow({
+      reader: opened.handle,
+      windowEnd,
+      maxBytes: MAX_DECODED_BYTES,
+      maxEntries: MAX_NATIVE_RECORDS,
+      maxElapsedMs: MAX_ELAPSED_MS,
+      limitError: () =>
+        new ActivityError(
+          'scan_unsupported',
+          'unAgent activity read exceeded scan budget',
+        ),
+    });
+    const toolOutcomes = new Map<string, 'completed' | 'failed'>();
+    if (includeTools) {
+      const collected = collectToolOutcomes(lines);
+      for (const [k, v] of collected.outcomes) toolOutcomes.set(k, v);
+      if (cursor !== null && collected.unresolvedCallIds.size > 0) {
+        await scanForwardToolOutcomes(
+          opened,
+          windowEnd,
+          collected.unresolvedCallIds,
+          toolOutcomes,
+        );
+      }
+    }
+    let projected = projectEvents(lines, includeTools, toolOutcomes);
     if (cursor !== null) {
       projected = projected.filter(
         (item) =>

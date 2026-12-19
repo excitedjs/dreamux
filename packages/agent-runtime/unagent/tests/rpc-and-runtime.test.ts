@@ -297,9 +297,14 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
       resultText: 'FINAL_ANSWER',
     });
 
-    // Verify private reasoning never leaked into any event.
+    // Verify private reasoning never leaked into any event and display ids are monotonic.
     expect(JSON.stringify(events)).not.toContain('SECRET_COT');
     expect(events.some((e) => e.kind === 'assistant.reasoning')).toBe(false);
+    const assistantMsg = events.find((e) => e.kind === 'assistant.message');
+    expect(assistantMsg?.kind).toBe('assistant.message');
+    if (assistantMsg?.kind === 'assistant.message') {
+      expect(assistantMsg.id).toMatch(/^unagent-msg-\d+$/);
+    }
 
     // Verify shared completion identity on turn.result and tool/usage events.
     const turnResult = events.find((e) => e.kind === 'turn.result');
@@ -485,7 +490,7 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
 
     const noCapRt = new UnagentRuntime(
       makeContext(dir, bin, {
-        systemPrompt: { append: ['NEED_CAP'] },
+        skillSources: [{ name: 'core', path: dir, source: 'dreamux-core' }],
         config: {
           ...defaultUnagentConfig(),
           bin,

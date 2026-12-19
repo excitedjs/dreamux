@@ -70,6 +70,18 @@ transcripts under the resolved Pi session directory (`--session-dir`,
 `<agentDir>/settings.json`, or `<agentDir>/sessions/<encoded-cwd>`), and Pi
 subprocess stderr logs live under `logsDir()/pi/`.
 
+The external unAgent provider (currently workspace/source-only with
+`shouldPublish: false`) likewise writes no Dreamux state or secret files into
+the workspace or unAgent's operator state root (`~/.unAgent` or
+`UNAGENT_HOME`): Core `systemPrompt`, `mcpServers`, and `skillSources`
+(`skillDirs`) pass ephemerally over JSON-RPC `session.options` on
+`session.create` and `session.resume` without mutating `settings.toml` or
+persisting credentials into `events.jsonl`. unAgent owns its persisted session
+logs under `<dataDir>/sessions/<sessionId>/events.jsonl`, dedicated daemon
+stdout/stderr logs live under `logsDir()/unagent/`, and volatile daemon RPC
+sockets live in the neutral `runtimeSocketDirs()` directories (or Windows named
+pipes).
+
 Not every file under `state/` is Core's. Each document names its owner below,
 and only that owner decides whether a field can be maintained externally.
 

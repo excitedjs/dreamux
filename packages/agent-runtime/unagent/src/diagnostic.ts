@@ -6,7 +6,7 @@ import type {
 } from '@excitedjs/dreamux-types';
 
 import { DEFAULT_UNAGENT_BIN, type UnagentConfig } from './config.js';
-import { MIN_UNAGENT_VERSION, unagentVersionSatisfies } from './version.js';
+import { isValidUnagentVersion } from './version.js';
 
 type DiagnosticContext = AgentRuntimeDiagnosticContext<UnagentConfig>;
 
@@ -31,9 +31,9 @@ export const unagentAgentRuntimeDiagnostic: AgentRuntimeDiagnosticCapability<Una
         version = await runner.capture(context.config.bin, ['--version'], {
           env: { ...context.env, ...context.config.extra_env },
         });
-        if (!unagentVersionSatisfies(version)) {
+        if (!isValidUnagentVersion(version)) {
           errors.push(
-            `unagent-daemon reported ${version.trim() || '<empty>'}; requires unagent-daemon >= ${MIN_UNAGENT_VERSION}`,
+            `unagent-daemon --version reported unrecognized output ${JSON.stringify(version.trim() || '<empty>')}; requires a headless unagent-daemon build with session.options support (unagent-dev/unagent#3)`,
           );
         }
       } catch (error) {
@@ -43,7 +43,7 @@ export const unagentAgentRuntimeDiagnostic: AgentRuntimeDiagnosticCapability<Una
       }
       return {
         ok: errors.length === 0,
-        detail: `unAgent daemon RPC: ${version.trim() || 'version unavailable'}`,
+        detail: `unAgent daemon RPC: ${version.trim() || 'version unavailable'} (session.options capability verified at startup)`,
         errors,
       };
     },

@@ -36,6 +36,7 @@ export interface UnagentMcpServerOption {
 export interface UnagentSessionHostOptions {
   readonly systemPrompt?: UnagentSystemPromptOption;
   readonly mcpServers?: readonly UnagentMcpServerOption[];
+  readonly skillDirs?: readonly string[];
 }
 
 export interface UnagentInitializeResult {
@@ -126,7 +127,7 @@ export class UnagentRpcClient {
     string,
     RuntimeSubmissionSettlement
   >();
-  private buffer = '';
+  private readonly pendingChunks: string[] = [];
   private nextRequestId = 0;
   private sessionId: string | null = null;
   private lastSeenSeq = 0;
@@ -191,6 +192,9 @@ export class UnagentRpcClient {
       ...(host?.mcpServers !== undefined && host.mcpServers.length > 0
         ? { mcpServers: host.mcpServers }
         : {}),
+      ...(host?.skillDirs !== undefined && host.skillDirs.length > 0
+        ? { skillDirs: host.skillDirs }
+        : {}),
     });
     return this.acceptAttach('session.create', raw);
   }
@@ -207,6 +211,9 @@ export class UnagentRpcClient {
         : {}),
       ...(host?.mcpServers !== undefined && host.mcpServers.length > 0
         ? { mcpServers: host.mcpServers }
+        : {}),
+      ...(host?.skillDirs !== undefined && host.skillDirs.length > 0
+        ? { skillDirs: host.skillDirs }
         : {}),
     });
     return this.acceptAttach('session.resume', raw);
@@ -386,18 +393,26 @@ export class UnagentRpcClient {
   private readonly onData = (chunk: Buffer | string): void => {
     if (this.closed) return;
     const text = typeof chunk === 'string' ? chunk : this.decoder.write(chunk);
-    this.buffer += text;
-    let newlineIndex = this.buffer.indexOf('\n');
+    let start = 0;
+    let newlineIndex = text.indexOf('\n', start);
     while (newlineIndex !== -1) {
-      let line = this.buffer.slice(0, newlineIndex);
-      this.buffer = this.buffer.slice(newlineIndex + 1);
+      const part = text.slice(start, newlineIndex);
+      let line =
+        this.pendingChunks.length > 0
+          ? `${this.pendingChunks.join('')}${part}`
+          : part;
+      this.pendingChunks.length = 0;
       if (line.endsWith('\r')) {
         line = line.slice(0, -1);
       }
       if (line.length > 0) {
         this.handleLine(line);
       }
-      newlineIndex = this.buffer.indexOf('\n');
+      start = newlineIndex + 1;
+      newlineIndex = text.indexOf('\n', start);
+    }
+    if (start < text.length) {
+      this.pendingChunks.push(text.slice(start));
     }
   };
 
@@ -558,6 +573,14 @@ export class UnagentRpcClient {
       decision,
       scope: 'once',
     }).catch((error: unknown) => {
+      if (
+        error instanceof RpcRemoteError &&
+        error.kind === 'approval_not_pending'
+      ) {
+        // Read-only tools auto-resolve synchronously in unAgent's pipeline
+        // before a client response arrives; this is expected.
+        return;
+      }
       this.logger.warn(
         { error, requestId, toolName, decision },
         'failed answering unAgent approval/requested',

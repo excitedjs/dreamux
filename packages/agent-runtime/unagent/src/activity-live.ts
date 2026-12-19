@@ -152,6 +152,7 @@ export class UnagentLiveActivity {
   private contextWindowTokens: number | null = null;
   private lastContextUsedTokens: number | null = null;
   private sawTurnUsage = false;
+  private messageSeq = 0;
 
   constructor(private readonly events: AgentRuntimeEventSink) {}
 
@@ -244,13 +245,12 @@ export class UnagentLiveActivity {
     if (type === 'model/message' && event['partial'] !== true) {
       const text = extractUnagentAssistantText(event['message']);
       if (text !== null) {
-        const turnId =
-          typeof event['turnId'] === 'string' ? event['turnId'] : 'turn';
-        const step = typeof event['step'] === 'number' ? event['step'] : 0;
-        const seq = typeof event['seq'] === 'number' ? event['seq'] : step;
+        // Upstream AssistantMessage has no native message id; use a monotonic
+        // process-local display id per the neutral Activity contract.
+        this.messageSeq += 1;
         this.events({
           kind: 'assistant.message',
-          id: `${turnId}:${seq}`,
+          id: `unagent-msg-${this.messageSeq}`,
           occurredAt,
           text,
         });

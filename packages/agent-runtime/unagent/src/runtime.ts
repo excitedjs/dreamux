@@ -18,8 +18,9 @@ import { RuntimeStateFence, SupervisedChild } from '@excitedjs/dreamux-utils';
 import type { UnagentConfig } from './config.js';
 import {
   allocateUnagentSocketPath,
+  normalizedUnagentSpawnEnv,
+  resolveUnagentPath,
   unagentLogPath,
-  unagentSpawnEnv,
 } from './paths.js';
 import {
   UnagentRpcClient,
@@ -76,13 +77,20 @@ export function buildUnagentMcpServers(
 export function buildUnagentHostOptions(
   context: Pick<
     AgentRuntimeCreateContext<UnagentConfig>,
-    'systemPrompt' | 'mcpServers'
+    'systemPrompt' | 'mcpServers' | 'skillSources'
   >,
 ): {
   hostOptions: UnagentSessionHostOptions | undefined;
   injectedMcpPrefixes: string[];
 } {
   const mcpServers = buildUnagentMcpServers(context.mcpServers);
+  const skillDirs = [
+    ...new Set(
+      context.skillSources
+        .map((source) => source.path.trim())
+        .filter((dir) => dir !== ''),
+    ),
+  ];
   let systemPrompt: UnagentSessionHostOptions['systemPrompt'];
   if (context.systemPrompt !== undefined) {
     // Per AgentRuntimeSystemPrompt contract, apply at most one form when both
@@ -97,12 +105,14 @@ export function buildUnagentHostOptions(
       systemPrompt = { replace: context.systemPrompt.replace };
     }
   }
-  const hasOptions = systemPrompt !== undefined || mcpServers.length > 0;
+  const hasOptions =
+    systemPrompt !== undefined || mcpServers.length > 0 || skillDirs.length > 0;
   return {
     hostOptions: hasOptions
       ? {
           ...(systemPrompt !== undefined ? { systemPrompt } : {}),
           ...(mcpServers.length > 0 ? { mcpServers } : {}),
+          ...(skillDirs.length > 0 ? { skillDirs } : {}),
         }
       : undefined,
     injectedMcpPrefixes: mcpServers.map((server) => `${server.name}.`),
@@ -112,16 +122,18 @@ export function buildUnagentHostOptions(
 export function buildUnagentDaemonArgs(
   config: UnagentConfig,
   socketPath: string,
+  cwd: string = globalThis.process.cwd(),
+  env: Record<string, string | undefined> = globalThis.process.env,
 ): string[] {
   const args = ['--socket', socketPath];
   if (config.data_dir !== null) {
-    args.push('--data-dir', config.data_dir);
+    args.push('--data-dir', resolveUnagentPath(config.data_dir, cwd, env));
   }
   if (config.settings !== null) {
-    args.push('--settings', config.settings);
+    args.push('--settings', resolveUnagentPath(config.settings, cwd, env));
   }
   if (config.profile !== null) {
-    args.push('--profile', config.profile);
+    args.push('--profile', resolveUnagentPath(config.profile, cwd, env));
   }
   args.push(...config.extra_args);
   return args;
@@ -300,8 +312,16 @@ export class UnagentRuntime implements AgentRuntime {
       });
       this.logStream = logStream;
 
-      const args = buildUnagentDaemonArgs(this.context.config, socketPath);
-      const env = unagentSpawnEnv(this.context.config.extra_env);
+      const env = normalizedUnagentSpawnEnv(
+        this.context.config.extra_env,
+        this.context.cwd,
+      );
+      const args = buildUnagentDaemonArgs(
+        this.context.config,
+        socketPath,
+        this.context.cwd,
+        env,
+      );
       child = new SupervisedChild({
         kind: 'spawn',
         command: this.context.config.bin,
@@ -378,7 +398,7 @@ export class UnagentRuntime implements AgentRuntime {
         !init.capabilities.includes('session.options')
       ) {
         throw new Error(
-          'Connected unagent-daemon does not advertise required "session.options" capability for per-session systemPrompt/mcpServers injection',
+          'Connected unagent-daemon does not advertise required "session.options" capability for per-session systemPrompt/mcpServers/skillDirs injection',
         );
       }
 

@@ -1,13 +1,12 @@
 /**
- * Minimum `@unagent/cli` version for the headless `unagent-daemon` binary.
+ * Version parser for `unagent-daemon --version` output.
  *
- * Runtime handshakes also verify the additive `session.options` capability when
- * Dreamux supplies per-session `systemPrompt` or `mcpServers`, so an older
- * daemon without upstream PR #3 fails loudly at startup instead of silently
- * dropping host options.
+ * Released `@unagent/cli@0.1.5` does not yet ship `unagent-daemon`,
+ * `--version`, or the `session.options` capability (submitted in
+ * `unagent-dev/unagent#3`). Therefore, this module validates the `--version`
+ * format only (semver or `dev`), while the real compatibility gate is the
+ * daemon `initialize` capability check (`session.options`) during startup.
  */
-export const MIN_UNAGENT_VERSION = '0.1.5';
-
 const SEMVER_PATTERN = /\b(\d+)\.(\d+)\.(\d+)\b/;
 
 export interface SemverTuple {
@@ -26,19 +25,7 @@ export function parseUnagentVersion(raw: string): SemverTuple | null {
   };
 }
 
-export function compareSemver(a: SemverTuple, b: SemverTuple): number {
-  if (a.major !== b.major) return a.major - b.major;
-  if (a.minor !== b.minor) return a.minor - b.minor;
-  return a.patch - b.patch;
-}
-
-export function unagentVersionSatisfies(
-  raw: string,
-  minimum: string = MIN_UNAGENT_VERSION,
-): boolean {
-  if (raw.trim() === 'dev') return true;
-  const actual = parseUnagentVersion(raw);
-  const min = parseUnagentVersion(minimum);
-  if (actual === null || min === null) return false;
-  return compareSemver(actual, min) >= 0;
+export function isValidUnagentVersion(raw: string): boolean {
+  const trimmed = raw.trim();
+  return trimmed === 'dev' || parseUnagentVersion(trimmed) !== null;
 }

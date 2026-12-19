@@ -46,14 +46,37 @@ export function expandTildePath(
   return input;
 }
 
-function resolveRelativePath(
+export function resolveUnagentPath(
   raw: string,
   baseDir: string,
-  env: DreamuxEnvironment,
+  env: DreamuxEnvironment = globalThis.process.env,
   homeOverride?: string,
 ): string {
   const expanded = expandTildePath(raw, env, homeOverride);
   return isAbsolute(expanded) ? resolve(expanded) : resolve(baseDir, expanded);
+}
+
+/**
+ * Normalize spawn env so `UNAGENT_HOME` (if set via `extra_env` or ambient env)
+ * uses the exact same tilde/relative path resolution as cold activity reads.
+ */
+export function normalizedUnagentSpawnEnv(
+  extraEnv: Readonly<Record<string, string>>,
+  baseCwd: string,
+  baseEnv: DreamuxEnvironment = globalThis.process.env,
+  homeOverride?: string,
+): Record<string, string | undefined> {
+  const merged = unagentSpawnEnv(extraEnv, baseEnv);
+  const rawHome = merged['UNAGENT_HOME'];
+  if (rawHome !== undefined && rawHome.trim() !== '') {
+    merged['UNAGENT_HOME'] = resolveUnagentPath(
+      rawHome.trim(),
+      baseCwd,
+      merged,
+      homeOverride,
+    );
+  }
+  return merged;
 }
 
 /**
@@ -67,7 +90,7 @@ export function resolveUnagentHome(
 ): string {
   const fromEnv = env['UNAGENT_HOME'];
   if (fromEnv !== undefined && fromEnv.trim() !== '') {
-    return resolveRelativePath(fromEnv.trim(), baseCwd, env, homeOverride);
+    return resolveUnagentPath(fromEnv.trim(), baseCwd, env, homeOverride);
   }
   return join(resolveHomeDir(env, homeOverride), UNAGENT_HOME_DIR_NAME);
 }
@@ -102,10 +125,10 @@ export function resolveUnagentDataDir(
 ): string {
   const cliDataDir = readFlagValue(config.extra_args, '--data-dir');
   if (cliDataDir !== null) {
-    return resolveRelativePath(cliDataDir, baseCwd, env, homeOverride);
+    return resolveUnagentPath(cliDataDir, baseCwd, env, homeOverride);
   }
   if (config.data_dir !== null) {
-    return resolveRelativePath(config.data_dir, baseCwd, env, homeOverride);
+    return resolveUnagentPath(config.data_dir, baseCwd, env, homeOverride);
   }
   return resolveUnagentHome(env, homeOverride, baseCwd);
 }

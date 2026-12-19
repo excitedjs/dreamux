@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { ActivityError } from './activity-error.js';
-import { isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 /**
  * Neutral scan primitives shared by provider-owned Activity readers. This module
@@ -130,7 +130,7 @@ export interface OpenedActivityFile {
 
 export async function openActivityFile(
   candidate: string,
-  canonicalRoots: readonly string[],
+  allowedRoots: readonly string[],
   messages: ActivityFileMessages,
 ): Promise<OpenedActivityFile> {
   const { handle, info: opened } = await openActivityHandle(
@@ -142,6 +142,9 @@ export async function openActivityFile(
     if (!opened.isFile()) {
       throw new ActivityError('invalid', messages.notRegularFile);
     }
+    const canonicalRoots = await Promise.all(
+      allowedRoots.map((root) => realpath(root).catch(() => resolve(root))),
+    );
     if (!canonicalRoots.some((root) => isPathWithin(root, canonicalPath))) {
       throw new ActivityError('locator_outside_root', messages.outsideRoot);
     }
@@ -231,5 +234,126 @@ function classifyOpenError(
   }
   return new ActivityError('unreadable', messages.unreadable, {
     cause: error,
+  });
+}
+
+export interface JsonlTailLine {
+  readonly start: number;
+  readonly boundaryBytes: Buffer;
+  readonly entry: Record<string, unknown>;
+}
+
+export interface JsonlTailWindowResult {
+  readonly lines: JsonlTailLine[];
+  readonly boundReached: boolean;
+}
+
+function isPlainJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Parse JSON-object lines backwards from the end of `bytes`, keeping the newest
+ * `maxEntries` entries so hitting the scan budget drops oldest history rather
+ * than newest records.
+ */
+export function scanJsonlTailWindow(input: {
+  readonly bytes: Buffer;
+  readonly windowStart: number;
+  readonly skipFirstPartialLine: boolean;
+  readonly maxEntries: number;
+  readonly maxElapsedMs: number;
+  readonly limitError: () => Error;
+}): JsonlTailWindowResult {
+  const { bytes, windowStart, skipFirstPartialLine } = input;
+  const budget = createScanBudget({
+    maxEntries: input.maxEntries,
+    maxElapsedMs: input.maxElapsedMs,
+    limitError: input.limitError,
+  });
+  let minOffset = 0;
+  let boundReached = windowStart > 0;
+  if (skipFirstPartialLine) {
+    const firstNewline = bytes.indexOf(0x0a);
+    if (firstNewline === -1) {
+      return { lines: [], boundReached: true };
+    }
+    minOffset = firstNewline + 1;
+  }
+
+  const reversed: JsonlTailLine[] = [];
+  let cursorEnd = bytes.length;
+  while (cursorEnd > minOffset) {
+    let lineEnd = cursorEnd;
+    if (bytes[lineEnd - 1] === 0x0a) {
+      lineEnd -= 1;
+    }
+    const prevNewline =
+      lineEnd > minOffset ? bytes.lastIndexOf(0x0a, lineEnd - 1) : -1;
+    const lineStartInBuf =
+      prevNewline >= minOffset ? prevNewline + 1 : minOffset;
+    cursorEnd = lineStartInBuf;
+
+    let sliceEnd = lineEnd;
+    if (sliceEnd > lineStartInBuf && bytes[sliceEnd - 1] === 0x0d) {
+      sliceEnd -= 1;
+    }
+    const lineBytes = bytes.subarray(lineStartInBuf, sliceEnd);
+    if (lineBytes.length === 0) continue;
+    const raw = lineBytes.toString('utf8').trim();
+    if (raw === '') continue;
+
+    try {
+      budget.inspect();
+    } catch {
+      boundReached = true;
+      break;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!isPlainJsonRecord(parsed)) continue;
+    reversed.push({
+      start: windowStart + lineStartInBuf,
+      boundaryBytes: lineBytes,
+      entry: parsed,
+    });
+  }
+  reversed.reverse();
+  return { lines: reversed, boundReached };
+}
+
+/**
+ * Read a bounded tail window ending at `windowEnd` and parse its JSONL object
+ * lines in reverse. Peeks one byte before `windowStart` when non-zero so a
+ * byte-aligned window starting right after LF does not discard its first line.
+ */
+export async function readJsonlTailWindow(input: {
+  readonly reader: PositionalReader;
+  readonly windowEnd: number;
+  readonly maxBytes: number;
+  readonly maxEntries: number;
+  readonly maxElapsedMs: number;
+  readonly limitError: () => Error;
+}): Promise<JsonlTailWindowResult> {
+  const windowStart = Math.max(0, input.windowEnd - input.maxBytes);
+  const readStart = windowStart > 0 ? windowStart - 1 : 0;
+  const rawBytes = await readBytesAt(
+    input.reader,
+    readStart,
+    input.windowEnd - readStart,
+  );
+  const skipFirstPartialLine = windowStart > 0 && rawBytes[0] !== 0x0a;
+  const bytes = windowStart > 0 ? rawBytes.subarray(1) : rawBytes;
+  return scanJsonlTailWindow({
+    bytes,
+    windowStart,
+    skipFirstPartialLine,
+    maxEntries: input.maxEntries,
+    maxElapsedMs: input.maxElapsedMs,
+    limitError: input.limitError,
   });
 }

@@ -576,14 +576,17 @@ failing the turn loudly if the model ends without calling it). (Task:
 ## unAgent runtime provider
 
 An agent can select the external `npm:@excitedjs/agent-runtime-unagent`
-provider, which drives a dedicated headless `unagent-daemon` subprocess over a
-volatile JSON-RPC 2.0 Unix socket (or Windows named pipe). Model settings and
+provider (currently workspace/source-only with `shouldPublish: false` until npm
+bootstrap), which drives a dedicated headless `unagent-daemon` subprocess over
+a volatile JSON-RPC 2.0 Unix socket (or Windows named pipe). Model settings and
 session storage stay under unAgent's operator state root (`$UNAGENT_HOME` or
 `~/.unAgent`, with optional `data_dir`, `settings`, and `profile` overrides).
-Core-supplied `systemPrompt` and `mcpServers` (namespaced `dreamux-<name>` in an
-isolated per-session `McpHub`) pass ephemerally on `session.create` and
-`session.resume` without mutating `settings.toml` or persisting credentials into
-`events.jsonl` (requiring upstream
+Core-supplied `systemPrompt`, `mcpServers` (namespaced `dreamux-<name>` in an
+isolated per-session `McpHub`), and `skillSources` (`skillDirs` exposed as
+`host:<slug>` skills in unAgent's `# Skills` prompt section and `skill` tool)
+pass ephemerally on `session.create` and `session.resume` without mutating
+`settings.toml`, copying skills, or persisting credentials into `events.jsonl`
+(requiring upstream
 [unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3); older
 daemons fail loudly). Private reasoning is never forwarded as progress or final
 response text; turns settle strictly on `turn/completed`; unattended
