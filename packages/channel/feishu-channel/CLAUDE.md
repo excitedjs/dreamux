@@ -5,10 +5,8 @@ the plugin factory, and the plugin contributes the Feishu `ChannelProvider`
 (alias `builtin:feishu`, issue #209 slice 5) and publishes the Feishu extension
 api. It sits between
 `@excitedjs/feishu-transport` and `@excitedjs/dreamux`, implements the neutral
-`@excitedjs/dreamux-types` `ChannelProvider`/`ChannelSession` contract, and
-depends on `@excitedjs/dreamux-types`, `@excitedjs/dreamux-utils`,
-`@excitedjs/feishu-transport`, and `yargs-parser` for slash-command arguments —
-never on `@excitedjs/dreamux` core.
+`@excitedjs/dreamux-types` `ChannelProvider`/`ChannelSession` contract
+and stays independent of Dreamux core.
 
 ## Responsibilities
 
@@ -87,6 +85,10 @@ never on `@excitedjs/dreamux` core.
   while unbound topics drop unmentioned messages
   (`group_unbound_topic_not_mentioned`).
 - Normalize inbound Feishu content into agent-facing channel results.
+- Keep Mermaid rendering in agent reply preparation. The worker returns
+  PNGs in memory and runs only for supported fences. A local rendering
+  failure retains source. An upload failure must reach the caller.
+  The Channel requests fill width only for ordinary interactive replies.
 - Own document-comment delivery: one submission per subscriber, fanned out
   concurrently. The event payload carries no text, so a delivered event reads
   the comment it names once — its own body, and where in the document it is
@@ -127,9 +129,10 @@ never on `@excitedjs/dreamux` core.
 
 - Do not import the Lark SDK directly. Use `@excitedjs/feishu-transport` for
   platform calls. Do not import `@excitedjs/dreamux` core.
-- Allowed upstream deps: `@excitedjs/dreamux-types`, `@excitedjs/dreamux-utils`,
-  `@excitedjs/feishu-transport`, and `yargs-parser` for slash-command argument
-  parsing. Pure neutral helpers (atomic writes, OS primitives, config
+- Allowed dependencies are `@excitedjs/dreamux-types`, `@excitedjs/dreamux-utils`,
+  `@excitedjs/feishu-transport`, `yargs-parser` for slash-command arguments,
+  and `pele` and `@resvg/resvg-js` in the
+  flowchart worker. Pure neutral helpers (atomic writes, OS primitives, config
   validation) go to `@excitedjs/dreamux-utils` — channel
   source may import from there but may not add new host-owned path/layout/socket
   contracts into dreamux-utils (see `dreamux-utils/src/os.ts` header for the

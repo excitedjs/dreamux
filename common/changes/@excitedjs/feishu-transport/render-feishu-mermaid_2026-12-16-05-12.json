@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Support optional fill width for generated interactive Markdown cards, include that width in the per-message size budget, and unify single-pass top-level Markdown fence/image scanning and edit application.",
+      "type": "minor",
+      "packageName": "@excitedjs/feishu-transport"
+    }
+  ],
+  "packageName": "@excitedjs/feishu-transport",
+  "email": "053700@gmail.com"
+}

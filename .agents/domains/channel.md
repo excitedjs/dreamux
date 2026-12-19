@@ -196,20 +196,45 @@ notices omit it and remain interactive. Core has no Feishu config concept.
 
 Transport's per-call `messageType` chooses Card JSON 2.0 with one `markdown`
 element or `{ zh_cn: { content: [[{ tag: "md", text: body }]] } }`. Authored
-mentions stay as written; width stays unchanged. The retired heading/table
+mentions stay as written. The Channel requests `cardWidth: 'fill'` for ordinary
+interactive replies, including split parts. Transport includes that width in
+the envelope and split budget. Omission leaves platform width unchanged.
+Posts have no card width. The retired heading/table
 renderer and `editText` remain retired. Explicit cards, question/binding
 cards and COT retain their existing interactive paths.
 
-`transport/message-content.ts` owns both envelopes, actual Markdown image
-tokens and source replacement, and the 28 KiB serialized-content budget
-including JSON escaping. Its marked traversal retains source offsets so code,
-nested inline tokens, table cells and CRLF are preserved during replacement.
+`transport/message-content.ts` owns both envelopes, single-pass Markdown media
+scanning (`scanMarkdownMedia` for local image destinations and closed top-level
+fenced code blocks using tokenizer-recorded top-level spans so omitted link
+reference definitions cannot skew offsets), source edit application
+(`applyMarkdownEdits`, with `localMarkdownImages` / `replaceLocalMarkdownImages`
+delegating to it), and the 28 KiB serialized-content budget including JSON
+escaping. Its marked traversal retains source offsets so code, nested inline
+tokens, table cells and CRLF are preserved during replacement.
 A reference image is made inline without changing a shared ordinary-link
 reference. Oversized bodies retain the existing block/fence/table/line/grapheme
 split; a table header plus an indivisible oversized row fails explicitly.
 
-`FeishuOutbound.sendText` resolves the target once, asynchronously reads local
-absolute image paths, uploads bytes, and replaces only image destinations.
+`FeishuOutbound.sendText` resolves the target once. For agent replies, the
+Channel filters closed top-level `mermaid` fences reported by
+`scanMarkdownMedia` for supported `flowchart` or `graph` diagrams and renders
+them into inline PNGs in source order, for both interactive and post
+presentation. Literal outer fences, other diagram types and incomplete fences
+remain source. A local render error preserves the affected block. A platform
+image-upload error follows the reply failure path. Rendering uses system fonts,
+including installed Chinese fonts where needed. The
+[flowchart worker](/packages/channel/feishu-channel/src/outbound/flowchart-worker.ts)
+loads Pele and resvg-js off the daemon event loop. See the
+[rendering and width decision](/.agents/tasks/channel/render-feishu-mermaid/technical-design/final.md)
+for the supported subset, raster bounds and fallback behavior.
+Because `scanMarkdownMedia` identifies both local image destinations and closed
+top-level fences in one pass on the original Markdown, only original image nodes
+can trigger local reads and the two replacement sets stay disjoint. The Channel
+uploads successful PNGs, then asynchronously reads and uploads local images,
+adds missing blank lines around rendered diagrams in
+[flowchart edits](/packages/channel/feishu-channel/src/outbound/flowcharts.ts),
+and applies both sets of replacements together through Transport's
+`applyMarkdownEdits`.
 Absolute-path recognition follows the daemon's native platform, including
 Windows drive paths and backslash UNC paths. Markdown escaping still applies;
 an angle-bracket destination such as `<C:/images/shot (1).png>` avoids backslash

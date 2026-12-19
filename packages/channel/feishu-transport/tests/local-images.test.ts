@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyMarkdownEdits,
   localMarkdownImages,
   replaceLocalMarkdownImages,
+  scanMarkdownMedia,
 } from '../src/transport/message-content.js';
 
 function rewrite(body: string) {
@@ -95,3 +97,73 @@ it.each([
     });
   },
 );
+
+describe('unified top-level fence and local image scanning', () => {
+  it('keeps real fence and real image disjoint when a reference definition repeats the fence', () => {
+    const img = '![shot](/synthetic/shot.png)';
+    const chart = '```mermaid\ngraph TD\nA-->B\n%% ' + img + '\n```';
+    const def = '[doc]: https://example.org "caption\n' + chart + '\n"';
+    const body = [def, chart, img].join('\n\n');
+    for (const sample of [body, body.replaceAll('\n', '\r\n')]) {
+      const { images, fences } = scanMarkdownMedia(sample);
+      expect(fences).toHaveLength(1);
+      expect(images).toHaveLength(1);
+      expect(fences[0]!.lang).toBe('mermaid');
+      expect(fences[0]!.end).toBeLessThan(images[0]!.start);
+      expect(sample.slice(fences[0]!.start, fences[0]!.end)).toBe(
+        sample.includes('\r\n') ? chart.replaceAll('\n', '\r\n') : chart,
+      );
+      const rewritten = applyMarkdownEdits(sample, [
+        {
+          start: fences[0]!.start,
+          end: fences[0]!.end,
+          text: '![Flowchart](img_graph)',
+        },
+        {
+          start: images[0]!.start,
+          end: images[0]!.end,
+          text: images[0]!.prefix + 'img_local' + images[0]!.suffix,
+        },
+      ]);
+      const expected = [def, '![Flowchart](img_graph)', '![shot](img_local)']
+        .join('\n\n')
+        .replaceAll('\n', sample.includes('\r\n') ? '\r\n' : '\n');
+      expect(rewritten).toBe(expected);
+    }
+  });
+
+  it('collects only closed top-level fences and ignores nested or unclosed ones', () => {
+    const body = [
+      '> ```mermaid\n> graph TD\n> A-->B\n> ```',
+      '- item\n\n  ```mermaid\n  graph TD\n  A-->B\n  ```',
+      '```mermaid\ngraph TD\nA-->B\n```   ',
+      '```mermaid\ngraph TD\nA-->B\n```\t',
+    ].join('\n\n');
+    const { fences } = scanMarkdownMedia(body);
+    expect(fences).toHaveLength(1);
+    expect(body.slice(fences[0]!.start, fences[0]!.end)).toBe(
+      '```mermaid\ngraph TD\nA-->B\n```   ',
+    );
+  });
+
+  it('keeps local image positions intact when a definition merges into a preceding paragraph', () => {
+    const body = 'p\n[ref]: /b.png "![x](/x.png)"\n|---|\n';
+    expect(rewrite(body)).toEqual({
+      paths: ['/x.png'],
+      text: 'p\n[ref]: /b.png "![x](img_0)"\n|---|\n',
+    });
+  });
+
+  it('keeps tab-indented nested list images disjoint across LF and CRLF', () => {
+    const body = '- item\n\n\t![x](/x.png)\n  - ![x](/x.png)';
+    const expected = '- item\n\n\t![x](img_0)\n  - ![x](img_1)';
+    for (const crlf of [false, true]) {
+      const sample = crlf ? body.replaceAll('\n', '\r\n') : body;
+      const want = crlf ? expected.replaceAll('\n', '\r\n') : expected;
+      expect(rewrite(sample)).toEqual({
+        paths: ['/x.png', '/x.png'],
+        text: want,
+      });
+    }
+  });
+});

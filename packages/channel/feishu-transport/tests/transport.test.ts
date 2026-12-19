@@ -1353,6 +1353,95 @@ describe('createFeishuTransport — fetchDocCommentText', () => {
 });
 
 describe('outbound content and placement over returned platform messages', () => {
+  test('sends a short fill-width Markdown card', async () => {
+    const stub = stubClient();
+    await buildTransport(stub).send({ chatId: 'oc_chat' }, 'hello', {
+      cardWidth: 'fill',
+    });
+
+    expect(JSON.parse(sentRequests(stub)[0]!.data.content)).toEqual({
+      schema: '2.0',
+      config: { update_multi: true, width_mode: 'fill' },
+      body: { elements: [{ tag: 'markdown', content: 'hello' }] },
+    });
+  });
+
+  test('uses fill width and its byte budget for every split card', async () => {
+    const stub = stubClient();
+    const body = 'A quoted "line" with 中文.\n'.repeat(3000);
+    await buildTransport(stub).send({ chatId: 'oc_chat' }, body, {
+      cardWidth: 'fill',
+    });
+
+    const sent = sentRequests(stub);
+    expect(sent.length).toBeGreaterThan(1);
+    expect(cardBodies(stub).join('')).toBe(body);
+    for (const message of sent) {
+      expect(JSON.parse(message.data.content).config).toEqual({
+        update_multi: true,
+        width_mode: 'fill',
+      });
+      expect(
+        Buffer.byteLength(message.data.content, 'utf8'),
+      ).toBeLessThanOrEqual(FEISHU_MESSAGE_CONTENT_SAFE_BYTES);
+    }
+  });
+
+  test('splits at the serialized fill-width byte boundary', async () => {
+    const envelope = JSON.stringify({
+      schema: '2.0',
+      config: { update_multi: true, width_mode: 'fill' },
+      body: { elements: [{ tag: 'markdown', content: '' }] },
+    });
+    // The prefix costs five serialized bytes: three UTF-8 bytes and an
+    // escaped quote. The remainder fills the envelope exactly.
+    const body = `中"${'a'.repeat(
+      FEISHU_MESSAGE_CONTENT_SAFE_BYTES - Buffer.byteLength(envelope) - 5,
+    )}`;
+    const exact = stubClient();
+    await buildTransport(exact).send({ chatId: 'oc_chat' }, body, {
+      cardWidth: 'fill',
+    });
+    expect(sentRequests(exact)).toHaveLength(1);
+    expect(Buffer.byteLength(sentRequests(exact)[0]!.data.content)).toBe(
+      FEISHU_MESSAGE_CONTENT_SAFE_BYTES,
+    );
+
+    const over = stubClient();
+    await buildTransport(over).send({ chatId: 'oc_chat' }, `${body}a`, {
+      cardWidth: 'fill',
+    });
+    expect(sentRequests(over)).toHaveLength(2);
+    expect(cardBodies(over).join('')).toBe(`${body}a`);
+    for (const message of sentRequests(over)) {
+      expect(JSON.parse(message.data.content).config.width_mode).toBe('fill');
+      expect(Buffer.byteLength(message.data.content)).toBeLessThanOrEqual(
+        FEISHU_MESSAGE_CONTENT_SAFE_BYTES,
+      );
+    }
+
+    const defaultWidth = stubClient();
+    await buildTransport(defaultWidth).send({ chatId: 'oc_chat' }, `${body}a`);
+    expect(sentRequests(defaultWidth)).toHaveLength(1);
+  });
+
+  test('ignores card width for posts and caller-owned cards', async () => {
+    const post = stubClient();
+    await buildTransport(post, 'post').send({ chatId: 'oc_chat' }, 'hello', {
+      cardWidth: 'fill',
+    });
+    expect(JSON.parse(sentRequests(post)[0]!.data.content)).toEqual({
+      zh_cn: { content: [[{ tag: 'md', text: 'hello' }]] },
+    });
+
+    const raw = stubClient();
+    const card = { config: { update_multi: true }, elements: [{ tag: 'div' }] };
+    await buildTransport(raw).sendCard({ chatId: 'oc_chat' }, card, {
+      cardWidth: 'fill',
+    });
+    expect(JSON.parse(sentRequests(raw)[0]!.data.content)).toEqual(card);
+  });
+
   test('sends the authored body as one Markdown card', async () => {
     const stub = stubClient();
     const transport = buildTransport(stub);
