@@ -33,7 +33,7 @@ The five official package-root defaults implement the neutral provider factory
 contracts, so configured bare `npm:@excitedjs/agent-runtime-codex`,
 `npm:@excitedjs/agent-runtime-claude-code`,
 `npm:@excitedjs/agent-runtime-antigravity`, `npm:@excitedjs/agent-runtime-pi`,
-and `npm:@excitedjs/feishu-channel`
+`npm:@excitedjs/agent-runtime-unagent`, and `npm:@excitedjs/feishu-channel`
 refs load providers directly. Named bare constructors keep their own options.
 Each builtin package also exports its explicit plugin factory (`createCodexPlugin`,
 `createClaudeCodePlugin`, `createFeishuPlugin`); builtin plugin composition
@@ -1398,6 +1398,46 @@ Source:
 - `/packages/agent-runtime/pi/src/activity-reader.ts`
 - `/packages/agent-runtime/pi/src/paths.ts`
 - `/packages/agent-runtime/pi/src/mcp-extension.ts`
+
+## unAgent External Provider
+
+`@excitedjs/agent-runtime-unagent` is an external provider loaded through
+`npm:@excitedjs/agent-runtime-unagent`; it is not a builtin plugin and Core has
+no unAgent branch. Each agent runs one supervised headless `unagent-daemon`
+subprocess listening on a volatile Unix-domain socket (allocated from
+`paths.runtimeSocketDirs()` within the `sun_path` budget, or a Windows named
+pipe) speaking unAgent's newline-framed JSON-RPC 2.0 protocol. The provider
+depends only on `@excitedjs/dreamux-types` and `@excitedjs/dreamux-utils` (zero
+third-party dependencies) and reads operator settings and sessions under
+`$UNAGENT_HOME` / `~/.unAgent` (or explicit `data_dir`/`settings`/`profile`
+overrides) without mutating `settings.toml`.
+
+Host customizations (`systemPrompt` and Core-injected `mcpServers`, namespaced
+as `dreamux-<name>`) are sent ephemerally on `session.create` and re-supplied on
+`session.resume` using unAgent's additive `session.options` capability
+([unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3)); daemons
+in setup mode or lacking `session.options` when host options are present fail
+loudly at startup. `outputSchema` fails loudly with
+`UnsupportedAgentRuntimeFeatureError`. Private reasoning (`session.reasoning`
+and `model/message.message.reasoning`) is never forwarded as progress or final
+response text. Submissions settle strictly on `turn/completed`, never on
+`turn.submit` admission or tool calls. Unattended `approval/requested` prompts
+are denied immediately (`scope: "once"`) by default; opting into
+`auto_approve_injected_mcp: true` allows only Dreamux-injected MCP tools
+(`dreamux-<name>.*`) while continuing to deny all other unapproved tool calls.
+Unattended `user-input/requested` prompts are cancelled (`unavailable`). Cold
+`readRecentActivity` reads `<dataDir>/sessions/<sessionId>/events.jsonl` with
+bounded tail scanning and verified opaque cursors.
+
+Source:
+
+- `/packages/agent-runtime/unagent/src/provider.ts`
+- `/packages/agent-runtime/unagent/src/runtime.ts`
+- `/packages/agent-runtime/unagent/src/rpc.ts`
+- `/packages/agent-runtime/unagent/src/activity-live.ts`
+- `/packages/agent-runtime/unagent/src/activity-reader.ts`
+- `/packages/agent-runtime/unagent/src/paths.ts`
+- `/packages/agent-runtime/unagent/src/config.ts`
 
 ## Invariants
 

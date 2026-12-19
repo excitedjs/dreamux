@@ -573,6 +573,26 @@ cold activity reads walk Pi's active v3 tree branch after stop, and neutral
 failing the turn loudly if the model ends without calling it). (Task:
 [integrate Pi runtime](/.agents/tasks/architecture/integrate-pi-runtime/README.md).)
 
+## unAgent runtime provider
+
+An agent can select the external `npm:@excitedjs/agent-runtime-unagent`
+provider, which drives a dedicated headless `unagent-daemon` subprocess over a
+volatile JSON-RPC 2.0 Unix socket (or Windows named pipe). Model settings and
+session storage stay under unAgent's operator state root (`$UNAGENT_HOME` or
+`~/.unAgent`, with optional `data_dir`, `settings`, and `profile` overrides).
+Core-supplied `systemPrompt` and `mcpServers` (namespaced `dreamux-<name>` in an
+isolated per-session `McpHub`) pass ephemerally on `session.create` and
+`session.resume` without mutating `settings.toml` or persisting credentials into
+`events.jsonl` (requiring upstream
+[unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3); older
+daemons fail loudly). Private reasoning is never forwarded as progress or final
+response text; turns settle strictly on `turn/completed`; unattended
+`approval/requested` prompts are denied by default (opt-in
+`auto_approve_injected_mcp: true` allows only `dreamux-<name>.*` tools);
+unattended `user-input/requested` prompts are cancelled; `outputSchema` fails
+loudly as unsupported; and cold `readRecentActivity` replays
+`<dataDir>/sessions/<sessionId>/events.jsonl` without reasoning text.
+
 ## Codex reasoning effort
 
 A submission containing `ultrathink` as a whole word, matched

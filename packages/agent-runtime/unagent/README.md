@@ -1,0 +1,90 @@
+# @excitedjs/agent-runtime-unagent
+
+External [Dreamux](https://github.com/excitedjs/dreamux) Agent Runtime provider
+for [unAgent](https://github.com/unagent-dev/unagent), driving a dedicated
+headless `unagent-daemon` subprocess over unAgent's newline-framed JSON-RPC 2.0
+Unix socket (or Windows named pipe) protocol. The default export is the neutral
+provider factory for `npm:@excitedjs/agent-runtime-unagent`.
+
+## Upstream Compatibility Status
+
+This provider uses unAgent's headless daemon binary (`unagent-daemon` with
+`--version`) and the additive `session.options` RPC capability (ephemeral
+per-session `systemPrompt` and isolated `mcpServers` on `session.create` /
+`session.resume`), submitted upstream in
+[unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3).
+
+- **Installable `@unagent/cli@0.1.5` today**: does **not** yet expose the
+  `unagent-daemon` binary, `--version`, or the `session.options` capability.
+  Running this provider against an unpatched daemon fails loudly at startup
+  instead of silently dropping host prompt or MCP configuration.
+- **With unagent-dev/unagent#3 (or a subsequent `@unagent/cli` release
+  containing it)**: `unagent-daemon` works headlessly on Linux, macOS, and
+  Windows without launching or scraping the Rust TUI.
+
+## Configuration
+
+```json
+{
+  "id": "unagent",
+  "provider": "npm:@excitedjs/agent-runtime-unagent",
+  "config": {
+    "bin": "unagent-daemon",
+    "data_dir": null,
+    "settings": null,
+    "profile": null,
+    "auto_approve_injected_mcp": false,
+    "extra_args": [],
+    "extra_env": {}
+  }
+}
+```
+
+- `bin`: Headless `unagent-daemon` binary path (default `"unagent-daemon"`).
+- `data_dir`: Optional `--data-dir` override (`null` uses `$UNAGENT_HOME` or
+  `~/.unAgent`).
+- `settings`: Optional `--settings` override (`null` uses
+  `$UNAGENT_HOME/settings.toml`).
+- `profile`: Optional `--profile` JSON path for explicit plugin profiles.
+- `auto_approve_injected_mcp`: Opt-in boolean (default `false`). By default,
+  all unattended `approval/requested` prompts are immediately denied (`once`)
+  so unAgent's `settings.toml` approval policy stays authoritative and turns
+  never stall waiting on interactive TUI input. Setting this to `true` allows
+  only Dreamux-injected MCP tools (`dreamux-<name>.*`) on `approval/requested`
+  while continuing to deny all other unapproved tool requests.
+- `extra_args`: Trailing raw CLI flags passed verbatim to `unagent-daemon`.
+- `extra_env`: Extra environment variables merged into the daemon environment.
+
+## Behavior & Boundaries
+
+- **Session continuity**: Fresh starts call `session.create`; non-null
+  `identity.sessionId` calls `session.resume` and fails loudly on mismatch or
+  missing session logs (never silently starting fresh).
+- **Host customizations**:
+  - `systemPrompt` and `mcpServers` are passed ephemerally over RPC on
+    `session.create` and re-supplied on `session.resume` without mutating
+    `~/.unAgent/settings.toml` or persisting credentials into `events.jsonl`.
+  - Core MCP servers are namespaced as `dreamux-<name>` and run inside
+    unAgent's session-scoped `McpHub` (with OS sandbox confinement on Linux via
+    `bubblewrap` and macOS via `sandbox-exec`).
+  - `outputSchema` is not supported natively by unAgent and fails loudly with
+    `UnsupportedFeatureError`.
+  - unAgent discovers workspace (`skills/`, `.agents/skills/`, `.claude/skills/`)
+    and `$UNAGENT_HOME/skills` skills natively; out-of-workspace Dreamux
+    `skillSources` are not copied into the workspace or `~/.unAgent/skills`.
+- **Privacy & turn settlement**:
+  - Private reasoning (`session.reasoning` notifications and
+    `model/message.message.reasoning`) is never forwarded as progress or final
+    response text.
+  - Submissions settle strictly on `turn/completed` (`completed`, `failed`, or
+    `interrupted`), never on `turn.submit` admission or tool calls.
+  - Unattended `user-input/requested` prompts are immediately cancelled
+    (`unavailable`).
+- **Cold activity reads**: `readRecentActivity` reads
+  `<dataDir>/sessions/<sessionId>/events.jsonl` directly with bounded tail
+  scanning and verified opaque cursors.
+
+## Boundary
+
+This package depends only on `@excitedjs/dreamux-types` and
+`@excitedjs/dreamux-utils`. It never imports Dreamux Core.

@@ -1,0 +1,495 @@
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import type {
+  AgentRuntimeCreateContext,
+  AgentRuntimeEvent,
+  AgentRuntimeLogger,
+  AgentRuntimeStateUpdate,
+} from '@excitedjs/dreamux-types';
+
+import { defaultUnagentConfig, type UnagentConfig } from '../src/config.js';
+import { UnagentRuntime } from '../src/runtime.js';
+
+const silentLogger: AgentRuntimeLogger = {
+  trace: () => undefined,
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+  child: () => silentLogger,
+};
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+  );
+});
+
+async function writeFakeDaemonScript(
+  dir: string,
+  body: string,
+): Promise<string> {
+  const scriptPath = join(dir, 'fake-unagent-daemon.mjs');
+  await writeFile(scriptPath, `#!/usr/bin/env node\n${body}\n`, 'utf8');
+  await chmod(scriptPath, 0o755);
+  return scriptPath;
+}
+
+function makeContext(
+  dir: string,
+  bin: string,
+  overrides: Partial<AgentRuntimeCreateContext<UnagentConfig>> = {},
+): {
+  context: AgentRuntimeCreateContext<UnagentConfig>;
+  states: AgentRuntimeStateUpdate[];
+  events: AgentRuntimeEvent[];
+} {
+  const states: AgentRuntimeStateUpdate[] = [];
+  const events: AgentRuntimeEvent[] = [];
+  const config: UnagentConfig = {
+    ...defaultUnagentConfig(),
+    bin,
+    ...(overrides.config ?? {}),
+  };
+  const context: AgentRuntimeCreateContext<UnagentConfig> = {
+    identity: { runtimeId: 'rt-test', sessionId: null },
+    cwd: dir,
+    mcpServers: [],
+    skillSources: [],
+    disabledFeatures: [],
+    paths: {
+      cacheDir: () => join(dir, 'cache'),
+      logsDir: () => join(dir, 'logs'),
+      runtimeSocketDirs: () => [dir],
+    },
+    state: {
+      publish: async (update) => {
+        states.push(update);
+      },
+    },
+    events: (event) => {
+      events.push(event);
+    },
+    logger: silentLogger,
+    ...overrides,
+    config,
+  };
+  return { context, states, events };
+}
+
+/**
+ * Shared Node fake daemon harness speaking unAgent's exact JSON-RPC 2.0
+ * protocol over a Unix socket (`--socket <path>`).
+ */
+const FAKE_DAEMON_SERVER = `
+import { createServer } from 'node:net';
+import { parseArgs } from 'node:util';
+
+const { values } = parseArgs({
+  options: {
+    socket: { type: 'string' },
+    'data-dir': { type: 'string' },
+    settings: { type: 'string' },
+    profile: { type: 'string' },
+    version: { type: 'boolean' },
+  },
+  strict: false,
+});
+
+if (values.version) {
+  console.log('0.1.5');
+  process.exit(0);
+}
+
+const mode = process.env.FAKE_MODE || 'normal';
+const recorded = { approvals: [], userInputs: [], createParams: null, resumeParams: null };
+let seq = 1;
+let activeSocket = null;
+let activeTurnTimer = null;
+let currentTurnId = null;
+
+function notify(socket, method, params) {
+  socket.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\\n');
+}
+
+function sendEvent(socket, sessionId, body) {
+  seq += 1;
+  notify(socket, 'session.event', {
+    sessionId,
+    event: { seq, at: Date.now(), sessionId, ...body },
+  });
+}
+
+const server = createServer((socket) => {
+  activeSocket = socket;
+  socket.setEncoding('utf8');
+  let buf = '';
+  socket.on('data', (chunk) => {
+    buf += chunk;
+    let idx = buf.indexOf('\\n');
+    while (idx !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      idx = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      const reply = (result) =>
+        socket.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
+      const fail = (code, message, kind) =>
+        socket.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code, message, data: { kind, retryable: false } } }) + '\\n');
+
+      if (msg.method === 'initialize') {
+        if (mode === 'setup_required') {
+          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['setup'], setupRequired: true });
+        } else if (mode === 'no_session_options') {
+          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['session.resume'] });
+        } else {
+          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['session.resume', 'session.options'] });
+        }
+      } else if (msg.method === 'session.create') {
+        recorded.createParams = msg.params;
+        reply({ sessionId: 'sess-1', state: 'idle', lastSeq: seq, events: [], snapshot: null, info: { contextLimit: 128000 } });
+      } else if (msg.method === 'session.resume') {
+        recorded.resumeParams = msg.params;
+        if (mode === 'resume_missing') {
+          fail(-32010, 'session not found', 'session_not_found');
+        } else {
+          reply({ sessionId: msg.params.sessionId, state: 'idle', lastSeq: seq, events: [], snapshot: null, info: { contextLimit: 128000 } });
+        }
+      } else if (msg.method === 'turn.submit') {
+        const sid = msg.params.sessionId;
+        const inputId = 'in-' + seq;
+        reply({ inputId });
+        currentTurnId = 'turn-' + seq;
+        sendEvent(socket, sid, { type: 'turn/started', turnId: currentTurnId, inputIds: [inputId] });
+
+        if (mode === 'normal') {
+          // Emit private reasoning that MUST NOT be forwarded as progress or final text.
+          notify(socket, 'session.reasoning', { sessionId: sid, turnId: currentTurnId, text: 'SECRET_COT_DELTA' });
+          sendEvent(socket, sid, {
+            type: 'model/message',
+            turnId: currentTurnId,
+            step: 1,
+            partial: false,
+            message: { text: '', reasoning: 'SECRET_COT_BLOCK', toolCalls: [{ id: 'c1', name: 'dreamux-team.ping', args: { x: 1 } }] },
+          });
+          sendEvent(socket, sid, { type: 'tool/requested', turnId: currentTurnId, callId: 'c1', name: 'dreamux-team.ping', args: { x: 1 } });
+          // Wait briefly before completing so test can verify tool call did NOT settle turn.
+          setTimeout(() => {
+            sendEvent(socket, sid, { type: 'tool/result', callId: 'c1', result: { status: 'ok', output: { text: 'pong' } } });
+            sendEvent(socket, sid, { type: 'model/usage', turnId: currentTurnId, step: 2, usage: { input: 100, output: 25 } });
+            sendEvent(socket, sid, {
+              type: 'model/message',
+              turnId: currentTurnId,
+              step: 2,
+              partial: false,
+              message: { text: 'FINAL_ANSWER', reasoning: 'SECRET_FINAL_COT', toolCalls: [] },
+            });
+            sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+          }, 40);
+        } else if (mode === 'interrupt') {
+          activeTurnTimer = setTimeout(() => {
+            sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+          }, 5000);
+        } else if (mode === 'fail_turn') {
+          sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'failed', error: 'model quota exceeded' } });
+        } else if (mode === 'approval_and_input') {
+          sendEvent(socket, sid, { type: 'approval/requested', requestId: 'req-mcp', callId: 'c-mcp', name: 'dreamux-team.ping', args: {}, risk: 'low', expiresAt: Date.now() + 60000 });
+          sendEvent(socket, sid, { type: 'approval/requested', requestId: 'req-shell', callId: 'c-sh', name: 'shell', args: { command: 'rm -rf' }, risk: 'high', expiresAt: Date.now() + 60000 });
+          sendEvent(socket, sid, { type: 'user-input/requested', requestId: 'req-ui', callId: 'c-ui', question: 'Confirm?', options: [], allowSupplement: true });
+        }
+      } else if (msg.method === 'approval.respond') {
+        recorded.approvals.push(msg.params);
+        reply({ accepted: true });
+        if (recorded.approvals.length === 2 && recorded.userInputs.length === 1) {
+          sendEvent(socket, msg.params.sessionId, {
+            type: 'model/message',
+            turnId: currentTurnId,
+            step: 1,
+            partial: false,
+            message: { text: JSON.stringify(recorded), toolCalls: [] },
+          });
+          sendEvent(socket, msg.params.sessionId, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+        }
+      } else if (msg.method === 'userInput.respond') {
+        recorded.userInputs.push(msg.params);
+        reply({ accepted: true });
+        if (recorded.approvals.length === 2 && recorded.userInputs.length === 1) {
+          sendEvent(socket, msg.params.sessionId, {
+            type: 'model/message',
+            turnId: currentTurnId,
+            step: 1,
+            partial: false,
+            message: { text: JSON.stringify(recorded), toolCalls: [] },
+          });
+          sendEvent(socket, msg.params.sessionId, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+        }
+      } else if (msg.method === 'turn.interrupt') {
+        if (activeTurnTimer) clearTimeout(activeTurnTimer);
+        reply({ interrupted: true });
+        sendEvent(socket, msg.params.sessionId, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'interrupted', reason: 'user' } });
+      } else if (msg.method === 'daemon.shutdown') {
+        reply({ accepted: true, activeTurns: 0 });
+        setTimeout(() => { server.close(); process.exit(0); }, 10);
+      }
+    }
+  });
+});
+
+server.listen(values.socket);
+`;
+
+describe('UnagentRuntime RPC lifecycle and boundaries', () => {
+  it('completes a tool-using turn without leaking private reasoning or settling early', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-test-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+    const { context, states, events } = makeContext(dir, bin, {
+      systemPrompt: { append: ['DREAMUX_PROMPT'] },
+      mcpServers: [{ name: 'team', command: 'node', args: ['-e', ''] }],
+    });
+
+    const runtime = new UnagentRuntime(context);
+    const outcome = await runtime.start();
+    expect(outcome).toEqual({ continuity: 'fresh' });
+    expect(states).toContainEqual({ kind: 'session', sessionId: 'sess-1' });
+    expect(states).toContainEqual({ kind: 'status', status: 'ready' });
+
+    const admission = await runtime.submit({ text: 'hello' });
+    expect(admission.status).toBe('submitted');
+    if (admission.status !== 'submitted') throw new Error('expected submitted');
+
+    let settled = false;
+    void admission.submission.settled.then(() => {
+      settled = true;
+    });
+    // Wait a tick: tool/requested arrives immediately, turn must still be pending.
+    await new Promise((r) => setTimeout(r, 10));
+    expect(settled).toBe(false);
+
+    const settlement = await admission.submission.settled;
+    expect(settlement.kind).toBe('completion');
+    if (settlement.kind !== 'completion')
+      throw new Error('expected completion');
+    expect(settlement.completion).toEqual({
+      status: 'completed',
+      resultText: 'FINAL_ANSWER',
+    });
+
+    // Verify private reasoning never leaked into any event.
+    expect(JSON.stringify(events)).not.toContain('SECRET_COT');
+    expect(events.some((e) => e.kind === 'assistant.reasoning')).toBe(false);
+
+    // Verify shared completion identity on turn.result and tool/usage events.
+    const turnResult = events.find((e) => e.kind === 'turn.result');
+    expect(turnResult?.kind).toBe('turn.result');
+    if (turnResult?.kind === 'turn.result') {
+      expect(turnResult.completion).toBe(settlement.completion);
+    }
+    expect(
+      events.filter((e) => e.kind === 'tool.call').map((e) => e.status),
+    ).toEqual(['started', 'completed']);
+    expect(events.find((e) => e.kind === 'token.usage')).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 25,
+      context: { usedTokens: 100, windowTokens: 128000 },
+    });
+
+    await runtime.stop();
+  });
+
+  it('interrupts an active turn without manufacturing a turn.result', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-int-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+    const { context, events } = makeContext(dir, bin, {
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'interrupt' },
+      },
+    });
+
+    const runtime = new UnagentRuntime(context);
+    await runtime.start();
+    const admission = await runtime.submit({ text: 'long task' });
+    if (admission.status !== 'submitted') throw new Error('expected submitted');
+
+    const interruptResult = await runtime.interrupt();
+    expect(interruptResult).toEqual({ status: 'interrupted' });
+    const settlement = await admission.submission.settled;
+    expect(settlement).toEqual({ kind: 'stopped' });
+    expect(events.some((e) => e.kind === 'turn.result')).toBe(false);
+    expect(events.some((e) => e.kind === 'turn.interrupted')).toBe(true);
+    expect(events.find((e) => e.kind === 'turn.ended')).toMatchObject({
+      status: 'interrupted',
+      reason: 'user',
+    });
+
+    await runtime.stop();
+  });
+
+  it('surfaces failed turns accurately', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-fail-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+    const { context, events } = makeContext(dir, bin, {
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'fail_turn' },
+      },
+    });
+
+    const runtime = new UnagentRuntime(context);
+    await runtime.start();
+    const admission = await runtime.submit({ text: 'boom' });
+    if (admission.status !== 'submitted') throw new Error('expected submitted');
+
+    const settlement = await admission.submission.settled;
+    expect(settlement.kind).toBe('completion');
+    if (settlement.kind !== 'completion')
+      throw new Error('expected completion');
+    expect(settlement.completion.status).toBe('failed');
+    if (settlement.completion.status === 'failed') {
+      expect(settlement.completion.error.message).toContain(
+        'model quota exceeded',
+      );
+    }
+    expect(events.some((e) => e.kind === 'turn.result')).toBe(true);
+    await runtime.stop();
+  });
+
+  it('enforces least-privilege approval handling by default and opt-in for injected MCP only', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-appr-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+
+    // Default: deny ALL unattended approvals + cancel user-input.
+    const def = makeContext(dir, bin, {
+      mcpServers: [{ name: 'team', command: 'node', args: [] }],
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        auto_approve_injected_mcp: false,
+        extra_env: { FAKE_MODE: 'approval_and_input' },
+      },
+    });
+    const rtDefault = new UnagentRuntime(def.context);
+    await rtDefault.start();
+    const adm1 = await rtDefault.submit({ text: 'check' });
+    if (adm1.status !== 'submitted') throw new Error('expected submitted');
+    const set1 = await adm1.submission.settled;
+    if (set1.kind !== 'completion' || set1.completion.status !== 'completed') {
+      throw new Error('expected completed');
+    }
+    const rec1 = JSON.parse(set1.completion.resultText!) as {
+      approvals: { requestId: string; decision: string; scope: string }[];
+      userInputs: {
+        requestId: string;
+        decision: { outcome: string; reason: string };
+      }[];
+    };
+    expect(rec1.approvals).toEqual([
+      expect.objectContaining({
+        requestId: 'req-mcp',
+        decision: 'deny',
+        scope: 'once',
+      }),
+      expect.objectContaining({
+        requestId: 'req-shell',
+        decision: 'deny',
+        scope: 'once',
+      }),
+    ]);
+    expect(rec1.userInputs).toEqual([
+      expect.objectContaining({
+        requestId: 'req-ui',
+        decision: { outcome: 'cancelled', reason: 'unavailable' },
+      }),
+    ]);
+    await rtDefault.stop();
+
+    // Opt-in: allow ONLY Dreamux-injected MCP tools (`dreamux-team.*`), still deny `shell`.
+    const optIn = makeContext(dir, bin, {
+      mcpServers: [{ name: 'team', command: 'node', args: [] }],
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        auto_approve_injected_mcp: true,
+        extra_env: { FAKE_MODE: 'approval_and_input' },
+      },
+    });
+    const rtOptIn = new UnagentRuntime(optIn.context);
+    await rtOptIn.start();
+    const adm2 = await rtOptIn.submit({ text: 'check' });
+    if (adm2.status !== 'submitted') throw new Error('expected submitted');
+    const set2 = await adm2.submission.settled;
+    if (set2.kind !== 'completion' || set2.completion.status !== 'completed') {
+      throw new Error('expected completed');
+    }
+    const rec2 = JSON.parse(set2.completion.resultText!) as {
+      approvals: { requestId: string; decision: string; scope: string }[];
+    };
+    expect(rec2.approvals).toEqual([
+      expect.objectContaining({
+        requestId: 'req-mcp',
+        decision: 'allow',
+        scope: 'once',
+      }),
+      expect.objectContaining({
+        requestId: 'req-shell',
+        decision: 'deny',
+        scope: 'once',
+      }),
+    ]);
+    await rtOptIn.stop();
+  });
+
+  it('fails loudly on setup mode, missing session.options capability, or missing resume session', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-err-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+
+    const setupRt = new UnagentRuntime(
+      makeContext(dir, bin, {
+        config: {
+          ...defaultUnagentConfig(),
+          bin,
+          extra_env: { FAKE_MODE: 'setup_required' },
+        },
+      }).context,
+    );
+    await expect(setupRt.start()).rejects.toThrow(/setup mode/i);
+
+    const noCapRt = new UnagentRuntime(
+      makeContext(dir, bin, {
+        systemPrompt: { append: ['NEED_CAP'] },
+        config: {
+          ...defaultUnagentConfig(),
+          bin,
+          extra_env: { FAKE_MODE: 'no_session_options' },
+        },
+      }).context,
+    );
+    await expect(noCapRt.start()).rejects.toThrow(/session\.options/);
+
+    const missingResumeRt = new UnagentRuntime(
+      makeContext(dir, bin, {
+        identity: { runtimeId: 'rt-res', sessionId: 'sess-gone' },
+        config: {
+          ...defaultUnagentConfig(),
+          bin,
+          extra_env: { FAKE_MODE: 'resume_missing' },
+        },
+      }).context,
+    );
+    await expect(missingResumeRt.start()).rejects.toThrow(/session not found/i);
+  });
+});

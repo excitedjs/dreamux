@@ -238,7 +238,8 @@ object. The following is a format example, not an existing package to install:
 ```
 
 A provider can also be selected through `npm:<package>` or
-`npm:<package>#<export>`, for example `npm:@excitedjs/agent-runtime-pi` or
+`npm:<package>#<export>`, for example `npm:@excitedjs/agent-runtime-pi`,
+`npm:@excitedjs/agent-runtime-unagent`, or
 `npm:@excitedjs/agent-runtime-antigravity`. The package must already be
 installed where Dreamux's loader can resolve it; a config entry does not
 install dependencies. Only load packages you intend to execute in the host
