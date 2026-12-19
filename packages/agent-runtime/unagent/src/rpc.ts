@@ -18,6 +18,17 @@ import {
 
 export const UNAGENT_PROTOCOL_VERSION = 1;
 
+/**
+ * Maps Dreamux's neutral submission trigger to unAgent's delivery mode
+ * (mirrors the Pi provider): a human speaker (or an unlabeled submission)
+ * outranks the running work and steers it; scheduled/completion/agent-task/
+ * system news waits for the next turn (`followUp`).
+ */
+export const deliveryForTrigger = (
+  trigger: AgentRuntimeSubmissionInput['trigger'],
+): 'steer' | 'followUp' =>
+  trigger === undefined || trigger === 'user' ? 'steer' : 'followUp';
+
 export interface UnagentSystemPromptOption {
   readonly replace?: string;
   readonly append?: readonly string[];
@@ -134,6 +145,8 @@ export class UnagentRpcClient {
   private activeTurn: ActiveTurn | null = null;
   private admissionChain: Promise<void> = Promise.resolve();
   private closed = false;
+  /** Daemon advertised mid-turn steer (`turn.steer`, or the earlier `session.steer`). */
+  private steerSupported = false;
 
   constructor(
     private readonly socket: Socket,
@@ -167,6 +180,9 @@ export class UnagentRpcClient {
           (item): item is string => typeof item === 'string',
         )
       : [];
+    this.steerSupported =
+      capabilities.includes('turn.steer') ||
+      capabilities.includes('session.steer');
     const server = isRecord(raw['server']) ? raw['server'] : null;
     const serverVersion =
       server !== null && typeof server['version'] === 'string'
@@ -225,9 +241,13 @@ export class UnagentRpcClient {
         return { status: 'stopped' };
       }
       try {
+        const delivery = deliveryForTrigger(input.trigger);
         const raw = await this.request('turn.submit', {
           sessionId: this.sessionId,
           text: input.text,
+          // Older daemons lack the capability: omit delivery so the daemon
+          // keeps its default followUp queue-batching behavior.
+          ...(this.steerSupported ? { delivery } : {}),
         });
         if (
           !isRecord(raw) ||
@@ -531,6 +551,32 @@ export class UnagentRpcClient {
         lastAssistantText: null,
       };
       return;
+    }
+
+    if (type === 'turn/steered') {
+      // A steer is injected into the already-active turn via its own event
+      // (it is not part of turn/started.inputIds). Fold the ids into the active
+      // turn so the shared turn/completed settles the steer submission too.
+      // Adding to inputIds also covers the fast-event race where turn/steered
+      // is processed before submit() binds its pending submission: the
+      // post-ACK binding then attaches directly via activeTurn.inputIds.
+      const steeredIds = Array.isArray(event['inputIds'])
+        ? event['inputIds'].filter(
+            (id): id is string => typeof id === 'string' && id !== '',
+          )
+        : [];
+      if (this.activeTurn !== null) {
+        for (const inputId of steeredIds) {
+          this.activeTurn.inputIds.add(inputId);
+          const pending = this.pendingByInputId.get(inputId);
+          if (pending !== undefined) {
+            this.pendingByInputId.delete(inputId);
+            this.activeTurn.submissions.push(pending);
+          }
+        }
+      }
+      // Fall through to activity forwarding below; turn/steered is not a
+      // terminal event.
     }
 
     if (type === 'approval/requested') {

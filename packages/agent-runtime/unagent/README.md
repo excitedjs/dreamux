@@ -59,6 +59,14 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
 - **Session continuity**: Fresh starts call `session.create`; non-null
   `identity.sessionId` calls `session.resume` and fails loudly on mismatch or
   missing session logs (never silently starting fresh).
+- **Submission delivery**: When the daemon advertises `turn.steer`
+  (`@unagent/cli` with mid-turn steering), a `user`/unlabeled `trigger` is sent
+  as `turn.submit` with `delivery: "steer"` and folds into the active turn at
+  the next loop boundary; scheduled/completion/agent-task/system triggers are
+  sent as `delivery: "followUp"` (next turn). `turn/steered` input ids are folded
+  into the active turn so both submissions settle on the single `turn/completed`.
+  Older daemons without the capability fall back to plain `turn.submit`
+  (follow-up queue).
 - **Host customizations**:
   - `systemPrompt`, `mcpServers`, and `skillSources` (`skillDirs`) are passed
     ephemerally over RPC on `session.create` and re-supplied on `session.resume`
