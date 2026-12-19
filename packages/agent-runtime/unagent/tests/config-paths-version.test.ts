@@ -1,3 +1,5 @@
+import { join, resolve } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import type {
@@ -74,29 +76,32 @@ describe('config, paths, version, and provider contracts', () => {
   });
 
   it('resolves UNAGENT_HOME, data_dir precedence, and rejects traversal session ids', () => {
-    expect(resolveUnagentHome({ HOME: '/home/alice' })).toBe(
-      '/home/alice/.unAgent',
+    const exampleHome = resolve('/home/example');
+    expect(resolveUnagentHome({ HOME: exampleHome })).toBe(
+      join(exampleHome, '.unAgent'),
     );
     expect(
-      resolveUnagentHome({ HOME: '/home/alice', UNAGENT_HOME: '~/custom-ua' }),
-    ).toBe('/home/alice/custom-ua');
+      resolveUnagentHome({ HOME: exampleHome, UNAGENT_HOME: '~/custom-ua' }),
+    ).toBe(join(exampleHome, 'custom-ua'));
 
+    const overrideDir = resolve('/tmp/override-ua');
     const cfg = {
       ...defaultUnagentConfig(),
-      data_dir: '/var/data/ua',
-      extra_args: ['--data-dir', '/tmp/override-ua'],
+      data_dir: resolve('/var/data/ua'),
+      extra_args: ['--data-dir', overrideDir],
     };
-    expect(resolveUnagentDataDir(cfg, { HOME: '/home/alice' }, '/work')).toBe(
-      '/tmp/override-ua',
-    );
+    expect(
+      resolveUnagentDataDir(cfg, { HOME: exampleHome }, resolve('/work')),
+    ).toBe(overrideDir);
 
-    expect(resolveUnagentSessionFile('/var/ua', 'sess-123').path).toBe(
-      '/var/ua/sessions/sess-123/events.jsonl',
+    const varUa = resolve('/var/ua');
+    expect(resolveUnagentSessionFile(varUa, 'sess-123').path).toBe(
+      join(varUa, 'sessions', 'sess-123', 'events.jsonl'),
     );
-    expect(() => resolveUnagentSessionFile('/var/ua', '../escape')).toThrow(
+    expect(() => resolveUnagentSessionFile(varUa, '../escape')).toThrow(
       ActivityError,
     );
-    expect(() => resolveUnagentSessionFile('/var/ua', 'a/b')).toThrow(
+    expect(() => resolveUnagentSessionFile(varUa, 'a/b')).toThrow(
       ActivityError,
     );
   });
@@ -108,7 +113,7 @@ describe('config, paths, version, and provider contracts', () => {
       'rt-1',
       'linux',
     );
-    expect(chosen.startsWith('/tmp/ua-')).toBe(true);
+    expect(chosen.startsWith(join('/tmp', 'ua-'))).toBe(true);
     expect(chosen.endsWith('.sock')).toBe(true);
     expect(() => allocateUnagentSocketPath([tooLong], 'rt-1', 'linux')).toThrow(
       /too long/i,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -129,7 +129,7 @@ describe('readUnagentRecentActivity', () => {
       { sessionId: sid, limit: 2, includeTools: true },
       { config, cwd: dataDir, logger: silentLogger },
     );
-    expect(page1.transcriptPath).toBe(file);
+    expect(page1.transcriptPath).toBe(await realpath(file));
     expect(page1.records).toEqual([
       {
         kind: 'tool',

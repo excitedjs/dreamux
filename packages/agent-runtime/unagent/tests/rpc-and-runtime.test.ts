@@ -36,9 +36,24 @@ async function writeFakeDaemonScript(
   body: string,
 ): Promise<string> {
   const scriptPath = join(dir, 'fake-unagent-daemon.mjs');
-  await writeFile(scriptPath, `#!/usr/bin/env node\n${body}\n`, 'utf8');
-  await chmod(scriptPath, 0o755);
-  return scriptPath;
+  await writeFile(scriptPath, `${body}\n`, 'utf8');
+  if (process.platform === 'win32') {
+    const cmdPath = join(dir, 'fake-unagent-daemon.cmd');
+    await writeFile(
+      cmdPath,
+      `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`,
+      'utf8',
+    );
+    return cmdPath;
+  }
+  const shPath = join(dir, 'fake-unagent-daemon');
+  await writeFile(
+    shPath,
+    `#!/usr/bin/env sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`,
+    'utf8',
+  );
+  await chmod(shPath, 0o755);
+  return shPath;
 }
 
 function makeContext(
