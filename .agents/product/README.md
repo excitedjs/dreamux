@@ -598,9 +598,12 @@ pass ephemerally on `session.create` and `session.resume` without mutating
 [unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3); older
 daemons fail loudly). Private reasoning is never forwarded as progress or final
 response text; turns settle strictly on `turn/completed`; unattended
-`approval/requested` prompts are denied by default (opt-in
-`auto_approve_injected_mcp: true` allows only `dreamux-<name>.*` tools);
-unattended `user-input/requested` prompts are cancelled; `outputSchema` fails
+`approval/requested` prompts are denied by default except the unAgent >= 0.2.0
+coordination tools auto-allowed by `auto_approve_agent_tools` (default true,
+opt out with false), while opt-in `auto_approve_injected_mcp: true` adds only
+`dreamux-<name>.*` tools; background-task peer turns without a Dreamux
+submission still publish `turn.result`; unattended `user-input/requested`
+prompts are cancelled; `outputSchema` fails
 loudly as unsupported; and cold `readRecentActivity` replays
 `<dataDir>/sessions/<sessionId>/events.jsonl` without reasoning text.
 

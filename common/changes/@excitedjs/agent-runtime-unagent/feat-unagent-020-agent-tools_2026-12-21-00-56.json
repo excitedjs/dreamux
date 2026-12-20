@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Support unAgent 0.2.0 multi-agent and detached background agents: auto-allow the exact coordination tool names (subagent, start_agent, agent_send, agent_close, background_tasks, background_task_output, background_task_kill) under the new auto_approve_agent_tools config switch (default true; false restores strict deny), keep the dreamux- MCP prefix behavior unchanged, and observe unbound background-peer turns as turn.result without settling a Dreamux submission. Document that structured image attachments still require a Dreamux neutral-contract extension.",
+      "type": "minor",
+      "packageName": "@excitedjs/agent-runtime-unagent"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-unagent"
+}

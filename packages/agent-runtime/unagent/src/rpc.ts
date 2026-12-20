@@ -20,6 +20,23 @@ import {
 export const UNAGENT_PROTOCOL_VERSION = 1;
 
 /**
+ * Exact tool names of unAgent's multi-agent and detached background-task
+ * coordination family (shipped in unAgent 0.2.0). These are kernel-bounded
+ * orchestration primitives (depth/concurrency caps) and never execute OS
+ * commands themselves; the child agents they spawn still go through the
+ * regular approval policy for shell/file/network tools.
+ */
+export const UNAGENT_AGENT_TOOL_NAMES: readonly string[] = [
+  'subagent',
+  'start_agent',
+  'agent_send',
+  'agent_close',
+  'background_tasks',
+  'background_task_output',
+  'background_task_kill',
+];
+
+/**
  * Maps Dreamux's neutral submission trigger to unAgent's delivery mode
  * (mirrors the Pi provider): a human speaker (or an unlabeled submission)
  * outranks the running work and steers it; scheduled/completion/agent-task/
@@ -158,6 +175,7 @@ export class UnagentRpcClient {
     private readonly autoApproveToolPrefixes: readonly string[],
     private readonly onFatalTransportError: (error: Error) => void = () =>
       undefined,
+    private readonly autoApproveToolNames: readonly string[] = [],
   ) {
     this.activity = new UnagentLiveActivity(events);
     this.socket.on('data', this.onData);
@@ -619,9 +637,11 @@ export class UnagentRpcClient {
     const toolName = event['name'];
     if (typeof requestId !== 'string' || typeof toolName !== 'string') return;
 
-    const allowed = this.autoApproveToolPrefixes.some((prefix) =>
-      toolName.startsWith(prefix),
-    );
+    const allowed =
+      this.autoApproveToolNames.includes(toolName) ||
+      this.autoApproveToolPrefixes.some((prefix) =>
+        toolName.startsWith(prefix),
+      );
     const decision = allowed ? 'allow' : 'deny';
     void this.request('approval.respond', {
       sessionId: this.sessionId,
@@ -674,11 +694,18 @@ export class UnagentRpcClient {
     const status = outcome?.['status'];
     this.activity.forgetTurn(turnId);
 
+    const eventResultText =
+      typeof event['resultText'] === 'string'
+        ? event['resultText']
+        : outcome !== null && typeof outcome['resultText'] === 'string'
+          ? outcome['resultText']
+          : null;
+
     if (status === 'completed') {
       this.activity.flushTurnUsage(turnId, occurredAt);
       const completion: RuntimeCompletion = {
         status: 'completed',
-        resultText: turn?.lastAssistantText ?? null,
+        resultText: turn?.lastAssistantText ?? eventResultText,
       };
       this.events({ kind: 'turn.result', completion });
       this.activity.emitTurnEnded('completed', null, occurredAt);

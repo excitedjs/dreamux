@@ -39,7 +39,7 @@ const silentLogger: AgentRuntimeLogger = {
 };
 
 describe('config, paths, version, and provider contracts', () => {
-  it('parses defaults with least-privilege auto_approve_injected_mcp=false', () => {
+  it('parses defaults with least-privilege MCP opt-in and agent-tool allow on', () => {
     const cfg = readUnagentConfig({}, 'config.json', 'agent.config.');
     expect(cfg).toEqual({
       bin: DEFAULT_UNAGENT_BIN,
@@ -47,9 +47,17 @@ describe('config, paths, version, and provider contracts', () => {
       settings: null,
       profile: null,
       auto_approve_injected_mcp: false,
+      auto_approve_agent_tools: true,
       extra_args: [],
       extra_env: {},
     });
+    expect(
+      readUnagentConfig(
+        { auto_approve_agent_tools: false },
+        'config.json',
+        'agent.config.',
+      ).auto_approve_agent_tools,
+    ).toBe(false);
   });
 
   it('rejects empty bin or optional path strings and non-boolean opt-in flag', () => {
@@ -62,6 +70,13 @@ describe('config, paths, version, and provider contracts', () => {
     expect(() =>
       readUnagentConfig(
         { auto_approve_injected_mcp: 'yes' },
+        'config.json',
+        'a.',
+      ),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig(
+        { auto_approve_agent_tools: 'yes' },
         'config.json',
         'a.',
       ),

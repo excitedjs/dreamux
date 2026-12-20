@@ -1448,10 +1448,18 @@ response text; live `assistant.message` uses monotonic process-local display
 block ids (`unagent-msg-*`) because upstream `AssistantMessage` carries no
 native message id. Submissions settle strictly on `turn/completed`, never on
 `turn.submit` admission or tool calls. Unattended `approval/requested` prompts
-are denied immediately (`scope: "once"`) by default; opting into
-`auto_approve_injected_mcp: true` allows only Dreamux-injected MCP tools
-(`dreamux-<name>.*`) while continuing to deny all other unapproved tool calls.
-Unattended `user-input/requested` prompts are cancelled (`unavailable`). Live
+are denied immediately (`scope: "once"`) by default, except the exact
+unAgent >= 0.2.0 coordination tool names (`subagent`, `start_agent`,
+`agent_send`, `agent_close`, `background_tasks`, `background_task_output`,
+`background_task_kill`), which are auto-allowed under
+`auto_approve_agent_tools` (default `true`; set `false` to restore strict
+deny; the spawned children's shell/file approvals are unaffected). Opting
+into `auto_approve_injected_mcp: true` additionally allows only
+Dreamux-injected MCP tools (`dreamux-<name>.*`); all other unapproved tool
+calls stay denied. A detached background task's completion re-injects a `peer`
+note that opens a native turn with no Dreamux submission; the provider still
+emits that turn as `turn.result` and settles no submission for it. Unattended
+`user-input/requested` prompts are cancelled (`unavailable`). Live
 `token.usage` seeds from replayed `model/usage` events on `session.resume`
 (`afterSeq: 0`) and accumulates live `model/usage` events across the session
 (`usage.input` already includes `usage.cached` and is never double-counted),

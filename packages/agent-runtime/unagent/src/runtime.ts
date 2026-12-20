@@ -27,6 +27,7 @@ import {
   unagentLogPath,
 } from './paths.js';
 import {
+  UNAGENT_AGENT_TOOL_NAMES,
   UnagentRpcClient,
   type UnagentMcpServerOption,
   type UnagentSessionHostOptions,
@@ -381,6 +382,11 @@ export class UnagentRuntime implements AgentRuntime {
       const autoApprovePrefixes = this.context.config.auto_approve_injected_mcp
         ? injectedMcpPrefixes
         : [];
+      // unAgent >= 0.2.0 multi-agent/background coordination tools are exact
+      // kernel-bounded names; the switch lets operators restore full deny.
+      const autoApproveToolNames = this.context.config.auto_approve_agent_tools
+        ? UNAGENT_AGENT_TOOL_NAMES
+        : [];
 
       let activeRpc!: UnagentRpcClient;
       rpc = new UnagentRpcClient(
@@ -392,6 +398,7 @@ export class UnagentRuntime implements AgentRuntime {
           unexpectedFailure ??= error;
           this.handleUnexpectedFailure(activeChild, activeRpc, error);
         },
+        autoApproveToolNames,
       );
       activeRpc = rpc;
       this.rpc = rpc;

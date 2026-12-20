@@ -33,6 +33,7 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
     "settings": null,
     "profile": null,
     "auto_approve_injected_mcp": false,
+    "auto_approve_agent_tools": true,
     "extra_args": [],
     "extra_env": {}
   }
@@ -51,6 +52,17 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
   never stall waiting on interactive TUI input. Setting this to `true` allows
   only Dreamux-injected MCP tools (`dreamux-<name>.*`) on `approval/requested`
   while continuing to deny all other unapproved tool requests.
+- `auto_approve_agent_tools`: Boolean (default `true`). Auto-answers `allow`
+  (scope `once`) for the exact unAgent multi-agent / detached background
+  coordination tool names — `subagent`, `start_agent`, `agent_send`,
+  `agent_close`, `background_tasks`, `background_task_output`, and
+  `background_task_kill` — so unAgent >= 0.2.0 coordination flows are not
+  blocked by the unattended deny policy. These tools are kernel-bounded
+  orchestration primitives (agent depth and background-task concurrency caps)
+  and do not execute OS commands themselves; the child agents they spawn still
+  face the normal approval policy for shell, file, and network tools. Set this
+  to `false` to deny the whole set (strictest behavior). It is independent of
+  `auto_approve_injected_mcp`.
 - `extra_args`: Trailing raw CLI flags passed verbatim to `unagent-daemon`.
 - `extra_env`: Extra environment variables merged into the daemon environment.
 
@@ -67,6 +79,24 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
   into the active turn so both submissions settle on the single `turn/completed`.
   Older daemons without the capability fall back to plain `turn.submit`
   (follow-up queue).
+- **Multi-agent and detached background agents (unAgent >= 0.2.0)**: The
+  `subagent` / `start_agent` tools and the `background:true` detached mode,
+  plus `background_tasks` / `background_task_output` /
+  `background_task_kill`, run under unAgent's own depth and concurrency caps.
+  When a background task finishes, unAgent re-injects its result into the parent
+  session as a `peer` note, which opens a native turn with no Dreamux
+  submission attached. The provider still publishes that turn as
+  `turn.result` (with the captured assistant text, or an explicit
+  `resultText` on the completion when present) and never settles a Dreamux
+  submission for it. The coordination tool approvals are auto-allowed by
+  default (see `auto_approve_agent_tools` above); approvals raised by the
+  spawned children for shell/file tools keep the existing policy.
+- **Image attachments (unAgent >= 0.2.0)**: unAgent 0.2.0 supports image
+  attachments end to end (`attachment.put`, `turn.submit.attachments`,
+  `image-attachments` capability). Dreamux's neutral runtime contract is
+  text-only for now, so this provider does not map structured image input;
+  images are not forwarded until the neutral contract gains an attachment
+  shape.
 - **Host customizations**:
   - `systemPrompt`, `mcpServers`, and `skillSources` (`skillDirs`) are passed
     ephemerally over RPC on `session.create` and re-supplied on `session.resume`

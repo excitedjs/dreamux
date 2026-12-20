@@ -8,6 +8,7 @@ import type {
   AgentRuntimeCreateContext,
   AgentRuntimeEvent,
   AgentRuntimeLogger,
+  AgentRuntimeMcpServer,
   AgentRuntimeStateUpdate,
 } from '@excitedjs/dreamux-types';
 import { isUnsupportedFeatureError } from '@excitedjs/dreamux-utils';
@@ -268,6 +269,37 @@ const server = createServer((socket) => {
           sendEvent(socket, sid, { type: 'approval/requested', requestId: 'req-mcp', callId: 'c-mcp', name: 'dreamux-team.ping', args: {}, risk: 'low', expiresAt: Date.now() + 60000 });
           sendEvent(socket, sid, { type: 'approval/requested', requestId: 'req-shell', callId: 'c-sh', name: 'shell', args: { command: 'rm -rf' }, risk: 'high', expiresAt: Date.now() + 60000 });
           sendEvent(socket, sid, { type: 'user-input/requested', requestId: 'req-ui', callId: 'c-ui', question: 'Confirm?', options: [], allowSupplement: true });
+        } else if (mode === 'approval_agent') {
+          sendEvent(socket, sid, { type: 'approval/requested', requestId: 'req-start', callId: 'c-start', name: 'start_agent', args: { profile: 'default' }, risk: 'low', expiresAt: Date.now() + 60000 });
+          sendEvent(socket, sid, { type: 'approval/requested', requestId: 'req-kill', callId: 'c-kill', name: 'background_task_kill', args: { id: 'bg-1' }, risk: 'high', expiresAt: Date.now() + 60000 });
+          sendEvent(socket, sid, { type: 'approval/requested', requestId: 'req-mcp', callId: 'c-mcp', name: 'dreamux-team.ping', args: {}, risk: 'low', expiresAt: Date.now() + 60000 });
+        } else if (mode === 'background_peer') {
+          // The submitted parent turn settles the Dreamux submission normally.
+          setTimeout(() => {
+            sendEvent(socket, sid, {
+              type: 'model/message',
+              turnId: currentTurnId,
+              step: 1,
+              partial: false,
+              message: { text: 'PARENT_ANSWER', toolCalls: [] },
+            });
+            sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+          }, 20);
+          // The detached child finishes later: unAgent re-injects a peer note
+          // that opens a brand-new turn with a kernel-internal input id the
+          // Dreamux client never submitted.
+          setTimeout(() => {
+            const peerTurnId = 'turn-bg-peer-' + seq;
+            sendEvent(socket, sid, { type: 'turn/started', turnId: peerTurnId, inputIds: ['peer-note-background-1'] });
+            sendEvent(socket, sid, {
+              type: 'model/message',
+              turnId: peerTurnId,
+              step: 1,
+              partial: false,
+              message: { text: 'BACKGROUND_PEER_RESULT', toolCalls: [] },
+            });
+            sendEvent(socket, sid, { type: 'turn/completed', turnId: peerTurnId, outcome: { status: 'completed' }, resultText: 'BACKGROUND_PEER_RESULT' });
+          }, 70);
         }
       } else if (msg.method === 'approval.respond') {
         recorded.approvals.push(msg.params);
@@ -279,6 +311,16 @@ const server = createServer((socket) => {
             step: 1,
             partial: false,
             message: { text: JSON.stringify(recorded), toolCalls: [] },
+          });
+          sendEvent(socket, msg.params.sessionId, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+        }
+        if (mode === 'approval_agent' && recorded.approvals.length === 3) {
+          sendEvent(socket, msg.params.sessionId, {
+            type: 'model/message',
+            turnId: currentTurnId,
+            step: 1,
+            partial: false,
+            message: { text: JSON.stringify(recorded.approvals), toolCalls: [] },
           });
           sendEvent(socket, msg.params.sessionId, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
         }
@@ -571,6 +613,140 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
       }),
     ]);
     await rtOptIn.stop();
+  });
+
+  it('auto-allows unAgent 0.2.0 agent coordination tools by default and denies them when disabled', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-agent-tools-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+
+    const runScenario = async (
+      patch: Partial<UnagentConfig>,
+      mcpServers: readonly AgentRuntimeMcpServer[] = [],
+    ): Promise<Record<string, string>> => {
+      const { context } = makeContext(dir, bin, {
+        mcpServers,
+        config: {
+          ...defaultUnagentConfig(),
+          bin,
+          extra_env: { FAKE_MODE: 'approval_agent' },
+          ...patch,
+        },
+      });
+      const runtime = new UnagentRuntime(context);
+      await runtime.start();
+      const admission = await runtime.submit({ text: 'delegate work' });
+      if (admission.status !== 'submitted') {
+        throw new Error('expected submitted');
+      }
+      const settlement = await admission.submission.settled;
+      await runtime.stop();
+      if (
+        settlement.kind !== 'completion' ||
+        settlement.completion.status !== 'completed'
+      ) {
+        throw new Error('expected completed');
+      }
+      const approvals = JSON.parse(
+        settlement.completion.resultText ?? '[]',
+      ) as { requestId: string; decision: string }[];
+      return Object.fromEntries(
+        approvals.map((entry) => [entry.requestId, entry.decision]),
+      );
+    };
+
+    // Default config: the exact coordination names are allowed while the
+    // Dreamux-injected MCP prefix stays opt-in (denied here).
+    const byDefault = await runScenario({});
+    expect(byDefault).toMatchObject({
+      'req-start': 'allow',
+      'req-kill': 'allow',
+      'req-mcp': 'deny',
+    });
+
+    // Switch off: the coordination names return to the strict deny default.
+    const disabled = await runScenario({ auto_approve_agent_tools: false });
+    expect(disabled).toMatchObject({
+      'req-start': 'deny',
+      'req-kill': 'deny',
+      'req-mcp': 'deny',
+    });
+
+    // The injected-MCP prefix behavior is independent and unchanged: opt-in
+    // allows dreamux-team.* even while the agent-tool set is disabled.
+    const mcpOptIn = await runScenario(
+      {
+        auto_approve_agent_tools: false,
+        auto_approve_injected_mcp: true,
+      },
+      [{ name: 'team', command: 'node', args: [] }],
+    );
+    expect(mcpOptIn).toMatchObject({
+      'req-start': 'deny',
+      'req-kill': 'deny',
+      'req-mcp': 'allow',
+    });
+  });
+
+  it('observes an unbound background-peer turn.result without settling a submission', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-bg-peer-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+    const { context, events } = makeContext(dir, bin, {
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'background_peer' },
+      },
+    });
+
+    const runtime = new UnagentRuntime(context);
+    await runtime.start();
+    const admission = await runtime.submit({ text: 'launch a detached agent' });
+    if (admission.status !== 'submitted') {
+      throw new Error('expected submitted');
+    }
+    const parentSettlement = await admission.submission.settled;
+    expect(parentSettlement).toMatchObject({
+      kind: 'completion',
+      completion: { status: 'completed', resultText: 'PARENT_ANSWER' },
+    });
+
+    // The detached child's peer note opens a turn with no Dreamux submission;
+    // wait for its independently observed terminal result.
+    const deadline = Date.now() + 4000;
+    while (events.filter((event) => event.kind === 'turn.result').length < 2) {
+      if (Date.now() > deadline) {
+        throw new Error(
+          'timed out waiting for the background peer turn.result',
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    const turnResults = events.filter(
+      (event): event is Extract<AgentRuntimeEvent, { kind: 'turn.result' }> =>
+        event.kind === 'turn.result',
+    );
+    expect(turnResults).toHaveLength(2);
+    expect(turnResults[0]!.completion).toEqual({
+      status: 'completed',
+      resultText: 'PARENT_ANSWER',
+    });
+    expect(turnResults[1]!.completion).toEqual({
+      status: 'completed',
+      resultText: 'BACKGROUND_PEER_RESULT',
+    });
+
+    // The parent submission keeps its own completion identity; the unbound
+    // peer result must not overwrite or settle it.
+    if (parentSettlement.kind !== 'completion') {
+      throw new Error('expected parent completion');
+    }
+    expect(parentSettlement.completion).toBe(turnResults[0]!.completion);
+    expect(parentSettlement.completion).not.toBe(turnResults[1]!.completion);
+
+    await runtime.stop();
   });
 
   it('fails loudly on setup mode, missing session.options capability, or missing resume session', async () => {

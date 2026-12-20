@@ -15,6 +15,12 @@ import {
  * `auto_approve_injected_mcp` is opt-in (default `false`) and, when enabled,
  * auto-approves only Dreamux-injected MCP tools (`dreamux-<name>.*`) while
  * continuing to deny all other unattended approval prompts.
+ * `auto_approve_agent_tools` defaults to `true` and auto-approves the exact
+ * unAgent multi-agent/background coordination tools (`subagent`,
+ * `start_agent`, `agent_send`, `agent_close`, `background_tasks`,
+ * `background_task_output`, `background_task_kill`), which are kernel-bounded
+ * orchestration primitives; their spawned children still face the normal
+ * approval policy for shell/file tools. Set it to `false` to deny those too.
  */
 export interface UnagentConfig {
   bin: string;
@@ -22,6 +28,7 @@ export interface UnagentConfig {
   settings: string | null;
   profile: string | null;
   auto_approve_injected_mcp: boolean;
+  auto_approve_agent_tools: boolean;
   extra_args: string[];
   extra_env: Record<string, string>;
 }
@@ -35,6 +42,7 @@ export function defaultUnagentConfig(): UnagentConfig {
     settings: null,
     profile: null,
     auto_approve_injected_mcp: false,
+    auto_approve_agent_tools: true,
     extra_args: [],
     extra_env: {},
   };
@@ -76,6 +84,13 @@ export function readUnagentConfig(
       raw,
       'auto_approve_injected_mcp',
       defaults.auto_approve_injected_mcp,
+      file,
+      prefix,
+    ),
+    auto_approve_agent_tools: readOptionalBoolean(
+      raw,
+      'auto_approve_agent_tools',
+      defaults.auto_approve_agent_tools,
       file,
       prefix,
     ),
