@@ -13,7 +13,11 @@ import type {
   AgentRuntimeSubmissionInput,
   RuntimeAdmission,
 } from '@excitedjs/dreamux-types';
-import { RuntimeStateFence, SupervisedChild } from '@excitedjs/dreamux-utils';
+import {
+  RuntimeStateFence,
+  SupervisedChild,
+  unsupportedFeatureError,
+} from '@excitedjs/dreamux-utils';
 
 import type { UnagentConfig } from './config.js';
 import {
@@ -77,7 +81,7 @@ export function buildUnagentMcpServers(
 export function buildUnagentHostOptions(
   context: Pick<
     AgentRuntimeCreateContext<UnagentConfig>,
-    'systemPrompt' | 'mcpServers' | 'skillSources'
+    'systemPrompt' | 'mcpServers' | 'skillSources' | 'outputSchema'
   >,
 ): {
   hostOptions: UnagentSessionHostOptions | undefined;
@@ -106,13 +110,19 @@ export function buildUnagentHostOptions(
     }
   }
   const hasOptions =
-    systemPrompt !== undefined || mcpServers.length > 0 || skillDirs.length > 0;
+    systemPrompt !== undefined ||
+    mcpServers.length > 0 ||
+    skillDirs.length > 0 ||
+    context.outputSchema !== undefined;
   return {
     hostOptions: hasOptions
       ? {
           ...(systemPrompt !== undefined ? { systemPrompt } : {}),
           ...(mcpServers.length > 0 ? { mcpServers } : {}),
           ...(skillDirs.length > 0 ? { skillDirs } : {}),
+          ...(context.outputSchema !== undefined
+            ? { outputSchema: context.outputSchema }
+            : {}),
         }
       : undefined,
     injectedMcpPrefixes: mcpServers.map((server) => `${server.name}.`),
@@ -399,6 +409,15 @@ export class UnagentRuntime implements AgentRuntime {
       ) {
         throw new Error(
           'Connected unagent-daemon does not advertise required "session.options" capability for per-session systemPrompt/mcpServers/skillDirs injection',
+        );
+      }
+      if (
+        this.context.outputSchema !== undefined &&
+        !init.capabilities.includes('turn.outputSchema')
+      ) {
+        throw unsupportedFeatureError(
+          'outputSchema',
+          'Connected unagent-daemon does not advertise "turn.outputSchema"; upgrade unAgent to 0.1.8 or later for structured outputSchema support',
         );
       }
 
