@@ -6,6 +6,7 @@ import type {
   AgentRuntimeInterruptOutcome,
   AgentRuntimeSubmissionInput,
   DreamuxLogger,
+  JsonSchema,
   RuntimeAdmission,
   RuntimeCompletion,
   RuntimeSubmissionSettlement,
@@ -48,6 +49,8 @@ export interface UnagentSessionHostOptions {
   readonly systemPrompt?: UnagentSystemPromptOption;
   readonly mcpServers?: readonly UnagentMcpServerOption[];
   readonly skillDirs?: readonly string[];
+  /** Session-bound JSON Schema for the final assistant output (issue #5). */
+  readonly outputSchema?: JsonSchema;
 }
 
 export interface UnagentInitializeResult {
@@ -211,6 +214,9 @@ export class UnagentRpcClient {
       ...(host?.skillDirs !== undefined && host.skillDirs.length > 0
         ? { skillDirs: host.skillDirs }
         : {}),
+      ...(host?.outputSchema !== undefined
+        ? { outputSchema: host.outputSchema }
+        : {}),
     });
     return this.acceptAttach('session.create', raw);
   }
@@ -230,6 +236,9 @@ export class UnagentRpcClient {
         : {}),
       ...(host?.skillDirs !== undefined && host.skillDirs.length > 0
         ? { skillDirs: host.skillDirs }
+        : {}),
+      ...(host?.outputSchema !== undefined
+        ? { outputSchema: host.outputSchema }
         : {}),
     });
     return this.acceptAttach('session.resume', raw);

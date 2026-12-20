@@ -6,11 +6,7 @@ import type {
   AgentRuntimeCreateContext,
   AgentRuntimeLogger,
 } from '@excitedjs/dreamux-types';
-import {
-  ActivityError,
-  isUnsupportedFeatureError,
-  RuleViolation,
-} from '@excitedjs/dreamux-utils';
+import { ActivityError, RuleViolation } from '@excitedjs/dreamux-utils';
 
 import {
   DEFAULT_UNAGENT_BIN,
@@ -222,7 +218,7 @@ describe('config, paths, version, and provider contracts', () => {
     ]);
   });
 
-  it('fails loudly when outputSchema is requested', async () => {
+  it('does not reject outputSchema at creation; capability gating happens at start', async () => {
     const provider = createUnagentAgentRuntimeProvider();
     const ctx = {
       identity: { runtimeId: 'r1', sessionId: null },
@@ -242,9 +238,8 @@ describe('config, paths, version, and provider contracts', () => {
       logger: silentLogger,
     } as AgentRuntimeCreateContext<ReturnType<typeof defaultUnagentConfig>>;
 
-    const err = await provider
-      .createRuntime(ctx)
-      .catch((cause: unknown) => cause);
-    expect(isUnsupportedFeatureError(err, 'outputSchema')).toBe(true);
+    const runtime = await provider.createRuntime(ctx);
+    expect(runtime).toBeTruthy();
+    expect(typeof runtime.start).toBe('function');
   });
 });

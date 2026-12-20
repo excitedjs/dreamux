@@ -10,6 +10,7 @@ import type {
   AgentRuntimeLogger,
   AgentRuntimeStateUpdate,
 } from '@excitedjs/dreamux-types';
+import { isUnsupportedFeatureError } from '@excitedjs/dreamux-utils';
 
 import { UnagentLiveActivity } from '../src/activity-live.js';
 import { defaultUnagentConfig, type UnagentConfig } from '../src/config.js';
@@ -170,7 +171,7 @@ const server = createServer((socket) => {
         } else if (mode === 'steer_fold') {
           reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.7' }, capabilities: ['session.resume', 'session.options', 'turn.steer'] });
         } else {
-          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['session.resume', 'session.options'] });
+          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: mode === 'output_schema' ? ['session.resume', 'session.options', 'turn.outputSchema'] : ['session.resume', 'session.options'] });
         }
       } else if (msg.method === 'session.create') {
         recorded.createParams = msg.params;
@@ -244,6 +245,12 @@ const server = createServer((socket) => {
             });
             sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
           }, 40);
+        } else if (mode === 'output_schema') {
+          const schema = recorded.createParams && recorded.createParams.outputSchema ? recorded.createParams.outputSchema : null;
+          setTimeout(() => {
+            sendEvent(socket, sid, { type: 'model/message', turnId: currentTurnId, step: 1, partial: false, message: { text: JSON.stringify(schema), toolCalls: [] } });
+            sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+          }, 20);
         } else if (mode === 'interrupt') {
           activeTurnTimer = setTimeout(() => {
             sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
@@ -598,6 +605,70 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
       }).context,
     );
     await expect(missingResumeRt.start()).rejects.toThrow(/session not found/i);
+  });
+
+  it('gates outputSchema on the turn.outputSchema capability', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-os-cap-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+    const schema = {
+      type: 'object',
+      properties: { answer: { type: 'string' } },
+      required: ['answer'],
+    };
+    const rt = new UnagentRuntime(
+      makeContext(dir, bin, {
+        outputSchema: schema,
+        config: {
+          ...defaultUnagentConfig(),
+          bin,
+          extra_env: { FAKE_MODE: 'normal' },
+        },
+      }).context,
+    );
+    let err: unknown;
+    try {
+      await rt.start();
+    } catch (cause) {
+      err = cause;
+    }
+    expect(isUnsupportedFeatureError(err, 'outputSchema')).toBe(true);
+  });
+
+  it('passes outputSchema through session.create when advertised', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-os-pass-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+    const schema = {
+      type: 'object',
+      properties: { answer: { type: 'string' } },
+      required: ['answer'],
+    };
+    const { context } = makeContext(dir, bin, {
+      outputSchema: schema,
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'output_schema' },
+      },
+    });
+    const rt = new UnagentRuntime(context);
+    await rt.start();
+    const admission = await rt.submit({ text: 'go' });
+    expect(admission.status).toBe('submitted');
+    if (admission.status !== 'submitted') throw new Error('expected submitted');
+    const settlement = await admission.submission.settled;
+    expect(settlement.kind).toBe('completion');
+    if (
+      settlement.kind !== 'completion' ||
+      settlement.completion.status !== 'completed'
+    ) {
+      throw new Error('expected completed');
+    }
+    expect(JSON.parse(settlement.completion.resultText ?? 'null')).toEqual(
+      schema,
+    );
+    await rt.stop();
   });
 });
 
