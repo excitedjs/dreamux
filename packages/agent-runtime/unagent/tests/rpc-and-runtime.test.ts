@@ -245,6 +245,13 @@ const server = createServer((socket) => {
             });
             sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
           }, 40);
+        } else if (mode === 'streaming') {
+          notify(socket, 'session.delta', { sessionId: sid, turnId: currentTurnId, text: 'hel' });
+          notify(socket, 'session.delta', { sessionId: sid, turnId: currentTurnId, text: 'lo' });
+          setTimeout(() => {
+            sendEvent(socket, sid, { type: 'model/message', turnId: currentTurnId, step: 1, partial: false, message: { text: 'hello', toolCalls: [] } });
+            sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+          }, 20);
         } else if (mode === 'output_schema') {
           const schema = recorded.createParams && recorded.createParams.outputSchema ? recorded.createParams.outputSchema : null;
           setTimeout(() => {
@@ -668,6 +675,39 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
     expect(JSON.parse(settlement.completion.resultText ?? 'null')).toEqual(
       schema,
     );
+    await rt.stop();
+  });
+
+  it('forwards session.delta chunks as one grouped streaming assistant message', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-stream-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+    const { context, events } = makeContext(dir, bin, {
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'streaming' },
+      },
+    });
+    const rt = new UnagentRuntime(context);
+    await rt.start();
+    const admission = await rt.submit({ text: 'stream' });
+    if (admission.status !== 'submitted') throw new Error('expected submitted');
+    await admission.submission.settled;
+    const streamed = events.filter(
+      (e) =>
+        e.kind === 'assistant.message' && e.id.startsWith('unagent-stream-'),
+    );
+    expect(streamed.length).toBeGreaterThan(0);
+    const last = streamed[streamed.length - 1];
+    expect(last.kind).toBe('assistant.message');
+    if (last.kind === 'assistant.message') expect(last.text).toBe('hello');
+    expect(
+      events.some(
+        (e) =>
+          e.kind === 'assistant.message' && e.id.startsWith('unagent-msg-'),
+      ),
+    ).toBe(false);
     await rt.stop();
   });
 });

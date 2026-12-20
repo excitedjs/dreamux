@@ -78,8 +78,13 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
     `bubblewrap` and macOS via `sandbox-exec`).
   - Core `skillSources` are exposed per session via `skillDirs` (`host:<slug>`
     in unAgent's `# Skills` prompt section, session commands, and `skill` tool).
-  - `outputSchema` is not supported natively by unAgent and fails loudly with
-    `UnsupportedFeatureError`.
+  - `outputSchema` is passed on `session.create`/`resume` and enforced by the
+    daemon (unAgent >= 0.1.8, capability `turn.outputSchema`); older daemons
+    fail loudly with `UnsupportedFeatureError`. The daemon validates the final
+    JSON with AJV and retries, so `turn/completed.resultText` is schema-valid.
+  - Text streaming maps `session.delta` chunks into grouped cumulative
+    `assistant.message` activities and `session.compact` into
+    `context.compacted`; private reasoning remains suppressed.
 - **Privacy & turn settlement**:
   - Private reasoning (`session.reasoning` notifications and
     `model/message.message.reasoning`) is never forwarded as progress or final

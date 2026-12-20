@@ -169,12 +169,47 @@ export class UnagentLiveActivity {
   private lastContextUsedTokens: number | null = null;
   private sawTurnUsage = false;
   private messageSeq = 0;
+  /** Cumulative text streamed via session.delta, keyed by native turn id. */
+  private readonly streamText = new Map<string, string>();
 
   constructor(private readonly events: AgentRuntimeEventSink) {}
 
   setContextWindow(tokens: number | null): void {
     this.contextWindowTokens =
       tokens !== null && Number.isFinite(tokens) && tokens > 0 ? tokens : null;
+  }
+
+  /** Fold one incremental session.delta chunk into a grouped live message. */
+  handleDelta(params: unknown): void {
+    if (!isRecord(params)) return;
+    const turnId =
+      typeof params['turnId'] === 'string' ? params['turnId'] : null;
+    const text = typeof params['text'] === 'string' ? params['text'] : null;
+    if (turnId === null || text === null || text === '') return;
+    const next = (this.streamText.get(turnId) ?? '') + text;
+    this.streamText.set(turnId, next);
+    this.events({
+      kind: 'assistant.message',
+      id: 'unagent-stream-' + turnId,
+      occurredAt: Date.now(),
+      text: next,
+    });
+  }
+
+  /** Report a context compaction boundary as a live-only marker. */
+  handleCompact(params: unknown): void {
+    if (!isRecord(params)) return;
+    const turnId =
+      typeof params['turnId'] === 'string' ? params['turnId'] : 'compact';
+    this.events({
+      kind: 'context.compacted',
+      id: 'unagent-compact-' + turnId,
+      occurredAt: Date.now(),
+    });
+  }
+
+  forgetTurn(turnId: string): void {
+    this.streamText.delete(turnId);
   }
 
   seedUsageFromEvents(replayed: readonly unknown[]): void {
@@ -261,15 +296,29 @@ export class UnagentLiveActivity {
     if (type === 'model/message' && event['partial'] !== true) {
       const text = extractUnagentAssistantText(event['message']);
       if (text !== null) {
-        // Upstream AssistantMessage has no native message id; use a monotonic
-        // process-local display id per the neutral Activity contract.
-        this.messageSeq += 1;
-        this.events({
-          kind: 'assistant.message',
-          id: `unagent-msg-${this.messageSeq}`,
-          occurredAt,
-          text,
-        });
+        const turnId =
+          typeof event['turnId'] === 'string' ? event['turnId'] : null;
+        const streamed =
+          turnId !== null ? this.streamText.get(turnId) : undefined;
+        if (turnId !== null && streamed !== undefined) {
+          this.events({
+            kind: 'assistant.message',
+            id: 'unagent-stream-' + turnId,
+            occurredAt,
+            text,
+          });
+          this.streamText.delete(turnId);
+        } else {
+          // Upstream AssistantMessage has no native message id; use a monotonic
+          // process-local display id per the neutral Activity contract.
+          this.messageSeq += 1;
+          this.events({
+            kind: 'assistant.message',
+            id: `unagent-msg-${this.messageSeq}`,
+            occurredAt,
+            text,
+          });
+        }
       }
     }
   }

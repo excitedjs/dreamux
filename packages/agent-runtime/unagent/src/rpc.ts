@@ -506,13 +506,14 @@ export class UnagentRpcClient {
   }
 
   private handleNotification(method: string, params: unknown): void {
-    // Private reasoning streams and incremental text deltas are never
-    // forwarded as progress or final response text.
-    if (
-      method === 'session.reasoning' ||
-      method === 'session.delta' ||
-      method === 'session.compact'
-    ) {
+    // Private reasoning streams are never forwarded.
+    if (method === 'session.reasoning') return;
+    if (method === 'session.delta' || method === 'session.compact') {
+      if (!isRecord(params)) return;
+      if (this.sessionId !== null && params['sessionId'] !== this.sessionId)
+        return;
+      if (method === 'session.delta') this.activity.handleDelta(params);
+      else this.activity.handleCompact(params);
       return;
     }
     if (method !== 'session.event' || !isRecord(params)) return;
@@ -671,6 +672,7 @@ export class UnagentRpcClient {
         : (turn?.turnId ?? 'turn');
     const outcome = isRecord(event['outcome']) ? event['outcome'] : null;
     const status = outcome?.['status'];
+    this.activity.forgetTurn(turnId);
 
     if (status === 'completed') {
       this.activity.flushTurnUsage(turnId, occurredAt);
