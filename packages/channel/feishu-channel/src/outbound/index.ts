@@ -28,9 +28,9 @@
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import {
+  applyMarkdownEdits,
   FeishuPartialSendError,
-  localMarkdownImages,
-  replaceLocalMarkdownImages,
+  scanMarkdownMedia,
   type FeishuTextMessageType,
 } from '@excitedjs/feishu-transport';
 
@@ -48,6 +48,7 @@ import type {
 } from '@excitedjs/feishu-transport';
 
 import type { FeishuBot } from '../bot.js';
+import { flowchartEdits } from './flowcharts.js';
 import {
   isFeishuOperationError,
   runFeishuBoundedOperation,
@@ -236,7 +237,8 @@ export class FeishuOutbound {
   }
 
   /**
-   * Upload local images/artifacts, then send Markdown and ordered files.
+   * Prepare flowcharts, local images and artifacts before sending the
+   * Markdown and ordered files.
    * Where the whole call lands is
    * `resolveTarget`'s decision; see there for what an omitted `messageId`
    * means.
@@ -262,13 +264,46 @@ export class FeishuOutbound {
     const messages: FeishuSentMessage[] = [];
     let failedPart = 'text';
     try {
-      const images = localMarkdownImages(input.text);
-      const keys: string[] = [];
+      const isReply = input.sender.kind === 'agent';
+      // Scan local images and top-level fences in one pass over the author's
+      // original Markdown so neither replacement can expose content to the other.
+      const { images, fences } = scanMarkdownMedia(input.text);
+      const edits = isReply
+        ? await flowchartEdits(
+            input.text,
+            fences,
+            async (png) => {
+              try {
+                return await this.opts.bot.uploadImage(png);
+              } catch (err) {
+                throw new PublicInvokeFailure(
+                  `Feishu flowchart upload failed: ${errorMessage(err)}`,
+                );
+              }
+            },
+            ({ reason, count }) => {
+              this.opts.log.warn(
+                {
+                  dispatcher_id: this.opts.dispatcherId,
+                  channel_id: this.opts.channelId,
+                  reason,
+                  diagram_count: count,
+                },
+                'Feishu flowchart rendering fell back to source',
+              );
+            },
+          )
+        : [];
       for (const image of images) {
         try {
-          keys.push(
-            await this.opts.bot.uploadImage(await readFile(image.path)),
+          const key = await this.opts.bot.uploadImage(
+            await readFile(image.path),
           );
+          edits.push({
+            start: image.start,
+            end: image.end,
+            text: image.prefix + key + image.suffix,
+          });
         } catch (err) {
           throw new PublicInvokeFailure(
             `Feishu image ${image.path} read/upload failed: ${errorMessage(err)}`,
@@ -291,13 +326,18 @@ export class FeishuOutbound {
           );
         }
       }
-      const text = replaceLocalMarkdownImages(input.text, images, keys);
+      const text = applyMarkdownEdits(input.text, edits);
       const result = await this.opts.bot.send(
         target,
         text,
         input.messageType === undefined
           ? undefined
-          : { messageType: input.messageType },
+          : {
+              messageType: input.messageType,
+              ...(input.messageType === 'interactive' && isReply
+                ? { cardWidth: 'fill' }
+                : {}),
+            },
       );
       messages.push(...result.messages);
       if (messages.length > 0) {

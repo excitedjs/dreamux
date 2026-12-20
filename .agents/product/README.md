@@ -44,16 +44,25 @@ the same change that touches it.
 - **Reply presentation is configured per Feishu channel.**
   `dispatchers[].channels[].config.card_mode` accepts `interactive` (the
   default) or `post`. Only the agent's `reply` tool uses the setting. The
-  default keeps compact Card JSON 2.0 Markdown; `post` holds the same authored
+  default uses fill-width Card JSON 2.0 Markdown. `post` holds the same authored
   Markdown in one native rich-text `md` node. Inline
   `<at user_id="ou_example">Example</at>` mentions stay as written, with no
   separate mention-list argument. Headings and tables stay Markdown rather
-  than becoming card titles or native tables. Width is unchanged.
+  than becoming card titles or native tables.
   A supplied `message_id` addresses the original conversation. One body is one
   message when its serialized content fits 28 KiB; larger bodies split in
   order, preserving Unicode clusters, code fences, and table headers. An
   indivisible oversized table row produces a size error. Channel-authored
   notices, explicit cards, question/binding cards and COT stay interactive.
+- **Replies render supported flowcharts inline.** In either reply mode, closed
+  top-level `mermaid` fences containing supported `flowchart` or `graph`
+  diagrams become inline PNGs in their original positions. Missing blank
+  lines separate them from adjacent tables, code and other blocks. Only
+  images in the original Markdown can trigger local file reads. An outer example
+  fence or text fence keeps source literal. Other diagram types and incomplete
+  fences remain source. Local render failures preserve the affected source.
+  Platform image-upload failures fail the reply. Chinese glyphs depend on
+  suitable system fonts.
 - **Replies deliver local images and non-image artifacts.** Actual Markdown
   images with native local absolute destinations are uploaded and their
   destinations replaced with image keys before either reply envelope is measured. Code

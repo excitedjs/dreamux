@@ -13,9 +13,20 @@ the Feishu channel ships out of the box.
 ## Reply Configuration and Attachments
 
 Set `dispatchers[].channels[].config.card_mode` to `interactive` (default) or
-`post` to select compact Markdown cards or native rich text for the `reply`
+`post` to select Markdown cards or native rich text for the `reply`
 tool. Other Channel notices, explicit cards, question/binding cards and COT
-stay interactive. Width does not change; invalid values fail config loading.
+stay interactive. Ordinary interactive replies use fill width, including each
+split part. Invalid `card_mode` values fail config loading.
+
+In either reply mode, the Channel renders closed, top-level `mermaid` fences
+containing supported `flowchart` or `graph` diagrams as inline PNGs in place.
+The Channel adds missing blank lines around rendered diagrams to keep
+neighboring blocks separate. It selects local images and diagrams from
+the original Markdown before replacing either.
+Use an outer example fence or a text fence to show literal source. Other diagram
+types and incomplete fences remain source. A local render failure preserves the
+affected source. A platform image-upload failure fails the reply. Rendering uses
+system fonts, so Chinese glyphs require suitable installed fonts.
 
 In either mode, `![alt](/absolute/path)` uploads a local image and replaces its
 Markdown destination with the image key. Paths follow the daemon's native

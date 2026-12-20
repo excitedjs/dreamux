@@ -5,9 +5,9 @@ Accepted `dispatchers[].channels[].config` fields:
 - `app_id`: required non-empty string identifying this Channel config;
 - `app_secret`: required non-empty string authenticating the Feishu app;
 - `card_mode`: optional `"interactive"` or `"post"`, default `"interactive"`.
-  Only the `reply` tool consumes it: compact Card JSON 2.0 Markdown or one
-  native rich-text `md` node. Channel-authored notices, question/binding cards,
-  explicit cards and COT stay interactive; width is unchanged. Any other value
+  Only the `reply` tool uses it to choose a fill-width Card JSON 2.0 Markdown
+  card or one native rich-text `md` node. Channel-authored notices, question/binding cards,
+  explicit cards and COT stay interactive. Any other value
   fails config loading with a `card_mode` diagnostic.
 - `cot`: optional object with one switch, `reasoning` (boolean, default
   `false`). When `true`, the Channel shows the runtime's native reasoning
@@ -30,6 +30,13 @@ switch is off; a `cot` or `cot.reasoning` value of the wrong type fails config
 loading rather than being ignored.
 
 ## Reply Images and Artifacts
+
+In either reply mode, closed top-level `mermaid` fences containing supported
+`flowchart` or `graph` diagrams render inline as PNGs. Use an outer example
+fence or a text fence to retain literal source. Other diagram types and
+incomplete fences remain source. Local render errors preserve the affected
+source. Platform image-upload errors fail the reply. Chinese glyphs require
+suitable installed system fonts.
 
 Use `![alt](/absolute/path)` in reply Markdown to upload a daemon-readable
 local image inline. Paths use the daemon's native platform, including Windows

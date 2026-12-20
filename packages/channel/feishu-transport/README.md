@@ -126,15 +126,21 @@ node common/scripts/install-run-rush.js test
 
 ## Outbound Markdown and Uploads
 
-`send(target, markdown, { messageType?: 'interactive' | 'post', signal? })`
-selects the platform envelope per call; omission retains Card JSON 2.0 with
+`send(target, markdown, { messageType?: 'interactive' | 'post', cardWidth?: 'fill', signal? })`
+selects the platform envelope per call. Omission retains Card JSON 2.0 with
 one Markdown element. Native posts use one `md` node. Both measure the same
 28 KiB serialized-content budget and preserve ordered splitting/receipts.
-`sendCard` always sends interactive content. Width is unchanged.
+`cardWidth: 'fill'` sets `config.width_mode` on each generated interactive
+card and is included in split-budget measurement. Omission leaves width to
+the platform. Native posts have no card width. `sendCard` always sends
+interactive content and is unaffected by this option. The Channel converts flowcharts
+before calling the transport.
 
-`localMarkdownImages` and `replaceLocalMarkdownImages` use marked's actual
-tokens and source positions to replace local destinations while retaining code,
-alt/title text and surrounding Markdown. Local means a native absolute path:
+`scanMarkdownMedia` and `applyMarkdownEdits` use marked's actual tokens and
+tokenizer-recorded top-level source spans to locate local image destinations and
+closed top-level fenced code blocks in one pass, then apply disjoint
+replacements while retaining code, alt/title text, omitted link reference
+definitions, and surrounding Markdown. Local means a native absolute path:
 Windows drive and backslash UNC paths are recognized on Windows, while `//...`
 always remains a protocol-relative URL. Relative paths, `file:` URLs and image
 keys are not local image paths. Markdown escapes are decoded before path

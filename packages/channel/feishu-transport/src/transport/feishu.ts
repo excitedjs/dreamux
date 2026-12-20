@@ -87,6 +87,7 @@ export class FeishuPartialSendError extends Error {
 
 export interface FeishuSendOptions {
   messageType?: FeishuTextMessageType;
+  cardWidth?: 'fill';
   signal?: AbortSignal;
 }
 
@@ -469,7 +470,11 @@ export function createFeishuTransport(
       const messages: FeishuSentMessage[] = [];
       const messageType = options?.messageType ?? 'interactive';
       try {
-        for (const content of cardContents(text, messageType)) {
+        for (const content of cardContents(
+          text,
+          messageType,
+          options?.cardWidth,
+        )) {
           const res = await sendFeishuMessage(
             client,
             target,

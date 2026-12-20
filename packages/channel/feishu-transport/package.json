@@ -37,7 +37,7 @@
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.73.0",
-    "marked": "^15.0.12"
+    "marked": "15.0.12"
   },
   "devDependencies": {
     "@excitedjs/eslint-config": "workspace:*",
