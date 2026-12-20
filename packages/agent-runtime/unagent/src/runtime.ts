@@ -376,9 +376,14 @@ export class UnagentRuntime implements AgentRuntime {
         activeChild,
         () => unexpectedFailure,
       );
-      const { hostOptions, injectedMcpPrefixes } = buildUnagentHostOptions(
-        this.context,
-      );
+      const builtHostOptions = buildUnagentHostOptions(this.context);
+      const allowedReadRoots = this.context.config.allowed_read_roots ?? [];
+      const hostOptions =
+        builtHostOptions.hostOptions !== undefined &&
+        allowedReadRoots.length > 0
+          ? { ...builtHostOptions.hostOptions, allowedReadRoots }
+          : builtHostOptions.hostOptions;
+      const injectedMcpPrefixes = builtHostOptions.injectedMcpPrefixes;
       const autoApprovePrefixes = this.context.config.auto_approve_injected_mcp
         ? injectedMcpPrefixes
         : [];

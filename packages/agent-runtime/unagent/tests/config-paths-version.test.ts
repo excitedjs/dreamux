@@ -48,6 +48,7 @@ describe('config, paths, version, and provider contracts', () => {
       profile: null,
       auto_approve_injected_mcp: false,
       auto_approve_agent_tools: true,
+      allowed_read_roots: [],
       extra_args: [],
       extra_env: {},
     });

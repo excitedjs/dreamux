@@ -29,6 +29,7 @@ export interface UnagentConfig {
   profile: string | null;
   auto_approve_injected_mcp: boolean;
   auto_approve_agent_tools: boolean;
+  allowed_read_roots: string[];
   extra_args: string[];
   extra_env: Record<string, string>;
 }
@@ -43,6 +44,7 @@ export function defaultUnagentConfig(): UnagentConfig {
     profile: null,
     auto_approve_injected_mcp: false,
     auto_approve_agent_tools: true,
+    allowed_read_roots: [],
     extra_args: [],
     extra_env: {},
   };
@@ -91,6 +93,13 @@ export function readUnagentConfig(
       raw,
       'auto_approve_agent_tools',
       defaults.auto_approve_agent_tools,
+      file,
+      prefix,
+    ),
+    allowed_read_roots: readStringArray(
+      raw,
+      'allowed_read_roots',
+      defaults.allowed_read_roots,
       file,
       prefix,
     ),

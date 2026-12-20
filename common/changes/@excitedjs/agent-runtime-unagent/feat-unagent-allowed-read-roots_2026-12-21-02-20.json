@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Add allowed_read_roots config and pass allowedReadRoots on session.create/resume so the unAgent runtime can read host-downloaded attachment/cache images outside the cwd (read-only).",
+      "type": "minor",
+      "packageName": "@excitedjs/agent-runtime-unagent"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-unagent"
+}

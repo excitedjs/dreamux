@@ -68,6 +68,8 @@ export interface UnagentSessionHostOptions {
   readonly skillDirs?: readonly string[];
   /** Session-bound JSON Schema for the final assistant output (issue #5). */
   readonly outputSchema?: JsonSchema;
+  /** Extra read-only roots (e.g. downloaded attachment caches). */
+  readonly allowedReadRoots?: readonly string[];
 }
 
 export interface UnagentInitializeResult {
@@ -235,6 +237,10 @@ export class UnagentRpcClient {
       ...(host?.outputSchema !== undefined
         ? { outputSchema: host.outputSchema }
         : {}),
+      ...(host?.allowedReadRoots !== undefined &&
+      host.allowedReadRoots.length > 0
+        ? { allowedReadRoots: host.allowedReadRoots }
+        : {}),
     });
     return this.acceptAttach('session.create', raw);
   }
@@ -257,6 +263,10 @@ export class UnagentRpcClient {
         : {}),
       ...(host?.outputSchema !== undefined
         ? { outputSchema: host.outputSchema }
+        : {}),
+      ...(host?.allowedReadRoots !== undefined &&
+      host.allowedReadRoots.length > 0
+        ? { allowedReadRoots: host.allowedReadRoots }
         : {}),
     });
     return this.acceptAttach('session.resume', raw);
