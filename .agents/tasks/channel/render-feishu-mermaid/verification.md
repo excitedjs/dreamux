@@ -226,6 +226,33 @@ Addressed all findings from Devbox review `pullrequestreview-6410476224`:
   removing `extendLast`, the merge-mirroring overrides, the redundant `fenced`
   set, and the duplicate top-level child dispatch.
 
+## Peer review follow-up
+
+Addressed all five findings from peer review `pullrequestreview-6425027700`
+after operator approval ("都修了吧"):
+
+- **Malformed YAML frontmatter guard**: Guarded both the lazy `pele/core`
+  import and per-block `detectType` calls in `flowcharts.ts`, keeping invalid
+  blocks as source, reporting sanitized fallback counts (`render-null` /
+  `worker-error`), and allowing other valid flowcharts in the same reply to
+  render. Added unit regressions in `flowcharts.test.ts`.
+- **Tab-after-list-marker scanner regression**: Updated `locateTokenSource` in
+  `feishu-transport` to recognize tabs inside leading quote/list-marker
+  indentation (`isContainerIndentTab`), resolving the `-\t...` + tab-indented
+  continuation regression against `next`. Verified with unit regressions across
+  LF/CRLF and a 30,000-case differential fuzz against `origin/next`.
+- **Removed unused legacy exports**: Removed `localMarkdownImages` and
+  `replaceLocalMarkdownImages` from `@excitedjs/feishu-transport`, migrated
+  `local-images.test.ts` to `scanMarkdownMedia` / `applyMarkdownEdits`, and
+  updated package/domain docs and the Rush change note.
+- **CommonMark info-string matching**: Matched `mermaid` fences by the first
+  whitespace-delimited word of `fence.lang`, adding positive and non-matching
+  prefix tests in `flowcharts.test.ts`.
+- **`marked` tokenizer coupling**: Exact-pinned `marked` to `15.0.12` in
+  `@excitedjs/feishu-transport`, changed missing top-level token starts in
+  `scanMarkdownMedia` from silent skip to fail-loud error, and added a test
+  exercising every top-level block kind.
+
 ## Knowledge closeout
 
 The unified Transport Markdown scanning/edit ownership and Channel rendering

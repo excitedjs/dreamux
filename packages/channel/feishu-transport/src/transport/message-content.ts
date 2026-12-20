@@ -439,7 +439,9 @@ export function scanMarkdownMedia(body: string): MarkdownMediaSources {
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i]!;
     const start = starts.get(token);
-    if (start === undefined) continue;
+    if (start === undefined) {
+      throw new Error(`Missing top-level Markdown token start: ${token.type}`);
+    }
     if (token.type === 'code') {
       // marked accepts unclosed fences and closes fences with trailing spaces
       // only. Indented code starts with 4+ spaces or a tab, so the 0-3 space
@@ -464,11 +466,6 @@ export function scanMarkdownMedia(body: string): MarkdownMediaSources {
     visitChildren(token, start, Math.min(nextStart, start + token.raw.length));
   }
   return { images, fences };
-}
-
-/** Find local image nodes, consuming sibling raw tokens so code stays opaque. */
-export function localMarkdownImages(body: string): LocalMarkdownImage[] {
-  return [...scanMarkdownMedia(body).images];
 }
 
 /** Locate the inline destination within an image token, respecting escapes. */
@@ -534,22 +531,6 @@ export function applyMarkdownEdits(
   return result + body.slice(cursor);
 }
 
-/** Rewrite only the selected image destinations, retaining all other source. */
-export function replaceLocalMarkdownImages(
-  body: string,
-  images: readonly LocalMarkdownImage[],
-  keys: readonly string[],
-): string {
-  return applyMarkdownEdits(
-    body,
-    images.map((image, i) => ({
-      start: image.start,
-      end: image.end,
-      text: image.prefix + keys[i]! + image.suffix,
-    })),
-  );
-}
-
 /** Count consecutive space characters starting at `offset`. */
 function countSpaces(text: string, offset: number, limit: number): number {
   let count = 0;
@@ -570,6 +551,14 @@ function findCandidate(
   if (tab === -1 || tab >= end) return exact;
   if (exact === -1 || tab < exact) return tab;
   return exact;
+}
+
+/** True when `source[cursor]` is a tab inside leading quote/list indentation. */
+function isContainerIndentTab(source: string, cursor: number): boolean {
+  const lineStart = source.lastIndexOf('\n', cursor - 1) + 1;
+  return /^(?:[ \t]*(?:>|[-*+]|\d{1,9}[.)]))*[ \t]*$/.test(
+    source.slice(lineStart, cursor),
+  );
 }
 
 /** Match a child raw token through the prefixes/escapes its parent removed. */
@@ -609,11 +598,7 @@ function locateTokenSource(
       if (
         source[cursor] === '\t' &&
         raw[index] === ' ' &&
-        (cursor === 0 ||
-          source[cursor - 1] === '\n' ||
-          source[cursor - 1] === '\t' ||
-          source[cursor - 1] === ' ' ||
-          source[cursor - 1] === '>')
+        isContainerIndentTab(source, cursor)
       ) {
         // marked expands leading tabs in lists/quotes into spaces after
         // stripping indentation; map up to 4 expanded spaces back to the tab.

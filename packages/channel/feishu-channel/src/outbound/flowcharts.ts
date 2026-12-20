@@ -48,23 +48,44 @@ export async function flowchartEdits(
   onFallback?: (info: FlowchartFallbackInfo) => void,
 ): Promise<MarkdownEdit[]> {
   const mermaidFences = fences.filter(
-    (fence) => fence.lang.toLowerCase() === 'mermaid',
+    (fence) =>
+      fence.lang.trim().split(/\s+/, 1)[0]?.toLowerCase() === 'mermaid',
   );
   if (!mermaidFences.length) return [];
   // Reuse Pele's own detector lazily (pure JS, no diagram/rasterizer load) so
   // YAML frontmatter, comments and flowchart aliases match the pinned renderer
   // without spawning a worker for unsupported diagram families.
-  const { detectType } = await import('pele/core');
-  const blocks = mermaidFences.filter(
-    (fence) => detectType(fence.text) === 'flowchart',
-  );
-  if (!blocks.length) return [];
+  let detectType: (text: string) => string | null;
+  try {
+    ({ detectType } = await import('pele/core'));
+  } catch {
+    onFallback?.({ reason: 'worker-error', count: mermaidFences.length });
+    return [];
+  }
+  const blocks: TopLevelFencedBlock[] = [];
+  let detectErrorCount = 0;
+  for (const fence of mermaidFences) {
+    try {
+      if (detectType(fence.text) === 'flowchart') blocks.push(fence);
+    } catch {
+      detectErrorCount += 1;
+    }
+  }
+  if (!blocks.length) {
+    if (detectErrorCount > 0) {
+      onFallback?.({ reason: 'render-null', count: detectErrorCount });
+    }
+    return [];
+  }
   let images;
   try {
     images = await renderDiagrams(blocks);
   } catch (err) {
     // The host may lack a matching native binary or hit the worker deadline.
     // Never log parser errors or diagram text here.
+    if (detectErrorCount > 0) {
+      onFallback?.({ reason: 'render-null', count: detectErrorCount });
+    }
     onFallback?.({
       reason: isFeishuOperationError(err, 'deadline')
         ? 'deadline'
@@ -75,7 +96,7 @@ export async function flowchartEdits(
   }
   const edits: MarkdownEdit[] = [];
   let previousEnd = 0;
-  let nullCount = 0;
+  let nullCount = detectErrorCount;
   for (const [i, block] of blocks.entries()) {
     const png = images[i];
     if (!png) {

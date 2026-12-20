@@ -1,19 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyMarkdownEdits,
-  localMarkdownImages,
-  replaceLocalMarkdownImages,
   scanMarkdownMedia,
 } from '../src/transport/message-content.js';
 
 function rewrite(body: string) {
-  const images = localMarkdownImages(body);
+  const { images } = scanMarkdownMedia(body);
   return {
     paths: images.map((image) => image.path),
-    text: replaceLocalMarkdownImages(
+    text: applyMarkdownEdits(
       body,
-      images,
-      images.map((_image, i) => `img_${i}`),
+      images.map((image, i) => ({
+        start: image.start,
+        end: image.end,
+        text: image.prefix + `img_${i}` + image.suffix,
+      })),
     ),
   };
 }
@@ -165,5 +166,69 @@ describe('unified top-level fence and local image scanning', () => {
         text: want,
       });
     }
+  });
+
+  it.each([
+    [
+      '-\t![a](/p/a.png)\n\t![b](/p/b.png)',
+      ['/p/a.png', '/p/b.png'],
+      '-\t![a](img_0)\n\t![b](img_1)',
+    ],
+    [
+      '-\t**bold** ![a](/p/a.png)\n\tmore',
+      ['/p/a.png'],
+      '-\t**bold** ![a](img_0)\n\tmore',
+    ],
+    [
+      '1.\t![a](/p/a.png)\n\t![b](/p/b.png)',
+      ['/p/a.png', '/p/b.png'],
+      '1.\t![a](img_0)\n\t![b](img_1)',
+    ],
+  ])(
+    'locates images after tab-separated list markers with tab-indented continuations',
+    (body, paths, expected) => {
+      for (const crlf of [false, true]) {
+        const sample = crlf ? body.replaceAll('\n', '\r\n') : body;
+        const want = crlf ? expected.replaceAll('\n', '\r\n') : expected;
+        expect(rewrite(sample)).toEqual({ paths, text: want });
+      }
+    },
+  );
+
+  it('records starts for every top-level block kind in marked', () => {
+    const body = [
+      '# Heading ![h](/h.png)',
+      '',
+      'Setext ![s](/s.png)',
+      '---',
+      '',
+      '---',
+      '',
+      '    indented ![i](/i.png)',
+      '',
+      '```mermaid\nflowchart LR\nA-->B\n```',
+      '',
+      '> quote ![q](/q.png)',
+      '',
+      '- item ![l](/l.png)',
+      '',
+      '<div>html</div>',
+      '',
+      '| col |\n| --- |\n| ![t](/t.png) |',
+      '',
+      '[ref]: /r.png',
+      '',
+      'paragraph ![p](/p.png)',
+    ].join('\n');
+    const { images, fences } = scanMarkdownMedia(body);
+    expect(images.map((img) => img.path)).toEqual([
+      '/h.png',
+      '/s.png',
+      '/q.png',
+      '/l.png',
+      '/t.png',
+      '/p.png',
+    ]);
+    expect(fences).toHaveLength(1);
   });
 });

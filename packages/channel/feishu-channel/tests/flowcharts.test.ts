@@ -44,7 +44,7 @@ describe('flowchart source preservation', () => {
     diagram.slice(0, -3),
     diagram + '\t',
     '`' + diagram,
-    diagram.replace('mermaid', 'mermaid example'),
+    diagram.replace('mermaid', 'mermaid-extra'),
     '[doc]: https://example.org "caption\n' + diagram + '\n"',
   ])('leaves %s alone without starting a renderer', async (source) => {
     const upload = vi.fn();
@@ -137,6 +137,41 @@ describe('flowchart source preservation', () => {
     ).toBe('![Flowchart](img_fm)\n\n' + diagram);
     expect(upload).toHaveBeenCalledOnce();
     expect(fallbacks).toEqual([{ reason: 'render-null', count: 1 }]);
+  });
+
+  it('keeps malformed mermaid YAML frontmatter as source and continues the reply', async () => {
+    const broken = '```mermaid\n---\nconfig: [\n---\ngraph TD\nA-->B\n```';
+    const upload = vi.fn(async () => 'img_ok');
+    const fallbacks: FlowchartFallbackInfo[] = [];
+
+    expect(
+      await inlineFlowcharts(broken, upload, (info) => fallbacks.push(info)),
+    ).toBe(broken);
+    expect(worker).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(fallbacks).toEqual([{ reason: 'render-null', count: 1 }]);
+
+    fallbacks.length = 0;
+    mockRender(1);
+    expect(
+      await inlineFlowcharts(broken + '\n\n' + diagram, upload, (info) =>
+        fallbacks.push(info),
+      ),
+    ).toBe(broken + '\n\n![Flowchart](img_ok)');
+    expect(worker).toHaveBeenCalledOnce();
+    expect(upload).toHaveBeenCalledOnce();
+    expect(fallbacks).toEqual([{ reason: 'render-null', count: 1 }]);
+  });
+
+  it('matches mermaid info strings by their first word per CommonMark', async () => {
+    const titled = diagram.replace('mermaid', 'mermaid title=deploy');
+    const upload = vi.fn(async () => 'img_titled');
+    mockRender(1);
+    expect(await inlineFlowcharts(titled, upload)).toBe(
+      '![Flowchart](img_titled)',
+    );
+    expect(worker).toHaveBeenCalledOnce();
+    expect(upload).toHaveBeenCalledOnce();
   });
 
   it('selects the real fence even when a definition title contains an identical copy', async () => {

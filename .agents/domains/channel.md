@@ -206,9 +206,7 @@ cards and COT retain their existing interactive paths.
 `transport/message-content.ts` owns both envelopes, single-pass Markdown media
 scanning (`scanMarkdownMedia` for local image destinations and closed top-level
 fenced code blocks using tokenizer-recorded top-level spans so omitted link
-reference definitions cannot skew offsets), source edit application
-(`applyMarkdownEdits`, with `localMarkdownImages` / `replaceLocalMarkdownImages`
-delegating to it), and the 28 KiB serialized-content budget including JSON
+reference definitions cannot skew offsets), source edit application (`applyMarkdownEdits`), and the 28 KiB serialized-content budget including JSON
 escaping. Its marked traversal retains source offsets so code, nested inline
 tokens, table cells and CRLF are preserved during replacement.
 A reference image is made inline without changing a shared ordinary-link

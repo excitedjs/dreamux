@@ -136,12 +136,11 @@ the platform. Native posts have no card width. `sendCard` always sends
 interactive content and is unaffected by this option. The Channel converts flowcharts
 before calling the transport.
 
-`scanMarkdownMedia` and `applyMarkdownEdits` (along with the image-only
-`localMarkdownImages` and `replaceLocalMarkdownImages` helpers) use marked's
-actual tokens and tokenizer-recorded top-level source spans to locate local
-image destinations and closed top-level fenced code blocks in one pass, then
-apply disjoint replacements while retaining code, alt/title text, omitted link
-reference definitions, and surrounding Markdown. Local means a native absolute path:
+`scanMarkdownMedia` and `applyMarkdownEdits` use marked's actual tokens and
+tokenizer-recorded top-level source spans to locate local image destinations and
+closed top-level fenced code blocks in one pass, then apply disjoint
+replacements while retaining code, alt/title text, omitted link reference
+definitions, and surrounding Markdown. Local means a native absolute path:
 Windows drive and backslash UNC paths are recognized on Windows, while `//...`
 always remains a protocol-relative URL. Relative paths, `file:` URLs and image
 keys are not local image paths. Markdown escapes are decoded before path

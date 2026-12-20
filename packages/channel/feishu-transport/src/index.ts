@@ -97,8 +97,6 @@ export { isRecord, asString } from './json.js';
 
 export {
   applyMarkdownEdits,
-  localMarkdownImages,
-  replaceLocalMarkdownImages,
   scanMarkdownMedia,
   type LocalMarkdownImage,
   type MarkdownEdit,
