@@ -6,6 +6,7 @@ import type {
 } from '@excitedjs/agent-runtime-codex';
 import claudeFactory, * as claudeApi from '@excitedjs/agent-runtime-claude-code';
 import type { DispatcherClaudeCodeConfig } from '@excitedjs/agent-runtime-claude-code';
+import unagentFactory, * as unagentApi from '@excitedjs/agent-runtime-unagent';
 import feishuFactory, { createFeishuPlugin } from '@excitedjs/feishu-channel';
 import type {
   AgentRuntimeProviderFactory,
@@ -63,10 +64,23 @@ describe('official package public entries', () => {
       ReturnType<typeof claudeApi.defaultDispatcherClaudeCodeConfig>
     >().toEqualTypeOf<DispatcherClaudeCodeConfig>();
   });
+  it('Unagent exposes the reviewed public runtime names and plugin', () => {
+    expect(Object.keys(unagentApi).sort()).toEqual([
+      'DEFAULT_UNAGENT_BIN',
+      'createUnagentAgentRuntimeProvider',
+      'createUnagentPlugin',
+      'default',
+      'defaultUnagentConfig',
+      'readUnagentConfig',
+    ]);
+    expect(unagentApi.createUnagentPlugin().name).toBe('unagent');
+  });
+
   it('root defaults are neutral context-taking provider factories and named plugins remain available', async () => {
     const runtimeFactories: AgentRuntimeProviderFactory<unknown>[] = [
       codexFactory,
       claudeFactory,
+      unagentFactory,
     ];
     const channelFactory: ChannelProviderFactory<unknown> = feishuFactory;
     for (const factory of runtimeFactories) {
@@ -83,8 +97,9 @@ describe('official package public entries', () => {
         codexApi.createCodexPlugin(),
         claudeApi.createClaudeCodePlugin(),
         createFeishuPlugin(),
+        unagentApi.createUnagentPlugin(),
       ].map((p) => p.name),
-    ).toEqual(['codex', 'claude-code', 'feishu']);
+    ).toEqual(['codex', 'claude-code', 'feishu', 'unagent']);
   });
   it('loads configured unqualified official npm providers alongside always-loaded plugins', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'official-providers-'));
@@ -146,7 +161,7 @@ describe('official package public entries', () => {
           logger,
         })
       ).map((p) => p.name),
-    ).toEqual(['feishu', 'codex', 'claude-code']);
+    ).toEqual(['feishu', 'codex', 'claude-code', 'unagent']);
     await expect(
       loadPlugins({
         registry: new ProviderRegistry(),
@@ -170,6 +185,7 @@ describe('official package public entries', () => {
       'feishu',
       'codex',
       'claude-code',
+      'unagent',
       'bootstrap',
     ]);
   });
@@ -185,6 +201,7 @@ it('a default @excitedjs/dreamux install bundles the built-in provider packages'
   for (const name of [
     '@excitedjs/agent-runtime-codex',
     '@excitedjs/agent-runtime-claude-code',
+    '@excitedjs/agent-runtime-unagent',
     '@excitedjs/feishu-channel',
     '@excitedjs/dreamux-plugin-bootstrap',
   ]) {

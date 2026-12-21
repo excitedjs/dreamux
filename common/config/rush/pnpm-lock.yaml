@@ -238,6 +238,9 @@ importers:
       '@excitedjs/agent-runtime-codex':
         specifier: workspace:*
         version: link:../agent-runtime/codex
+      '@excitedjs/agent-runtime-unagent':
+        specifier: workspace:*
+        version: link:../agent-runtime/unagent
       '@excitedjs/dreamux-plugin-bootstrap':
         specifier: workspace:*
         version: link:../plugins/bootstrap

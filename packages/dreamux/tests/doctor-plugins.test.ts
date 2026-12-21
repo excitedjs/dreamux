@@ -339,6 +339,7 @@ describe('runDreamuxDoctor plugin wiring', () => {
       'plugin feishu',
       'plugin codex',
       'plugin claude-code',
+      'plugin unagent',
       'plugin bootstrap',
       'state directory',
       'user service',
@@ -350,7 +351,7 @@ describe('runDreamuxDoctor plugin wiring', () => {
       detail:
         'always-loaded "builtin:feishu"; providers: channel:feishu; taps: none',
     });
-    expect(result.checks[4]).toEqual({
+    expect(result.checks[5]).toEqual({
       name: 'plugin bootstrap',
       ok: true,
       detail:

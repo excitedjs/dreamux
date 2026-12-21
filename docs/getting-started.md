@@ -113,7 +113,7 @@ dreamux onboard \
 
 The wizard asks for the runtime provider, channel provider, their settings, and
 whether to register and start a user service. Defaults are `builtin:codex` and
-`builtin:feishu`. Select `builtin:claude-code` if you prepared Claude Code.
+`builtin:feishu`. Select `builtin:claude-code` if you prepared Claude Code, or `builtin:unagent` if you installed `@unagent/cli` (`unagent-daemon`).
 
 The wizard creates the workspace if needed, writes
 `~/.dreamux/config.json` with mode `0600`, prepares state/log directories, and

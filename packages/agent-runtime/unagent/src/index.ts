@@ -4,6 +4,7 @@ import type { UnagentConfig } from './config.js';
 import { createUnagentAgentRuntimeProvider } from './provider.js';
 
 export { createUnagentAgentRuntimeProvider } from './provider.js';
+export { createUnagentPlugin } from './plugin.js';
 export {
   DEFAULT_UNAGENT_BIN,
   defaultUnagentConfig,

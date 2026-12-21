@@ -78,9 +78,9 @@ function walkTs(dir: string): string[] {
 
 const LARK_SDK_IMPORT = /from\s+['"]@larksuiteoapi\//;
 const CORE_PROVIDER_PACKAGE_IMPORT =
-  /from\s+['"]@excitedjs\/(?:agent-runtime-codex|agent-runtime-claude-code|feishu-channel|feishu-transport)(?:['"/]|$)|import\s*\(\s*['"]@excitedjs\/(?:agent-runtime-codex|agent-runtime-claude-code|feishu-channel|feishu-transport)(?:['"/]|$)/;
+  /from\s+['"]@excitedjs\/(?:agent-runtime-codex|agent-runtime-claude-code|agent-runtime-unagent|feishu-channel|feishu-transport)(?:['"/]|$)|import\s*\(\s*['"]@excitedjs\/(?:agent-runtime-codex|agent-runtime-claude-code|agent-runtime-unagent|feishu-channel|feishu-transport)(?:['"/]|$)/;
 const CORE_PROVIDER_FACTORY_CALL =
-  /\b(?:createCodexAgentRuntimeProvider|createClaudeCodeAgentRuntimeProvider|createFeishuChannelProvider)\s*\(|\bnew\s+(?:CodexRuntime|ClaudeCodeRuntime|FeishuChannelSession)\b/;
+  /\b(?:createCodexAgentRuntimeProvider|createClaudeCodeAgentRuntimeProvider|createUnagentPlugin|createFeishuChannelProvider)\s*\(|\bnew\s+(?:CodexRuntime|ClaudeCodeRuntime|FeishuChannelSession)\b/;
 const projects = rushProjects();
 
 describe('epic #209 package-boundary guards', () => {
@@ -113,6 +113,7 @@ describe('epic #209 package-boundary guards', () => {
       '@excitedjs/feishu-channel',
       '@excitedjs/agent-runtime-codex',
       '@excitedjs/agent-runtime-claude-code',
+      '@excitedjs/agent-runtime-unagent',
       '@excitedjs/dreamux-plugin-bootstrap',
     ];
     for (const name of providerPackages) {
@@ -282,6 +283,7 @@ describe("each package's public exports map is an intentional, pinned surface", 
     '@excitedjs/dreamux-utils': ['.'],
     '@excitedjs/agent-runtime-codex': ['.', './config'],
     '@excitedjs/agent-runtime-claude-code': ['.', './config'],
+    '@excitedjs/agent-runtime-unagent': ['.', './config'],
     '@excitedjs/feishu-channel': ['.'],
     '@excitedjs/feishu-transport': ['.'],
     '@excitedjs/dreamux-plugin-bootstrap': ['.'],
