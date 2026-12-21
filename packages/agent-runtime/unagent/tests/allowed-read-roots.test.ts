@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { RuleViolation } from '@excitedjs/dreamux-utils';
@@ -16,9 +18,9 @@ describe('resolveAllowedReadRoots', () => {
       configRoots: ['/abs/one', 'relative/dir'],
     });
     expect(roots).toEqual([
-      '/home/u/.dreamux/cache',
-      '/abs/one',
-      '/work/project/relative/dir',
+      resolve('/home/u/.dreamux/cache'),
+      resolve('/abs/one'),
+      resolve('/work/project', 'relative/dir'),
     ]);
   });
 
@@ -28,7 +30,7 @@ describe('resolveAllowedReadRoots', () => {
       cwd: '/work',
       configRoots: ['/cache', '  ', './sub/..', '/work'],
     });
-    expect(roots).toEqual(['/cache', '/work']);
+    expect(roots).toEqual([resolve('/cache'), resolve('/work')]);
   });
 
   it('bounds the merged list to the unAgent protocol limit', () => {
