@@ -323,6 +323,12 @@ export interface AgentRuntimeCreateContext<TConfig> {
    * valid JSON conforming to the schema; the caller parses it.
    */
   readonly outputSchema?: JsonSchema;
+  /**
+   * Host/platform-owned absolute directories the runtime may READ outside cwd
+   * (e.g. downloaded channel attachment caches). Providers that already run
+   * with broad file access ignore it; sandboxed runtimes grant these roots.
+   */
+  readonly readableRoots?: readonly string[];
   readonly paths: AgentRuntimePathContext;
   /** Leased, push-only state sink for this runtime generation. */
   readonly state: AgentRuntimeStateSink;

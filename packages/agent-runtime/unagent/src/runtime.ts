@@ -377,7 +377,14 @@ export class UnagentRuntime implements AgentRuntime {
         () => unexpectedFailure,
       );
       const builtHostOptions = buildUnagentHostOptions(this.context);
-      const allowedReadRoots = this.context.config.allowed_read_roots ?? [];
+      const configRoots = this.context.config.allowed_read_roots ?? [];
+      // Neutral core-supplied roots (channel attachment caches) plus explicit
+      // provider config, de-duplicated. Cast for the published types until
+      // dreamux-types is rebuilt.
+      const coreRoots =
+        (this.context as { readableRoots?: readonly string[] }).readableRoots ??
+        [];
+      const allowedReadRoots = [...new Set([...coreRoots, ...configRoots])];
       const hostOptions =
         builtHostOptions.hostOptions !== undefined &&
         allowedReadRoots.length > 0
