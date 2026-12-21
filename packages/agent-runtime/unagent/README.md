@@ -65,8 +65,13 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
   orchestration primitives (agent depth and background-task concurrency caps)
   and do not execute OS commands themselves; the child agents they spawn still
   face the normal approval policy for shell, file, and network tools. Set this
-  to `false` to deny the whole set (strictest behavior). It is independent of
-  `auto_approve_injected_mcp`.
+  to `false` to deny the whole set (strictest behavior), though this only
+  causes the adapter to reply `deny` to `approval/requested` prompts it
+  actually receives (that is, in `ask`/tight modes): under `allow-all` the
+  daemon raises no approvals at all, and under `read-only` upstream may
+  auto-allow low-risk read-only tools such as an ordinary `subagent` before
+  any prompt is raised, so the adapter cannot block those specific calls via
+  `approval.respond`. It is independent of `auto_approve_injected_mcp`.
 - `allowed_read_roots`: Additional directories the unAgent session may read
   outside its working directory (default `[]`). Relative paths and `~` are
   resolved against the session cwd and empty entries are rejected. The adapter
@@ -75,14 +80,15 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
   `feishu-attachments/`), merges and de-duplicates the list, and caps it at the
   unAgent protocol limit of 32 entries. Requires unAgent >= 0.2.2.
 - `approval_mode`: Session approval posture sent to unAgent as the ephemeral
-  per-session approval policy (default `"allow-all"`). `"allow-all"` replaces
+  per-session approval policy (default `"allow-all"`). Every value replaces
   the `settings.toml` approval baseline for that session — including its
-  `denyTools` list — and disables the OS sandbox, mirroring the unattended yolo
-  posture of Claude Code (`--dangerously-skip-permissions`) and Codex
-  (`danger-full-access`): the session allows all tool calls. Set to
-  `"read-only"` or `"ask"` to tighten; in those modes the adapter continues to
-  auto-answer the injected-MCP/agent-tool allow lists and denies everything
-  else instead of stalling.
+  `denyTools` list — rather than layering on top of it. `"allow-all"` also
+  disables the OS sandbox, mirroring the unattended yolo posture of Claude
+  Code (`--dangerously-skip-permissions`) and Codex (`danger-full-access`):
+  the session allows all tool calls. Set to `"read-only"` or `"ask"` to
+  tighten; in those modes the adapter continues to auto-answer the
+  injected-MCP/agent-tool allow lists and denies everything else instead of
+  stalling.
 - `extra_args`: Trailing raw CLI flags passed verbatim to `unagent-daemon`.
 - `extra_env`: Extra environment variables merged into the daemon environment.
 

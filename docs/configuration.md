@@ -146,14 +146,14 @@ follow-up through Dreamux, and its URL is logged when the runtime provides one.
 ## unAgent runtime
 
 Provider: `builtin:unagent`. Requires the `unagent-daemon` executable
-(`@unagent/cli` >= 0.2.2 for image-aware reads and `allowed_read_roots`) on
+(`@unagent/cli` >= 0.2.2 for image-aware reads and `allowed_read_roots`; >= 0.2.4 also sniffs images behind generic `.bin`/extensionless cache names) on
 `PATH`, or set `bin` to its path. All fields below are optional.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `bin` | `"unagent-daemon"` | Daemon executable or path |
 | `approval_mode` | `"allow-all"` | Session approval posture: `allow-all` (unattended yolo, like Claude Code/Codex), `read-only`, or `ask` |
-| `allowed_read_roots` | `[]` | Extra absolute read-only directories outside cwd; core also forwards attachment/cache roots automatically |
+| `allowed_read_roots` | `[]` | Extra read-only directories outside cwd; relative/`~` paths resolve against the session cwd and empty entries are rejected. The provider (not Core) automatically includes the host cache directory `context.paths.cacheDir()` for downloaded attachments; the merged list is de-duplicated and capped at 32 |
 | `auto_approve_agent_tools` | `true` | Auto-allow unAgent coordination/background tool names |
 | `auto_approve_injected_mcp` | `false` | Auto-allow Dreamux-injected MCP tools |
 | `extra_args` / `extra_env` | `[]` / `{}` | Extra daemon flags and environment |

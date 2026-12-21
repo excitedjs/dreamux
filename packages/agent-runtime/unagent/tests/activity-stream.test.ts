@@ -80,7 +80,7 @@ describe('UnagentLiveActivity completed-message projection', () => {
     });
     expect(events[0]).toMatchObject({
       kind: 'context.compacted',
-      id: 'unagent-compact-t9',
+      id: 't9',
     });
   });
 

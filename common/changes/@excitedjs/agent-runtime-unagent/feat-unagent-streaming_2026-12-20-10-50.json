@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Forward unAgent session.delta text chunks as grouped cumulative assistant.message activities and session.compact as context.compacted, so Dreamux shows token streaming and compaction progress; coalesce the final message onto the stream id. Private reasoning remains suppressed.",
+      "comment": "Map unAgent session.compact to context.compacted only when progress.phase is 'done'. Ordinary assistant text is emitted as one complete assistant.message per completed model/message with a monotonic id; session.delta is intentionally not forwarded as per-token cumulative snapshots to avoid flooding card consumers until Dreamux defines a neutral streaming-text contract. Private reasoning remains suppressed.",
       "type": "minor",
       "packageName": "@excitedjs/agent-runtime-unagent"
     }

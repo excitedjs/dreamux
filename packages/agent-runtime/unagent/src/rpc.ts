@@ -247,7 +247,7 @@ export class UnagentRpcClient {
         : {}),
       ...(host?.approval !== undefined ? { approval: host.approval } : {}),
     });
-    return this.acceptAttach('session.create', raw);
+    return this.parseAttach('session.create', raw);
   }
 
   async resumeSession(
@@ -275,7 +275,7 @@ export class UnagentRpcClient {
         : {}),
       ...(host?.approval !== undefined ? { approval: host.approval } : {}),
     });
-    return this.acceptAttach('session.resume', raw);
+    return this.parseAttach('session.resume', raw);
   }
 
   submit(input: AgentRuntimeSubmissionInput): Promise<RuntimeAdmission> {
@@ -381,7 +381,7 @@ export class UnagentRpcClient {
     }
   }
 
-  private acceptAttach(method: string, raw: unknown): UnagentAttachResult {
+  private parseAttach(method: string, raw: unknown): UnagentAttachResult {
     if (
       !isRecord(raw) ||
       typeof raw['sessionId'] !== 'string' ||
@@ -404,13 +404,22 @@ export class UnagentRpcClient {
         ? info['contextLimit']
         : null;
     const events = Array.isArray(raw['events']) ? raw['events'] : [];
-
-    this.sessionId = sessionId;
-    this.lastSeenSeq = lastSeq;
-    this.activeTurn = restoreActiveTurn(events, state);
-    this.activity.setContextWindow(contextLimit);
-    this.activity.seedUsageFromEvents(events);
     return { sessionId, lastSeq, state, contextLimit, events };
+  }
+
+  private applyAttach(attach: UnagentAttachResult): void {
+    this.sessionId = attach.sessionId;
+    this.lastSeenSeq = attach.lastSeq;
+    this.activeTurn = restoreActiveTurn(attach.events, attach.state);
+    this.activity.setContextWindow(attach.contextLimit);
+    this.activity.seedUsageFromEvents(attach.events);
+  }
+
+  /** Parse and apply an attach result (also used by focused client tests). */
+  acceptAttach(method: string, raw: unknown): UnagentAttachResult {
+    const attach = this.parseAttach(method, raw);
+    this.applyAttach(attach);
+    return attach;
   }
 
   private serializeAdmission<T>(task: () => Promise<T>): Promise<T> {
@@ -536,6 +545,19 @@ export class UnagentRpcClient {
         data !== null && typeof data['kind'] === 'string' ? data['kind'] : null;
       pending.reject(new RpcRemoteError(message, code, kind));
       return;
+    }
+    if (
+      pending.method === 'session.create' ||
+      pending.method === 'session.resume'
+    ) {
+      try {
+        this.applyAttach(this.parseAttach(pending.method, frame['result']));
+      } catch (error) {
+        pending.reject(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        return;
+      }
     }
     pending.resolve(frame['result']);
   }

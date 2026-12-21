@@ -170,10 +170,12 @@ const server = createServer((socket) => {
           reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['setup'], setupRequired: true });
         } else if (mode === 'no_session_options') {
           reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: ['session.resume'] });
+        } else if (mode === 'no_host_controls') {
+          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.6' }, capabilities: ['session.resume', 'session.options'] });
         } else if (mode === 'steer_fold') {
-          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.7' }, capabilities: ['session.resume', 'session.options', 'turn.steer'] });
+          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.7' }, capabilities: ['session.resume', 'session.options', 'session.hostControls', 'turn.steer'] });
         } else {
-          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: mode === 'output_schema' ? ['session.resume', 'session.options', 'turn.outputSchema'] : ['session.resume', 'session.options'] });
+          reply({ protocolVersion: 1, server: { name: 'unagent-daemon', version: '0.1.5' }, capabilities: mode === 'output_schema' ? ['session.resume', 'session.options', 'session.hostControls', 'turn.outputSchema'] : ['session.resume', 'session.options', 'session.hostControls'] });
         }
       } else if (msg.method === 'session.create') {
         recorded.createParams = msg.params;
@@ -808,6 +810,17 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
     );
     await expect(noCapRt.start()).rejects.toThrow(/session\.options/);
 
+    const noHostRt = new UnagentRuntime(
+      makeContext(dir, bin, {
+        config: {
+          ...defaultUnagentConfig(),
+          bin,
+          extra_env: { FAKE_MODE: 'no_host_controls' },
+        },
+      }).context,
+    );
+    await expect(noHostRt.start()).rejects.toThrow(/session\.hostControls/);
+
     const missingResumeRt = new UnagentRuntime(
       makeContext(dir, bin, {
         identity: { runtimeId: 'rt-res', sessionId: 'sess-gone' },
@@ -888,7 +901,7 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
     await rt.stop();
   });
 
-  it('forwards session.delta chunks as one grouped streaming assistant message', async () => {
+  it('ignores session.delta and emits one completed assistant.message per model/message', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-stream-'));
     tempDirs.push(dir);
     const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);

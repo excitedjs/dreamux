@@ -143,14 +143,15 @@ export function resolveAllowedReadRoots(options: {
   readonly cacheDir: string;
   readonly cwd: string;
   readonly configRoots: readonly string[];
+  readonly env?: Parameters<typeof resolveUnagentPath>[2];
 }): string[] {
-  const { cacheDir, cwd, configRoots } = options;
+  const { cacheDir, cwd, configRoots, env } = options;
   const roots: string[] = [];
   const seen = new Set<string>();
   const add = (raw: string): void => {
     const trimmed = raw.trim();
     if (trimmed === '') return;
-    const resolved = resolveUnagentPath(trimmed, cwd);
+    const resolved = resolveUnagentPath(trimmed, cwd, env);
     if (!seen.has(resolved)) {
       seen.add(resolved);
       roots.push(resolved);
@@ -423,6 +424,7 @@ export class UnagentRuntime implements AgentRuntime {
         cacheDir: this.context.paths.cacheDir(),
         cwd: this.context.cwd,
         configRoots: this.context.config.allowed_read_roots ?? [],
+        env,
       });
       const approval = { mode: this.context.config.approval_mode };
       const hostOverrides = { allowedReadRoots, approval };
@@ -467,6 +469,15 @@ export class UnagentRuntime implements AgentRuntime {
       ) {
         throw new Error(
           'Connected unagent-daemon does not advertise required "session.options" capability for per-session systemPrompt/mcpServers/skillDirs injection',
+        );
+      }
+      // approval_mode and allowedReadRoots are host controls. Older daemons
+      // advertise session.options but silently ignore the approval policy,
+      // which could leave an operator-selected tight mode running under the
+      // settings.toml baseline (or allow-all with the sandbox disabled).
+      if (!init.capabilities.includes('session.hostControls')) {
+        throw new Error(
+          'Connected unagent-daemon does not advertise required "session.hostControls" capability for approval_mode/allowed_read_roots; upgrade @unagent/cli to 0.2.x or later',
         );
       }
       if (

@@ -188,7 +188,7 @@ export class UnagentLiveActivity {
       typeof params['turnId'] === 'string' ? params['turnId'] : 'compact';
     this.events({
       kind: 'context.compacted',
-      id: 'unagent-compact-' + turnId,
+      id: turnId,
       occurredAt: Date.now(),
     });
   }
