@@ -24,6 +24,7 @@ import {
 import { createUnagentAgentRuntimeProvider } from '../src/provider.js';
 import {
   buildUnagentDaemonArgs,
+  buildUnagentHostModel,
   buildUnagentHostOptions,
   buildUnagentMcpServers,
 } from '../src/runtime.js';
@@ -43,6 +44,9 @@ describe('config, paths, version, and provider contracts', () => {
     const cfg = readUnagentConfig({}, 'config.json', 'agent.config.');
     expect(cfg).toEqual({
       bin: DEFAULT_UNAGENT_BIN,
+      provider: null,
+      model: null,
+      effort: null,
       data_dir: null,
       settings: null,
       profile: null,
@@ -277,6 +281,71 @@ describe('approval_mode', () => {
   it('rejects unknown modes', () => {
     expect(() =>
       readUnagentConfig({ approval_mode: 'yolo' }, 't.toml', ''),
+    ).toThrow(RuleViolation);
+  });
+});
+
+describe('provider, model, and effort config', () => {
+  it('defaults provider, model, and effort to null', () => {
+    const cfg = defaultUnagentConfig();
+    expect(cfg.provider).toBeNull();
+    expect(cfg.model).toBeNull();
+    expect(cfg.effort).toBeNull();
+  });
+
+  it('accepts model alone, provider + model, and effort alone', () => {
+    const modelOnly = readUnagentConfig(
+      { model: 'my-model' },
+      'config.json',
+      'a.',
+    );
+    expect(modelOnly.provider).toBeNull();
+    expect(modelOnly.model).toBe('my-model');
+    expect(modelOnly.effort).toBeNull();
+    expect(buildUnagentHostModel(modelOnly)).toBe('my-model');
+
+    const crossProvider = readUnagentConfig(
+      { provider: 'openai', model: 'gpt-5.4', effort: 'high' },
+      'config.json',
+      'a.',
+    );
+    expect(crossProvider.provider).toBe('openai');
+    expect(crossProvider.model).toBe('gpt-5.4');
+    expect(crossProvider.effort).toBe('high');
+    expect(buildUnagentHostModel(crossProvider)).toEqual({
+      provider: 'openai',
+      model: 'gpt-5.4',
+    });
+
+    const effortOnly = readUnagentConfig(
+      { effort: 'medium' },
+      'config.json',
+      'a.',
+    );
+    expect(effortOnly.provider).toBeNull();
+    expect(effortOnly.model).toBeNull();
+    expect(effortOnly.effort).toBe('medium');
+    expect(buildUnagentHostModel(effortOnly)).toBeUndefined();
+  });
+
+  it('rejects provider without model, empty strings, and over-length values', () => {
+    expect(() =>
+      readUnagentConfig({ provider: 'openai' }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ provider: '  ', model: 'm' }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ model: '   ' }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ effort: '' }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ model: 'x'.repeat(129) }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ effort: 'x'.repeat(65) }, 'config.json', 'a.'),
     ).toThrow(RuleViolation);
   });
 });

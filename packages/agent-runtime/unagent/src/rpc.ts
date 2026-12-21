@@ -68,10 +68,21 @@ export interface UnagentMcpServerOption {
   };
 }
 
+export type UnagentHostModelOption =
+  | string
+  | {
+      readonly provider: string;
+      readonly model: string;
+    };
+
 export interface UnagentSessionHostOptions {
   readonly systemPrompt?: UnagentSystemPromptOption;
   readonly mcpServers?: readonly UnagentMcpServerOption[];
   readonly skillDirs?: readonly string[];
+  /** Optional launch model override (`string` choice name or `{ provider, model }`). */
+  readonly model?: UnagentHostModelOption;
+  /** Optional launch reasoning effort override. */
+  readonly reasoningEffort?: string;
   /** Session-bound JSON Schema for the final assistant output (issue #5). */
   readonly outputSchema?: JsonSchema;
   /** Extra read-only roots (e.g. downloaded attachment caches). */
@@ -135,6 +146,34 @@ class RpcRemoteError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function serializeHostOptions(
+  host?: UnagentSessionHostOptions,
+): Record<string, unknown> {
+  if (host === undefined) return {};
+  return {
+    ...(host.systemPrompt !== undefined
+      ? { systemPrompt: host.systemPrompt }
+      : {}),
+    ...(host.mcpServers !== undefined && host.mcpServers.length > 0
+      ? { mcpServers: host.mcpServers }
+      : {}),
+    ...(host.skillDirs !== undefined && host.skillDirs.length > 0
+      ? { skillDirs: host.skillDirs }
+      : {}),
+    ...(host.outputSchema !== undefined
+      ? { outputSchema: host.outputSchema }
+      : {}),
+    ...(host.model !== undefined ? { model: host.model } : {}),
+    ...(host.reasoningEffort !== undefined
+      ? { reasoningEffort: host.reasoningEffort }
+      : {}),
+    ...(host.allowedReadRoots !== undefined && host.allowedReadRoots.length > 0
+      ? { allowedReadRoots: host.allowedReadRoots }
+      : {}),
+    ...(host.approval !== undefined ? { approval: host.approval } : {}),
+  };
 }
 
 const MAX_RECENT_SETTLED_INPUTS = 64;
@@ -229,23 +268,7 @@ export class UnagentRpcClient {
   ): Promise<UnagentAttachResult> {
     const raw = await this.request('session.create', {
       cwd,
-      ...(host?.systemPrompt !== undefined
-        ? { systemPrompt: host.systemPrompt }
-        : {}),
-      ...(host?.mcpServers !== undefined && host.mcpServers.length > 0
-        ? { mcpServers: host.mcpServers }
-        : {}),
-      ...(host?.skillDirs !== undefined && host.skillDirs.length > 0
-        ? { skillDirs: host.skillDirs }
-        : {}),
-      ...(host?.outputSchema !== undefined
-        ? { outputSchema: host.outputSchema }
-        : {}),
-      ...(host?.allowedReadRoots !== undefined &&
-      host.allowedReadRoots.length > 0
-        ? { allowedReadRoots: host.allowedReadRoots }
-        : {}),
-      ...(host?.approval !== undefined ? { approval: host.approval } : {}),
+      ...serializeHostOptions(host),
     });
     return this.parseAttach('session.create', raw);
   }
@@ -257,23 +280,7 @@ export class UnagentRpcClient {
     const raw = await this.request('session.resume', {
       sessionId,
       afterSeq: 0,
-      ...(host?.systemPrompt !== undefined
-        ? { systemPrompt: host.systemPrompt }
-        : {}),
-      ...(host?.mcpServers !== undefined && host.mcpServers.length > 0
-        ? { mcpServers: host.mcpServers }
-        : {}),
-      ...(host?.skillDirs !== undefined && host.skillDirs.length > 0
-        ? { skillDirs: host.skillDirs }
-        : {}),
-      ...(host?.outputSchema !== undefined
-        ? { outputSchema: host.outputSchema }
-        : {}),
-      ...(host?.allowedReadRoots !== undefined &&
-      host.allowedReadRoots.length > 0
-        ? { allowedReadRoots: host.allowedReadRoots }
-        : {}),
-      ...(host?.approval !== undefined ? { approval: host.approval } : {}),
+      ...serializeHostOptions(host),
     });
     return this.parseAttach('session.resume', raw);
   }

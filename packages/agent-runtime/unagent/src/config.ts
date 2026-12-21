@@ -24,8 +24,14 @@ import {
  */
 export type UnagentApprovalMode = 'allow-all' | 'read-only' | 'ask';
 
+const MAX_UNAGENT_MODEL_NAME_LENGTH = 128;
+const MAX_UNAGENT_EFFORT_LENGTH = 64;
+
 export interface UnagentConfig {
   bin: string;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
   data_dir: string | null;
   settings: string | null;
   profile: string | null;
@@ -42,6 +48,9 @@ export const DEFAULT_UNAGENT_BIN = 'unagent-daemon';
 export function defaultUnagentConfig(): UnagentConfig {
   return {
     bin: DEFAULT_UNAGENT_BIN,
+    provider: null,
+    model: null,
+    effort: null,
     data_dir: null,
     settings: null,
     profile: null,
@@ -118,8 +127,33 @@ export function readUnagentConfig(
       `dreamux config error in ${file}: ${prefix}bin must be a non-empty string`,
     );
   }
+  const provider = readOptionalNonEmptyString(raw, 'provider', file, prefix);
+  const model = readOptionalNonEmptyString(raw, 'model', file, prefix);
+  const effort = readOptionalNonEmptyString(raw, 'effort', file, prefix);
+  if (provider !== null && model === null) {
+    throw new RuleViolation(
+      `dreamux config error in ${file}: ${prefix}provider requires ${prefix}model to also be set`,
+    );
+  }
+  if (
+    provider === null &&
+    model !== null &&
+    model.length > MAX_UNAGENT_MODEL_NAME_LENGTH
+  ) {
+    throw new RuleViolation(
+      `dreamux config error in ${file}: ${prefix}model must be at most ${String(MAX_UNAGENT_MODEL_NAME_LENGTH)} characters`,
+    );
+  }
+  if (effort !== null && effort.length > MAX_UNAGENT_EFFORT_LENGTH) {
+    throw new RuleViolation(
+      `dreamux config error in ${file}: ${prefix}effort must be at most ${String(MAX_UNAGENT_EFFORT_LENGTH)} characters`,
+    );
+  }
   return {
     bin,
+    provider,
+    model,
+    effort,
     data_dir: readOptionalNonEmptyString(raw, 'data_dir', file, prefix),
     settings: readOptionalNonEmptyString(raw, 'settings', file, prefix),
     profile: readOptionalNonEmptyString(raw, 'profile', file, prefix),

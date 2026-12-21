@@ -6,6 +6,23 @@ is implemented by `@excitedjs/agent-runtime-unagent`
 
 - `bin`: non-empty string, default `"unagent-daemon"`; headless daemon
   executable path or name looked up on `PATH`.
+- `provider`: string or null, default `null`; optional unAgent provider
+  endpoint name (`[providers.<name>]` in `settings.toml`) for cross-provider
+  model selection. Requires `model` to also be set (`RuleViolation` if set
+  without `model`); combined with `model` into `{ provider, model }` on
+  `session.create`/`session.resume`. Resolves against the session's active
+  model directory (filtered to the profile's startup model plugin), so the
+  target provider must use a compatible model plugin.
+- `model`: string or null, default `null`; optional launch model override
+  forwarded on `session.create`/`session.resume` (string choice name <= 128
+  chars when `provider` is `null`, or `{ provider, model }` when `provider`
+  is set). Does not mutate `settings.toml`; on `session.resume`, an existing
+  `model/changed` event in the session log takes precedence over both launch
+  `model` and `effort`.
+- `effort`: string or null, default `null`; optional launch reasoning effort
+  override (<= 64 chars) forwarded as `reasoningEffort` on
+  `session.create`/`session.resume`. May be set without `model` (also ignored
+  on `session.resume` when the session log already records `model/changed`).
 - `data_dir`: string or null, default `null`; maps to `--data-dir`; null
   uses `$UNAGENT_HOME` or `~/.unAgent`.
 - `settings`: string or null, default `null`; maps to `--settings`; null
@@ -52,7 +69,7 @@ is implemented by `@excitedjs/agent-runtime-unagent`
 ## Daemon Version and Capability Requirements
 
 The daemon must advertise the `session.hostControls` capability used for
-`approval_mode` and `allowed_read_roots`; older daemons fail startup loudly
+`provider`/`model`, `effort`, `approval_mode`, and `allowed_read_roots`; older daemons fail startup loudly
 with an upgrade diagnostic instead of silently dropping the policy.
 Minimum `@unagent/cli` versions:
 

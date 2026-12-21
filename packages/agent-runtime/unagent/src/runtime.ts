@@ -29,6 +29,7 @@ import {
 import {
   UNAGENT_AGENT_TOOL_NAMES,
   UnagentRpcClient,
+  type UnagentHostModelOption,
   type UnagentMcpServerOption,
   type UnagentSessionHostOptions,
 } from './rpc.js';
@@ -128,6 +129,16 @@ export function buildUnagentHostOptions(
       : undefined,
     injectedMcpPrefixes: mcpServers.map((server) => `${server.name}.`),
   };
+}
+
+export function buildUnagentHostModel(
+  config: Pick<UnagentConfig, 'provider' | 'model'>,
+): UnagentHostModelOption | undefined {
+  if (config.model === null) return undefined;
+  if (config.provider !== null) {
+    return { provider: config.provider, model: config.model };
+  }
+  return config.model;
 }
 
 export const MAX_ALLOWED_READ_ROOTS = 32;
@@ -426,8 +437,15 @@ export class UnagentRuntime implements AgentRuntime {
         configRoots: this.context.config.allowed_read_roots ?? [],
         env,
       });
+      const model = buildUnagentHostModel(this.context.config);
+      const reasoningEffort = this.context.config.effort ?? undefined;
       const approval = { mode: this.context.config.approval_mode };
-      const hostOverrides = { allowedReadRoots, approval };
+      const hostOverrides: UnagentSessionHostOptions = {
+        allowedReadRoots,
+        approval,
+        ...(model !== undefined ? { model } : {}),
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      };
       const hostOptions = builtHostOptions.hostOptions
         ? { ...builtHostOptions.hostOptions, ...hostOverrides }
         : hostOverrides;

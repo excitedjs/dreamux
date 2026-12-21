@@ -264,6 +264,23 @@ const server = createServer((socket) => {
             sendEvent(socket, sid, { type: 'model/message', turnId: currentTurnId, step: 1, partial: false, message: { text: 'hello', toolCalls: [] } });
             sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
           }, 20);
+        } else if (mode === 'capture_attach') {
+          setTimeout(() => {
+            sendEvent(socket, sid, {
+              type: 'model/message',
+              turnId: currentTurnId,
+              step: 1,
+              partial: false,
+              message: {
+                text: JSON.stringify({
+                  createParams: recorded.createParams,
+                  resumeParams: recorded.resumeParams,
+                }),
+                toolCalls: [],
+              },
+            });
+            sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+          }, 20);
         } else if (mode === 'output_schema') {
           setTimeout(() => {
             const fence = String.fromCharCode(96).repeat(3);
@@ -929,6 +946,110 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
       ),
     ).toBe(false);
     await rt.stop();
+  });
+
+  it('forwards model, cross-provider model, and effort on session.create and session.resume', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-model-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+
+    const runAttach = async (
+      configPatch: Partial<UnagentConfig>,
+      sessionId: string | null = null,
+    ): Promise<{
+      createParams: Record<string, unknown> | null;
+      resumeParams: Record<string, unknown> | null;
+    }> => {
+      const { context } = makeContext(dir, bin, {
+        identity: { runtimeId: 'rt-model', sessionId },
+        config: {
+          ...defaultUnagentConfig(),
+          bin,
+          extra_env: { FAKE_MODE: 'capture_attach' },
+          ...configPatch,
+        },
+      });
+      const rt = new UnagentRuntime(context);
+      await rt.start();
+      const admission = await rt.submit({ text: 'inspect' });
+      if (admission.status !== 'submitted') {
+        throw new Error('expected submitted');
+      }
+      const settlement = await admission.submission.settled;
+      await rt.stop();
+      if (
+        settlement.kind !== 'completion' ||
+        settlement.completion.status !== 'completed'
+      ) {
+        throw new Error('expected completed');
+      }
+      return JSON.parse(settlement.completion.resultText ?? '{}') as {
+        createParams: Record<string, unknown> | null;
+        resumeParams: Record<string, unknown> | null;
+      };
+    };
+
+    // Default: omit model and reasoningEffort on both create and resume so
+    // unAgent settings.toml applies.
+    const omitted = await runAttach({});
+    expect(omitted.createParams).not.toHaveProperty('model');
+    expect(omitted.createParams).not.toHaveProperty('reasoningEffort');
+
+    const omittedResume = await runAttach({}, 'sess-omitted');
+    expect(omittedResume.resumeParams).toMatchObject({
+      sessionId: 'sess-omitted',
+    });
+    expect(omittedResume.resumeParams).not.toHaveProperty('model');
+    expect(omittedResume.resumeParams).not.toHaveProperty('reasoningEffort');
+
+    // Effort alone (without model/provider) on both create and resume.
+    const effortOnlyCreate = await runAttach({ effort: 'low' });
+    expect(effortOnlyCreate.createParams).not.toHaveProperty('model');
+    expect(effortOnlyCreate.createParams).toMatchObject({
+      reasoningEffort: 'low',
+    });
+
+    const effortOnlyResume = await runAttach({ effort: 'low' }, 'sess-effort');
+    expect(effortOnlyResume.resumeParams).not.toHaveProperty('model');
+    expect(effortOnlyResume.resumeParams).toMatchObject({
+      sessionId: 'sess-effort',
+      reasoningEffort: 'low',
+    });
+
+    // String model + effort on session.create.
+    const stringModel = await runAttach({
+      model: 'my-model',
+      effort: 'high',
+    });
+    expect(stringModel.createParams).toMatchObject({
+      model: 'my-model',
+      reasoningEffort: 'high',
+    });
+
+    // Cross-provider { provider, model } + effort on both create and resume.
+    const crossCreate = await runAttach({
+      provider: 'openai',
+      model: 'gpt-5.4',
+      effort: 'medium',
+    });
+    expect(crossCreate.createParams).toMatchObject({
+      model: { provider: 'openai', model: 'gpt-5.4' },
+      reasoningEffort: 'medium',
+    });
+
+    const crossResume = await runAttach(
+      {
+        provider: 'openai',
+        model: 'gpt-5.4',
+        effort: 'medium',
+      },
+      'sess-existing',
+    );
+    expect(crossResume.resumeParams).toMatchObject({
+      sessionId: 'sess-existing',
+      model: { provider: 'openai', model: 'gpt-5.4' },
+      reasoningEffort: 'medium',
+    });
   });
 });
 

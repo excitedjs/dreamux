@@ -26,9 +26,12 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
 ```json
 {
   "id": "unagent",
-  "provider": "npm:@excitedjs/agent-runtime-unagent",
+  "provider": "builtin:unagent",
   "config": {
     "bin": "unagent-daemon",
+    "provider": null,
+    "model": null,
+    "effort": null,
     "data_dir": null,
     "settings": null,
     "profile": null,
@@ -43,6 +46,25 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
 ```
 
 - `bin`: Headless `unagent-daemon` binary path (default `"unagent-daemon"`).
+- `provider`: Optional unAgent provider endpoint name from `settings.toml`
+  (`[providers.<name>]`, default `null`). Requires `model` to also be set; when
+  both are set, the adapter forwards `{ provider, model }` on
+  `session.create`/`session.resume` so one Dreamux agent profile can target a
+  model across configured providers without editing `settings.toml`. Cross-provider
+  selection resolves against the session's active model directory (filtered to
+  the startup model plugin), so the target provider must be compatible with that
+  plugin and present in the directory.
+- `model`: Optional launch model name (default `null`). When `provider` is
+  `null`, forwarded as a string choice name (matching `[models.<name>]` or a
+  discovered choice, at most 128 characters); when `provider` is set, combined
+  into `{ provider, model }`. Ephemeral launch default: does not write back to
+  `settings.toml`, and on `session.resume` an existing `model/changed` event in
+  the session log takes precedence over both launch `model` and `effort`.
+- `effort`: Optional launch reasoning effort override (default `null`, at most
+  64 characters), forwarded as `reasoningEffort` on
+  `session.create`/`session.resume`. May be set independently of `model` (also
+  ignored on `session.resume` if the session log already contains a
+  `model/changed` event).
 - `data_dir`: Optional `--data-dir` override (`null` uses `$UNAGENT_HOME` or
   `~/.unAgent`).
 - `settings`: Optional `--settings` override (`null` uses

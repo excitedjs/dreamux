@@ -152,6 +152,9 @@ Provider: `builtin:unagent`. Requires the `unagent-daemon` executable
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `bin` | `"unagent-daemon"` | Daemon executable or path |
+| `provider` | `null` | Optional unAgent provider name (`[providers.<name>]`) for cross-provider model selection; requires `model` to also be set |
+| `model` | `null` | Optional launch model override (`string` choice name, or combined with `provider` as `{ provider, model }`); does not mutate `settings.toml` |
+| `effort` | `null` | Optional launch reasoning effort override (`reasoningEffort`) |
 | `approval_mode` | `"allow-all"` | Session approval posture: `allow-all` (unattended yolo, like Claude Code/Codex), `read-only`, or `ask` |
 | `allowed_read_roots` | `[]` | Extra read-only directories outside cwd; relative/`~` paths resolve against the session cwd and empty entries are rejected. The provider (not Core) automatically includes the host cache directory `context.paths.cacheDir()` for downloaded attachments; the merged list is de-duplicated and capped at 32 |
 | `auto_approve_agent_tools` | `true` | Auto-allow unAgent coordination/background tool names |

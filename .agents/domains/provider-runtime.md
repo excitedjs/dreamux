@@ -1469,8 +1469,11 @@ system triggers use `followUp`), and `turn/steered` input ids are folded into
 the active turn so the steered submission shares the single
 `turn/completed` settlement; older daemons fall back to plain submit. The
 `approval_mode` config (`"allow-all"` default, plus `"read-only"` and
-`"ask"`) is forwarded as the session approval policy on
-`session.create`/`session.resume`; the default `allow-all` matches the
+`"ask"`) and optional launch overrides `provider`/`model` (string choice name
+or `{ provider, model }` when `provider` is set; `provider` requires `model`)
+and `effort` (`reasoningEffort`) are forwarded under `session.hostControls` on
+`session.create`/`session.resume` without mutating `settings.toml`; the default
+`allow-all` matches the
 unattended yolo posture of Claude Code/Codex, replaces the unAgent
 `settings.toml` approval baseline (including `denyTools`), and disables the
 OS sandbox. In `read-only`/`ask` modes the adapter still answers unattended

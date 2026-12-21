@@ -607,9 +607,12 @@ flooding.
 Turns settle strictly on `turn/completed`; a `user`/unlabeled trigger is sent
 with `delivery: "steer"` when the daemon advertises `turn.steer`, and
 `turn/steered` input ids share the active turn's settlement (older daemons
-fall back to follow-up submit). `approval_mode` (default `"allow-all"`,
-also `"read-only"` and `"ask"`) is forwarded as the session approval
-policy: `allow-all` mirrors the unattended yolo posture of Claude Code and
+fall back to follow-up submit). Per-agent launch overrides `provider`/`model`
+(string choice name, or `{ provider, model }` for cross-provider selection when
+`provider` is set) and `effort` (`reasoningEffort`) plus `approval_mode`
+(default `"allow-all"`,
+also `"read-only"` and `"ask"`) are forwarded under `session.hostControls`
+without mutating `settings.toml`: `allow-all` mirrors the unattended yolo posture of Claude Code and
 Codex, replaces the unAgent `settings.toml` approval baseline (including
 `denyTools`), and disables the OS sandbox; in tighter modes the adapter
 auto-answers only the unAgent >= 0.2.0 coordination tools under
