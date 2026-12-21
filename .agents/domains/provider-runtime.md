@@ -15,7 +15,7 @@ Dreamux has two live provider seams:
 - `channel` creates Channel sessions, resolves Channel targets, and owns
   provider-specific tools.
 
-The built-in refs are stable aliases. All three are contributed into the
+The built-in refs are stable aliases. All four are contributed into the
 registry by their own always-loaded plugin — the same mechanism, and the same
 registry, an operator-listed `plugins[]` entry uses:
 
@@ -23,6 +23,7 @@ registry, an operator-listed `plugins[]` entry uses:
 | --------------------- | -------------- | -------------------------------------- | --------------------------------------- |
 | `builtin:codex`       | `agentRuntime` | `@excitedjs/agent-runtime-codex`       | the `codex` plugin's `contribute`       |
 | `builtin:claude-code` | `agentRuntime` | `@excitedjs/agent-runtime-claude-code` | the `claude-code` plugin's `contribute` |
+| `builtin:unagent`     | `agentRuntime` | `@excitedjs/agent-runtime-unagent`     | the `unagent` plugin's `contribute`     |
 | `builtin:feishu`      | `channel`      | `@excitedjs/feishu-channel`            | the `feishu` plugin's `contribute`      |
 
 A provider any plugin contributes is addressed as `builtin:<name>`, with the
@@ -36,9 +37,10 @@ contracts, so configured bare `npm:@excitedjs/agent-runtime-codex`,
 `npm:@excitedjs/agent-runtime-unagent`, and
 `npm:@excitedjs/feishu-channel`
 refs load providers directly. Named bare constructors keep their own options.
-Each builtin package also exports its explicit plugin factory (`createCodexPlugin`,
-`createClaudeCodePlugin`, `createFeishuPlugin`); builtin plugin composition
-selects that export rather than interpreting a provider as a plugin. There is
+Each builtin package also exports its explicit plugin factory
+(`createCodexPlugin`, `createClaudeCodePlugin`, `createUnagentPlugin`,
+`createFeishuPlugin`); builtin plugin composition selects that export
+rather than interpreting a provider as a plugin. There is
 no provider-loader package-name case or configuration rewrite.
 
 Source:
@@ -161,9 +163,10 @@ Current schema:
 - `dispatchers[].channels[]` entries carry dispatcher-local `id`, provider ref,
   and provider-owned config.
 
-Config loading first loads plugins (the always-loaded codex, claude-code, and
-Feishu plugins, then `plugins[]` in order) and runs their `contribute`, then loads the referenced
-Agent Runtime and Channel providers, validates provider-owned config through
+Config loading first loads plugins (the always-loaded codex, claude-code,
+unagent, and Feishu plugins, then `plugins[]` in order) and runs their
+`contribute`, then loads the referenced Agent Runtime and Channel providers,
+validates provider-owned config through
 each provider's optional `config.read`, and finally runs each plugin's `config.read`.
 Provider config can be sync or async. Core rejects missing `agentRuntime`,
 duplicate `agents[].id`, duplicate dispatcher ids, duplicate channel ids, and
@@ -1421,11 +1424,15 @@ Source:
 - `/packages/agent-runtime/pi/src/paths.ts`
 - `/packages/agent-runtime/pi/src/mcp-extension.ts`
 
-## unAgent External Provider
+## unAgent Built-in Provider
 
-`@excitedjs/agent-runtime-unagent` is an external provider loaded through
-`npm:@excitedjs/agent-runtime-unagent`; it is not a
-builtin plugin and Core has no unAgent branch. Each agent runs one supervised
+`@excitedjs/agent-runtime-unagent` is a built-in provider. The host registry
+(`/packages/dreamux/src/registry/builtins.ts`) maps the `unagent` plugin to
+that package with export `createUnagentPlugin` and includes
+`builtin:unagent` in `ALWAYS_LOADED_PLUGIN_REFS`, so it loads whether or not
+`plugins[]` lists it; `@excitedjs/dreamux` depends on the package via
+`workspace:*`. The bare `npm:@excitedjs/agent-runtime-unagent` ref still
+loads the same package-root default factory. Each agent runs one supervised
 headless `unagent-daemon` subprocess listening on a volatile Unix-domain socket
 (allocated from `paths.runtimeSocketDirs()` within the `sun_path` budget, or a
 Windows named pipe) speaking unAgent's newline-framed JSON-RPC 2.0 protocol
@@ -1441,22 +1448,45 @@ ephemerally on `session.create` and re-supplied on `session.resume` using
 unAgent's additive `session.options` capability
 (shipped in `@unagent/cli@0.1.6+`, [unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3)); daemons
 in setup mode or lacking `session.options` when host options are present fail
-loudly at startup. `outputSchema` fails loudly with
-`UnsupportedAgentRuntimeFeatureError`. Private reasoning (`session.reasoning`
+loudly at startup. `outputSchema` is supported when the daemon advertises the
+`turn.outputSchema` capability (unAgent daemon >= 0.2.2): the schema is sent
+on `session.create`/`session.resume`, and the AJV-validated value returns on
+`turn/completed.outcome.output`, serialized canonically as the completion
+result text. A daemon without the capability fails loudly with
+`UnsupportedAgentRuntimeFeatureError` (`feature: "outputSchema"`). Private
+reasoning (`session.reasoning`
 and `model/message.message.reasoning`) is never forwarded as progress or final
-response text; live `assistant.message` uses monotonic process-local display
-block ids (`unagent-msg-*`) because upstream `AssistantMessage` carries no
-native message id. Submissions settle strictly on `turn/completed`, never on
-`turn.submit` admission or tool calls. Unattended `approval/requested` prompts
-are denied immediately (`scope: "once"`) by default, except the exact
-unAgent >= 0.2.0 coordination tool names (`subagent`, `start_agent`,
+response text. The provider emits only COMPLETED `model/message` assistant
+messages as `assistant.message` activities, with monotonic process-local
+display block ids (`unagent-msg-*`) because upstream `AssistantMessage`
+carries no native message id; `session.delta` is intentionally ignored to
+avoid emitting a snapshot per cumulative delta and flooding card consumers
+until Dreamux defines a neutral streaming-text contract. Submissions settle
+strictly on `turn/completed`, never on `turn.submit` admission or tool calls.
+A `user`/unlabeled trigger is sent with `delivery: "steer"` when the daemon
+advertises `turn.steer`/`session.steer` (scheduled/completion/agent-task/
+system triggers use `followUp`), and `turn/steered` input ids are folded into
+the active turn so the steered submission shares the single
+`turn/completed` settlement; older daemons fall back to plain submit. The
+`approval_mode` config (`"allow-all"` default, plus `"read-only"` and
+`"ask"`) is forwarded as the session approval policy on
+`session.create`/`session.resume`; the default `allow-all` matches the
+unattended yolo posture of Claude Code/Codex, replaces the unAgent
+`settings.toml` approval baseline (including `denyTools`), and disables the
+OS sandbox. In `read-only`/`ask` modes the adapter still answers unattended
+`approval/requested` prompts instead of stalling: the exact unAgent >= 0.2.0
+coordination tool names (`subagent`, `start_agent`,
 `agent_send`, `agent_close`, `background_tasks`, `background_task_output`,
-`background_task_kill`), which are auto-allowed under
-`auto_approve_agent_tools` (default `true`; set `false` to restore strict
-deny; the spawned children's shell/file approvals are unaffected). Opting
-into `auto_approve_injected_mcp: true` additionally allows only
-Dreamux-injected MCP tools (`dreamux-<name>.*`); all other unapproved tool
-calls stay denied. A detached background task's completion re-injects a `peer`
+`background_task_kill`) are auto-allowed (`scope: "once"`) under
+`auto_approve_agent_tools` (default `true`; set `false` to deny the set;
+the spawned children's shell/file approvals are unaffected), and
+`auto_approve_injected_mcp` (default `false`) additionally allows only
+Dreamux-injected MCP tools (`dreamux-<name>.*`); all other prompts are denied.
+Operator `allowed_read_roots` (tilde/relative paths resolved against cwd,
+de-duplicated, at most 32 entries) are merged with the host cache directory
+from `context.paths.cacheDir()` — which holds every dispatcher's
+`feishu-attachments/` — and forwarded as `allowedReadRoots`. A detached
+background task's completion re-injects a `peer`
 note that opens a native turn with no Dreamux submission; the provider still
 emits that turn as `turn.result` and settles no submission for it. Unattended
 `user-input/requested` prompts are cancelled (`unavailable`). Live
@@ -1481,6 +1511,9 @@ Source:
 - `/packages/agent-runtime/unagent/src/activity-reader.ts`
 - `/packages/agent-runtime/unagent/src/paths.ts`
 - `/packages/agent-runtime/unagent/src/config.ts`
+- `/packages/agent-runtime/unagent/src/turn-state.ts`
+- `/packages/agent-runtime/unagent/src/prompt-responder.ts`
+- `/packages/dreamux/src/registry/builtins.ts`
 
 ## Invariants
 

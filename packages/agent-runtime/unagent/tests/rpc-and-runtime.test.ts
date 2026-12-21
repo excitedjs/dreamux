@@ -133,6 +133,7 @@ let activeSocket = null;
 let activeTurnTimer = null;
 let currentTurnId = null;
 let steerActive = false;
+let steerCompletionTimer = null;
 
 function notify(socket, method, params) {
   socket.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\\n');
@@ -194,20 +195,28 @@ const server = createServer((socket) => {
             // unAgent folds the steer into the live turn via turn/steered and
             // settles only once, on the existing turn id.
             sendEvent(socket, sid, { type: 'turn/steered', turnId: currentTurnId, inputIds: [inputId] });
-            setTimeout(() => {
-              sendEvent(socket, sid, {
-                type: 'model/message',
-                turnId: currentTurnId,
-                step: 2,
-                partial: false,
-                message: { text: 'STEERED_ANSWER', toolCalls: [] },
-              });
-              sendEvent(socket, sid, {
-                type: 'turn/completed',
-                turnId: currentTurnId,
-                outcome: { status: 'completed' },
-              });
-            }, 20);
+            // Consecutive steers fold into the same turn: arm the completion
+            // timer once so a later steer cannot schedule a duplicate
+            // turn/completed. Clear the active flag when the turn settles so a
+            // subsequent submission starts a fresh turn.
+            if (steerCompletionTimer === null) {
+              steerCompletionTimer = setTimeout(() => {
+                steerCompletionTimer = null;
+                steerActive = false;
+                sendEvent(socket, sid, {
+                  type: 'model/message',
+                  turnId: currentTurnId,
+                  step: 2,
+                  partial: false,
+                  message: { text: 'STEERED_ANSWER', toolCalls: [] },
+                });
+                sendEvent(socket, sid, {
+                  type: 'turn/completed',
+                  turnId: currentTurnId,
+                  outcome: { status: 'completed' },
+                });
+              }, 20);
+            }
           } else {
             steerActive = true;
             currentTurnId = 'turn-steer-1';
@@ -254,10 +263,11 @@ const server = createServer((socket) => {
             sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
           }, 20);
         } else if (mode === 'output_schema') {
-          const schema = recorded.createParams && recorded.createParams.outputSchema ? recorded.createParams.outputSchema : null;
           setTimeout(() => {
-            sendEvent(socket, sid, { type: 'model/message', turnId: currentTurnId, step: 1, partial: false, message: { text: JSON.stringify(schema), toolCalls: [] } });
-            sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed' } });
+            const fence = String.fromCharCode(96).repeat(3);
+            const fenced = fence + 'json "answer":"42" ' + fence;
+            sendEvent(socket, sid, { type: 'model/message', turnId: currentTurnId, step: 1, partial: false, message: { text: fenced, toolCalls: [] } });
+            sendEvent(socket, sid, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'completed', output: { answer: '42' } } });
           }, 20);
         } else if (mode === 'interrupt') {
           activeTurnTimer = setTimeout(() => {
@@ -492,8 +502,25 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
       throw new Error('expected a completed completion with result text');
     }
     // Two submissions folded into one native turn: exactly one terminal result.
-    expect(events.filter((e) => e.kind === 'turn.result')).toHaveLength(1);
+    const turnResults = events.filter(
+      (event): event is Extract<AgentRuntimeEvent, { kind: 'turn.result' }> =>
+        event.kind === 'turn.result',
+    );
+    expect(turnResults).toHaveLength(1);
     expect(events.some((e) => e.kind === 'turn.interrupted')).toBe(false);
+
+    // Completion identity: Core's completion-router de-duplicates by object
+    // reference, so both submissions settle with the SAME completion object
+    // carried by the single turn.result event.
+    if (steerSettlement.kind !== 'completion') {
+      throw new Error('expected the steer settlement to be a completion');
+    }
+    if (firstSettlement.kind !== 'completion') {
+      throw new Error('expected the first settlement to be a completion');
+    }
+    expect(steerSettlement.completion).toBe(turnResults[0]!.completion);
+    expect(steerSettlement.completion).toBe(firstSettlement.completion);
+    expect(firstSettlement.completion).toBe(turnResults[0]!.completion);
 
     await runtime.stop();
   });
@@ -558,7 +585,11 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
         requestId: string;
         decision: { outcome: string; reason: string };
       }[];
+      submitParams: { sessionId: string; text: string; delivery?: string }[];
     };
+    // The approval fixture advertises no turn.steer capability, so the wire
+    // submit params carry no delivery field (older-daemon fallback).
+    expect(rec1.submitParams).toEqual([{ sessionId: 'sess-1', text: 'check' }]);
     expect(rec1.approvals).toEqual([
       expect.objectContaining({
         requestId: 'req-mcp',
@@ -848,9 +879,12 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
     ) {
       throw new Error('expected completed');
     }
-    expect(JSON.parse(settlement.completion.resultText ?? 'null')).toEqual(
-      schema,
+    expect(settlement.completion.resultText).toBe(
+      JSON.stringify({ answer: '42' }),
     );
+    expect(JSON.parse(settlement.completion.resultText ?? 'null')).toEqual({
+      answer: '42',
+    });
     await rt.stop();
   });
 
@@ -870,18 +904,15 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
     const admission = await rt.submit({ text: 'stream' });
     if (admission.status !== 'submitted') throw new Error('expected submitted');
     await admission.submission.settled;
-    const streamed = events.filter(
-      (e) =>
-        e.kind === 'assistant.message' && e.id.startsWith('unagent-stream-'),
-    );
-    expect(streamed.length).toBeGreaterThan(0);
-    const last = streamed[streamed.length - 1];
-    expect(last.kind).toBe('assistant.message');
-    if (last.kind === 'assistant.message') expect(last.text).toBe('hello');
+    // session.delta snapshots are ignored (they would flood card consumers);
+    // exactly one completed assistant.message is emitted with a monotonic id.
+    const messages = events.filter((e) => e.kind === 'assistant.message');
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ id: 'unagent-msg-1', text: 'hello' });
     expect(
       events.some(
         (e) =>
-          e.kind === 'assistant.message' && e.id.startsWith('unagent-msg-'),
+          e.kind === 'assistant.message' && e.id.startsWith('unagent-stream-'),
       ),
     ).toBe(false);
     await rt.stop();

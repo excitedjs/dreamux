@@ -169,8 +169,6 @@ export class UnagentLiveActivity {
   private lastContextUsedTokens: number | null = null;
   private sawTurnUsage = false;
   private messageSeq = 0;
-  /** Cumulative text streamed via session.delta, keyed by native turn id. */
-  private readonly streamText = new Map<string, string>();
 
   constructor(private readonly events: AgentRuntimeEventSink) {}
 
@@ -179,26 +177,13 @@ export class UnagentLiveActivity {
       tokens !== null && Number.isFinite(tokens) && tokens > 0 ? tokens : null;
   }
 
-  /** Fold one incremental session.delta chunk into a grouped live message. */
-  handleDelta(params: unknown): void {
-    if (!isRecord(params)) return;
-    const turnId =
-      typeof params['turnId'] === 'string' ? params['turnId'] : null;
-    const text = typeof params['text'] === 'string' ? params['text'] : null;
-    if (turnId === null || text === null || text === '') return;
-    const next = (this.streamText.get(turnId) ?? '') + text;
-    this.streamText.set(turnId, next);
-    this.events({
-      kind: 'assistant.message',
-      id: 'unagent-stream-' + turnId,
-      occurredAt: Date.now(),
-      text: next,
-    });
-  }
-
-  /** Report a context compaction boundary as a live-only marker. */
+  /** Report a completed context compaction as a live-only marker. */
   handleCompact(params: unknown): void {
     if (!isRecord(params)) return;
+    const progress = params['progress'];
+    // progress runs start -> summarizing -> done|skipped|failed; only done
+    // means the context was actually compacted.
+    if (!isRecord(progress) || progress['phase'] !== 'done') return;
     const turnId =
       typeof params['turnId'] === 'string' ? params['turnId'] : 'compact';
     this.events({
@@ -206,10 +191,6 @@ export class UnagentLiveActivity {
       id: 'unagent-compact-' + turnId,
       occurredAt: Date.now(),
     });
-  }
-
-  forgetTurn(turnId: string): void {
-    this.streamText.delete(turnId);
   }
 
   seedUsageFromEvents(replayed: readonly unknown[]): void {
@@ -295,30 +276,19 @@ export class UnagentLiveActivity {
 
     if (type === 'model/message' && event['partial'] !== true) {
       const text = extractUnagentAssistantText(event['message']);
-      if (text !== null) {
-        const turnId =
-          typeof event['turnId'] === 'string' ? event['turnId'] : null;
-        const streamed =
-          turnId !== null ? this.streamText.get(turnId) : undefined;
-        if (turnId !== null && streamed !== undefined) {
-          this.events({
-            kind: 'assistant.message',
-            id: 'unagent-stream-' + turnId,
-            occurredAt,
-            text,
-          });
-          this.streamText.delete(turnId);
-        } else {
-          // Upstream AssistantMessage has no native message id; use a monotonic
-          // process-local display id per the neutral Activity contract.
-          this.messageSeq += 1;
-          this.events({
-            kind: 'assistant.message',
-            id: `unagent-msg-${this.messageSeq}`,
-            occurredAt,
-            text,
-          });
-        }
+      // assistant.message is a complete-message activity (matching Claude Code,
+      // Codex and Pi); Feishu opens a START/CONTENT/END group per event and does
+      // not coalesce by id. Emit once per completed model message with a
+      // monotonic id so multi-step tool loops never reuse an id. session.delta
+      // is intentionally ignored until Dreamux defines a streaming-text contract.
+      if (text !== null && text.trim() !== '') {
+        this.messageSeq += 1;
+        this.events({
+          kind: 'assistant.message',
+          id: 'unagent-msg-' + this.messageSeq,
+          occurredAt,
+          text,
+        });
       }
     }
   }

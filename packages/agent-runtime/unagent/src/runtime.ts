@@ -130,6 +130,46 @@ export function buildUnagentHostOptions(
   };
 }
 
+export const MAX_ALLOWED_READ_ROOTS = 32;
+
+/**
+ * Build the session read-root allowlist: the host cache directory (which holds
+ * every dispatcher's downloaded channel attachments, e.g. Feishu
+ * feishu-attachments) plus operator-configured roots. Paths are tilde/relative
+ * resolved against the session cwd, de-duplicated, and bounded to the unAgent
+ * protocol limit of 32 entries.
+ */
+export function resolveAllowedReadRoots(options: {
+  readonly cacheDir: string;
+  readonly cwd: string;
+  readonly configRoots: readonly string[];
+}): string[] {
+  const { cacheDir, cwd, configRoots } = options;
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string): void => {
+    const trimmed = raw.trim();
+    if (trimmed === '') return;
+    const resolved = resolveUnagentPath(trimmed, cwd);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      roots.push(resolved);
+    }
+  };
+  add(cacheDir);
+  for (const root of configRoots) add(root);
+  if (roots.length > MAX_ALLOWED_READ_ROOTS) {
+    throw new Error(
+      'unagent allowed_read_roots must contain at most ' +
+        String(MAX_ALLOWED_READ_ROOTS) +
+        ' entries after including the host cache directory (got ' +
+        String(roots.length) +
+        '); reduce allowed_read_roots',
+    );
+  }
+  return roots;
+}
+
 export function buildUnagentDaemonArgs(
   config: UnagentConfig,
   socketPath: string,
@@ -377,19 +417,15 @@ export class UnagentRuntime implements AgentRuntime {
         () => unexpectedFailure,
       );
       const builtHostOptions = buildUnagentHostOptions(this.context);
-      const configRoots = this.context.config.allowed_read_roots ?? [];
-      // Neutral core-supplied roots (channel attachment caches) plus explicit
-      // provider config, de-duplicated. Cast for the published types until
-      // dreamux-types is rebuilt.
-      const coreRoots =
-        (this.context as { readableRoots?: readonly string[] }).readableRoots ??
-        [];
-      const allowedReadRoots = [...new Set([...coreRoots, ...configRoots])];
+      // The host cache root contains every dispatcher's downloaded channel
+      // attachments; add it alongside operator-configured read roots.
+      const allowedReadRoots = resolveAllowedReadRoots({
+        cacheDir: this.context.paths.cacheDir(),
+        cwd: this.context.cwd,
+        configRoots: this.context.config.allowed_read_roots ?? [],
+      });
       const approval = { mode: this.context.config.approval_mode };
-      const hostOverrides = {
-        ...(allowedReadRoots.length > 0 ? { allowedReadRoots } : {}),
-        approval,
-      };
+      const hostOverrides = { allowedReadRoots, approval };
       const hostOptions = builtHostOptions.hostOptions
         ? { ...builtHostOptions.hostOptions, ...hostOverrides }
         : hostOverrides;

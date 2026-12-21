@@ -80,7 +80,7 @@ const LARK_SDK_IMPORT = /from\s+['"]@larksuiteoapi\//;
 const CORE_PROVIDER_PACKAGE_IMPORT =
   /from\s+['"]@excitedjs\/(?:agent-runtime-codex|agent-runtime-claude-code|agent-runtime-unagent|feishu-channel|feishu-transport)(?:['"/]|$)|import\s*\(\s*['"]@excitedjs\/(?:agent-runtime-codex|agent-runtime-claude-code|agent-runtime-unagent|feishu-channel|feishu-transport)(?:['"/]|$)/;
 const CORE_PROVIDER_FACTORY_CALL =
-  /\b(?:createCodexAgentRuntimeProvider|createClaudeCodeAgentRuntimeProvider|createUnagentPlugin|createFeishuChannelProvider)\s*\(|\bnew\s+(?:CodexRuntime|ClaudeCodeRuntime|FeishuChannelSession)\b/;
+  /\b(?:createCodexAgentRuntimeProvider|createClaudeCodeAgentRuntimeProvider|createUnagentAgentRuntimeProvider|createFeishuChannelProvider)\s*\(|\bnew\s+(?:CodexRuntime|ClaudeCodeRuntime|UnagentRuntime|FeishuChannelSession)\b/;
 const projects = rushProjects();
 
 describe('epic #209 package-boundary guards', () => {

@@ -84,6 +84,28 @@ const readApprovalMode = (
   return value;
 };
 
+const readAllowedReadRoots = (
+  raw: Record<string, unknown>,
+  file: string,
+  prefix: string,
+): string[] => {
+  const roots = readStringArray(
+    raw,
+    'allowed_read_roots',
+    defaultUnagentConfig().allowed_read_roots,
+    file,
+    prefix,
+  );
+  for (const root of roots) {
+    if (root.trim() === '') {
+      throw new RuleViolation(
+        `dreamux config error in ${file}: ${prefix}allowed_read_roots entries must be non-empty paths`,
+      );
+    }
+  }
+  return roots;
+};
+
 export function readUnagentConfig(
   raw: Record<string, unknown>,
   file: string,
@@ -115,13 +137,7 @@ export function readUnagentConfig(
       file,
       prefix,
     ),
-    allowed_read_roots: readStringArray(
-      raw,
-      'allowed_read_roots',
-      defaults.allowed_read_roots,
-      file,
-      prefix,
-    ),
+    allowed_read_roots: readAllowedReadRoots(raw, file, prefix),
     approval_mode: readApprovalMode(raw, file, prefix),
     extra_args: readStringArray(
       raw,

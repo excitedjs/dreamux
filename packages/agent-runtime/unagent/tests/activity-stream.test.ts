@@ -1,82 +1,93 @@
 import { describe, expect, it } from 'vitest';
 import { UnagentLiveActivity } from '../src/activity-live.js';
 
-describe('UnagentLiveActivity streaming parity', () => {
-  it('folds delta chunks into one grouped cumulative assistant.message', () => {
+describe('UnagentLiveActivity completed-message projection', () => {
+  const sink = () => {
     const events: Array<Record<string, unknown>> = [];
     const activity = new UnagentLiveActivity((event) =>
       events.push(event as Record<string, unknown>),
     );
-    activity.handleDelta({ turnId: 't1', text: 'Hello ' });
-    activity.handleDelta({ turnId: 't1', text: 'world' });
-    expect(events).toHaveLength(2);
-    expect(events[0]).toMatchObject({
-      kind: 'assistant.message',
-      id: 'unagent-stream-t1',
-      text: 'Hello ',
+    return { events, activity };
+  };
+
+  it('emits one assistant.message per completed model/message with a monotonic id', () => {
+    const { events, activity } = sink();
+    activity.onSessionEvent({
+      type: 'model/message',
+      turnId: 't1',
+      at: 1,
+      partial: false,
+      message: { text: 'hello' },
     });
-    expect(events[1]).toMatchObject({
-      id: 'unagent-stream-t1',
-      text: 'Hello world',
-    });
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: 'assistant.message',
+        id: 'unagent-msg-1',
+        text: 'hello',
+      }),
+    ]);
   });
 
-  it('ignores empty or malformed deltas', () => {
-    const events: unknown[] = [];
-    const activity = new UnagentLiveActivity((event) => events.push(event));
-    activity.handleDelta({ turnId: 't', text: '' });
-    activity.handleDelta({ turnId: 7, text: 'x' });
-    activity.handleDelta(null);
+  it('mints distinct ids for successive model steps in one turn', () => {
+    const { events, activity } = sink();
+    for (const text of ['first answer', 'second answer']) {
+      activity.onSessionEvent({
+        type: 'model/message',
+        turnId: 't1',
+        at: 1,
+        partial: false,
+        message: { text },
+      });
+    }
+    const messages = events.filter((e) => e['kind'] === 'assistant.message');
+    expect(messages.map((m) => m['id'])).toEqual([
+      'unagent-msg-1',
+      'unagent-msg-2',
+    ]);
+    expect(messages.map((m) => m['text'])).toEqual([
+      'first answer',
+      'second answer',
+    ]);
+  });
+
+  it('ignores partial and empty model messages', () => {
+    const { events, activity } = sink();
+    activity.onSessionEvent({
+      type: 'model/message',
+      turnId: 't',
+      partial: true,
+      message: { text: 'partial' },
+    });
+    activity.onSessionEvent({
+      type: 'model/message',
+      turnId: 't',
+      partial: false,
+      message: { text: '   ' },
+    });
     expect(events).toHaveLength(0);
   });
 
-  it('emits a context.compacted marker', () => {
-    const events: Array<Record<string, unknown>> = [];
-    const activity = new UnagentLiveActivity((event) =>
-      events.push(event as Record<string, unknown>),
-    );
-    activity.handleCompact({ turnId: 't9' });
+  it('emits context.compacted only when progress.phase is done', () => {
+    for (const phase of ['start', 'summarizing', 'skipped', 'failed']) {
+      const { events, activity } = sink();
+      activity.handleCompact({ turnId: 't9', progress: { phase, text: '' } });
+      expect(events, phase).toHaveLength(0);
+    }
+    const { events, activity } = sink();
+    activity.handleCompact({
+      turnId: 't9',
+      progress: { phase: 'done', text: 'compacted' },
+    });
     expect(events[0]).toMatchObject({
       kind: 'context.compacted',
       id: 'unagent-compact-t9',
     });
   });
 
-  it('coalesces the final message onto the stream id instead of a duplicate bubble', () => {
-    const events: Array<Record<string, unknown>> = [];
-    const activity = new UnagentLiveActivity((event) =>
-      events.push(event as Record<string, unknown>),
-    );
-    activity.handleDelta({ turnId: 't', text: 'ab' });
-    activity.onSessionEvent({
-      type: 'model/message',
-      turnId: 't',
-      at: 1,
-      partial: false,
-      message: { text: 'abc' },
-    });
-    const messages = events.filter((e) => e['kind'] === 'assistant.message');
-    expect(messages).toHaveLength(2);
-    expect(messages[1]).toMatchObject({ id: 'unagent-stream-t', text: 'abc' });
-    expect(messages.every((m) => m['id'] === 'unagent-stream-t')).toBe(true);
-  });
-
-  it('uses the monotonic message id when no deltas were streamed', () => {
-    const events: Array<Record<string, unknown>> = [];
-    const activity = new UnagentLiveActivity((event) =>
-      events.push(event as Record<string, unknown>),
-    );
-    activity.onSessionEvent({
-      type: 'model/message',
-      turnId: 't2',
-      at: 1,
-      partial: false,
-      message: { text: 'final' },
-    });
-    expect(events[0]).toMatchObject({
-      kind: 'assistant.message',
-      id: 'unagent-msg-1',
-      text: 'final',
-    });
+  it('ignores compact payloads without a done progress phase', () => {
+    const { events, activity } = sink();
+    activity.handleCompact({ turnId: 't9' });
+    activity.handleCompact(null);
+    expect(events).toHaveLength(0);
   });
 });

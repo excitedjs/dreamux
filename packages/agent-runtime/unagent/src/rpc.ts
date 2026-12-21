@@ -16,6 +16,12 @@ import {
   extractUnagentAssistantText,
   UnagentLiveActivity,
 } from './activity-live.js';
+import {
+  restoreActiveTurn,
+  type ActiveTurn,
+  type PendingSubmission,
+} from './turn-state.js';
+import { PromptResponder } from './prompt-responder.js';
 
 export const UNAGENT_PROTOCOL_VERSION = 1;
 
@@ -95,17 +101,6 @@ interface PendingRequest {
   readonly reject: (error: Error) => void;
 }
 
-interface PendingSubmission {
-  readonly settle: (settlement: RuntimeSubmissionSettlement) => void;
-}
-
-interface ActiveTurn {
-  readonly turnId: string;
-  readonly inputIds: Set<string>;
-  readonly submissions: PendingSubmission[];
-  lastAssistantText: string | null;
-}
-
 interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -156,6 +151,7 @@ const MAX_RECENT_SETTLED_INPUTS = 64;
 export class UnagentRpcClient {
   private readonly decoder = new StringDecoder('utf8');
   private readonly activity: UnagentLiveActivity;
+  private readonly prompts: PromptResponder;
   private readonly pendingRequests = new Map<number, PendingRequest>();
   private readonly pendingByInputId = new Map<string, PendingSubmission>();
   private readonly recentSettled = new Map<
@@ -182,6 +178,12 @@ export class UnagentRpcClient {
     private readonly autoApproveToolNames: readonly string[] = [],
   ) {
     this.activity = new UnagentLiveActivity(events);
+    this.prompts = new PromptResponder({
+      request: (method, params) => this.request(method, params),
+      autoApproveToolNames: this.autoApproveToolNames,
+      autoApproveToolPrefixes: this.autoApproveToolPrefixes,
+      logger,
+    });
     this.socket.on('data', this.onData);
     this.socket.on('error', this.onSocketError);
     this.socket.on('close', this.onSocketClose);
@@ -405,6 +407,7 @@ export class UnagentRpcClient {
 
     this.sessionId = sessionId;
     this.lastSeenSeq = lastSeq;
+    this.activeTurn = restoreActiveTurn(events, state);
     this.activity.setContextWindow(contextLimit);
     this.activity.seedUsageFromEvents(events);
     return { sessionId, lastSeq, state, contextLimit, events };
@@ -540,12 +543,18 @@ export class UnagentRpcClient {
   private handleNotification(method: string, params: unknown): void {
     // Private reasoning streams are never forwarded.
     if (method === 'session.reasoning') return;
-    if (method === 'session.delta' || method === 'session.compact') {
+    if (method === 'session.compact') {
       if (!isRecord(params)) return;
       if (this.sessionId !== null && params['sessionId'] !== this.sessionId)
         return;
-      if (method === 'session.delta') this.activity.handleDelta(params);
-      else this.activity.handleCompact(params);
+      this.activity.handleCompact(params);
+      return;
+    }
+    // session.delta is intentionally ignored: assistant.message is a complete
+    // activity block and emitting a snapshot per cumulative delta floods card
+    // consumers until Dreamux defines a neutral streaming-text contract.
+    if (method === 'agent.event') {
+      this.prompts.handleAgentEvent(params, this.sessionId);
       return;
     }
     if (method !== 'session.event' || !isRecord(params)) return;
@@ -607,14 +616,25 @@ export class UnagentRpcClient {
             (id): id is string => typeof id === 'string' && id !== '',
           )
         : [];
-      if (this.activeTurn !== null) {
-        for (const inputId of steeredIds) {
-          this.activeTurn.inputIds.add(inputId);
-          const pending = this.pendingByInputId.get(inputId);
-          if (pending !== undefined) {
-            this.pendingByInputId.delete(inputId);
-            this.activeTurn.submissions.push(pending);
-          }
+      // A resumed/snapshot turn can have state 'running' without a replayed
+      // turn/started; lazily open the turn slot so the steer submission binds
+      // and settles on turn/completed instead of hanging.
+      if (this.activeTurn === null) {
+        const turnId =
+          typeof event['turnId'] === 'string' ? event['turnId'] : 'resumed';
+        this.activeTurn = {
+          turnId,
+          inputIds: new Set<string>(),
+          submissions: [],
+          lastAssistantText: null,
+        };
+      }
+      for (const inputId of steeredIds) {
+        this.activeTurn.inputIds.add(inputId);
+        const pending = this.pendingByInputId.get(inputId);
+        if (pending !== undefined) {
+          this.pendingByInputId.delete(inputId);
+          this.activeTurn.submissions.push(pending);
         }
       }
       // Fall through to activity forwarding below; turn/steered is not a
@@ -622,12 +642,12 @@ export class UnagentRpcClient {
     }
 
     if (type === 'approval/requested') {
-      this.handleApprovalRequested(event);
+      this.prompts.handleApproval(event, this.sessionId);
       return;
     }
 
     if (type === 'user-input/requested') {
-      this.handleUserInputRequested(event);
+      this.prompts.handleUserInput(event, this.sessionId);
       return;
     }
 
@@ -645,55 +665,6 @@ export class UnagentRpcClient {
     }
   }
 
-  private handleApprovalRequested(event: Record<string, unknown>): void {
-    if (this.sessionId === null) return;
-    const requestId = event['requestId'];
-    const toolName = event['name'];
-    if (typeof requestId !== 'string' || typeof toolName !== 'string') return;
-
-    const allowed =
-      this.autoApproveToolNames.includes(toolName) ||
-      this.autoApproveToolPrefixes.some((prefix) =>
-        toolName.startsWith(prefix),
-      );
-    const decision = allowed ? 'allow' : 'deny';
-    void this.request('approval.respond', {
-      sessionId: this.sessionId,
-      requestId,
-      decision,
-      scope: 'once',
-    }).catch((error: unknown) => {
-      if (
-        error instanceof RpcRemoteError &&
-        error.kind === 'approval_not_pending'
-      ) {
-        // Read-only tools auto-resolve synchronously in unAgent's pipeline
-        // before a client response arrives; this is expected.
-        return;
-      }
-      this.logger.warn(
-        { error, requestId, toolName, decision },
-        'failed answering unAgent approval/requested',
-      );
-    });
-  }
-
-  private handleUserInputRequested(event: Record<string, unknown>): void {
-    if (this.sessionId === null) return;
-    const requestId = event['requestId'];
-    if (typeof requestId !== 'string') return;
-    void this.request('userInput.respond', {
-      sessionId: this.sessionId,
-      requestId,
-      decision: { outcome: 'cancelled', reason: 'unavailable' },
-    }).catch((error: unknown) => {
-      this.logger.warn(
-        { error, requestId },
-        'failed cancelling unAgent user-input/requested',
-      );
-    });
-  }
-
   private handleTurnCompleted(
     event: Record<string, unknown>,
     occurredAt: number,
@@ -706,20 +677,23 @@ export class UnagentRpcClient {
         : (turn?.turnId ?? 'turn');
     const outcome = isRecord(event['outcome']) ? event['outcome'] : null;
     const status = outcome?.['status'];
-    this.activity.forgetTurn(turnId);
 
-    const eventResultText =
-      typeof event['resultText'] === 'string'
-        ? event['resultText']
-        : outcome !== null && typeof outcome['resultText'] === 'string'
-          ? outcome['resultText']
-          : null;
+    // Structured-output turns carry the AJV-validated value on outcome.output
+    // (unAgent >= 0.2.2) and there is no resultText field on turn/completed.
+    // Serialize the validated value canonically so Dreamux Workflow JSON.parse
+    // never sees Markdown fences or surrounding prose.
+    const hasStructuredOutput =
+      outcome !== null &&
+      Object.prototype.hasOwnProperty.call(outcome, 'output');
+    const resultText: string | null = hasStructuredOutput
+      ? JSON.stringify(outcome!['output'])
+      : (turn?.lastAssistantText ?? null);
 
     if (status === 'completed') {
       this.activity.flushTurnUsage(turnId, occurredAt);
       const completion: RuntimeCompletion = {
         status: 'completed',
-        resultText: turn?.lastAssistantText ?? eventResultText,
+        resultText,
       };
       this.events({ kind: 'turn.result', completion });
       this.activity.emitTurnEnded('completed', null, occurredAt);

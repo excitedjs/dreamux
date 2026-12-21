@@ -39,11 +39,12 @@ plugins.
   about the envelope's own keys only; whether it also extends to a
   provider-owned `config` block (`agents[].config`, `channels[].config`) is
   that provider's own choice — use the provider's reference as the authority
-  there, not this one. The `builtin:codex`, `builtin:claude-code`, and
-  `builtin:feishu` config readers tolerate an unrecognized key in their own
-  `config` block too, under the same R21 policy.
+  there, not this one. The `builtin:codex`, `builtin:claude-code`,
+  `builtin:unagent`, and `builtin:feishu` config readers tolerate an
+  unrecognized key in their own `config` block too, under the same R21 policy.
 
-The built-in Feishu plugin is always loaded and must not be listed. A
+The built-in Feishu, Codex, Claude Code, and unAgent plugins are always
+loaded and must not be listed. A
 malformed entry fails `dreamux serve` and shows as a failed `config` line in
 `dreamux doctor`. An unknown built-in plugin, a plugin that fails to load, two
 plugins with names equal ignoring ASCII case, and two providers with the same name fail `dreamux
@@ -99,10 +100,11 @@ The official published `npm:@excitedjs/agent-runtime-codex`,
 `npm:@excitedjs/agent-runtime-pi`, `npm:@excitedjs/agent-runtime-unagent`,
 and `npm:@excitedjs/feishu-channel`
 provider refs use the package-root default provider factories. The current
-builtin catalog selects named plugin factories for Codex, Claude Code and
-Feishu, and the default factory for `builtin:bootstrap`. Explicit official plugin refs still conflict
-with the same-name always-loaded plugins; third-party plugin refs use default
-or their explicit `#export`.
+builtin catalog selects named plugin factories for Codex, Claude Code,
+unAgent (`createUnagentPlugin`), and Feishu, and the default factory for
+`builtin:bootstrap`; `builtin:unagent` is always loaded. Explicit official
+plugin refs still conflict with the same-name always-loaded plugins;
+third-party plugin refs use default or their explicit `#export`.
 
 External `npm:` provider configs are opaque. Use the provider's schema as the
 authority; do not infer fields from a built-in provider.

@@ -9,7 +9,6 @@ import type {
 
 import { DISABLE_FEATURE_USER_INTERRUPT } from '../../agent-runtime/host-context.js';
 import { hostRuntimePaths } from '../../agent-runtime/host-paths.js';
-import { dispatcherCacheDir } from '../../platform/paths.js';
 import { resolveAgent, type ResolvedAgentConfig } from '../../config/config.js';
 import {
   assertUniqueMcpServerNames,
@@ -424,10 +423,6 @@ export class RuntimeGeneration {
         ...(this.options.outputSchema !== undefined
           ? { outputSchema: this.options.outputSchema }
           : {}),
-        // Channel attachments land under the dispatcher cache dir; grant the
-        // runtime read access so path-text inputs (e.g. Feishu <attachment/>)
-        // can be read by the runtime's file tools.
-        readableRoots: [dispatcherCacheDir(this.dispatcherId)],
         events: this.generationEventSink(lease),
         ...(systemPrompt !== undefined ? { systemPrompt } : {}),
         // A distinct lease per runtime generation: opening it revoked the

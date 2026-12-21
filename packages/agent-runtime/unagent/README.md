@@ -48,12 +48,14 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
 - `settings`: Optional `--settings` override (`null` uses
   `$UNAGENT_HOME/settings.toml`).
 - `profile`: Optional `--profile` JSON path for explicit plugin profiles.
-- `auto_approve_injected_mcp`: Opt-in boolean (default `false`). By default,
-  all unattended `approval/requested` prompts are immediately denied (`once`)
-  so unAgent's `settings.toml` approval policy stays authoritative and turns
-  never stall waiting on interactive TUI input. Setting this to `true` allows
-  only Dreamux-injected MCP tools (`dreamux-<name>.*`) on `approval/requested`
-  while continuing to deny all other unapproved tool requests.
+- `auto_approve_injected_mcp`: Opt-in boolean (default `false`). This flag only
+  matters in `read-only`/`ask` approval modes; the default `allow-all` posture
+  raises no tool approvals at all. In those tighter modes the adapter
+  auto-answers unattended prompts so turns never stall waiting on interactive
+  TUI input: `true` allows only Dreamux-injected MCP tools
+  (`dreamux-<name>.*`), while the default `false` denies them and all other
+  unapproved tools. Child/subagent prompts arriving via `agent.event` are
+  answered with the child session id so they cannot deadlock the parent.
 - `auto_approve_agent_tools`: Boolean (default `true`). Auto-answers `allow`
   (scope `once`) for the exact unAgent multi-agent / detached background
   coordination tool names — `subagent`, `start_agent`, `agent_send`,
@@ -65,17 +67,22 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
   face the normal approval policy for shell, file, and network tools. Set this
   to `false` to deny the whole set (strictest behavior). It is independent of
   `auto_approve_injected_mcp`.
-- `allowed_read_roots`: Additional absolute directories the unAgent session may
-  read outside its working directory (default `[]`). Core also forwards the
-  host's attachment/cache roots (e.g. downloaded Feishu images) automatically;
-  these are merged and de-duplicated. Requires unAgent >= 0.2.2.
-- `approval_mode`: Session approval posture sent to unAgent (default
-  `"allow-all"`). This mirrors the unattended yolo posture of Claude Code
-  (`--dangerously-skip-permissions`) and Codex (`danger-full-access`): the
-  session allows all tool calls and disables the OS sandbox. Set to
-  `"read-only"` or `"ask"` to tighten; in those modes the adapter
-  continues to auto-answer the injected-MCP/agent-tool allow lists and denies
-  everything else instead of stalling.
+- `allowed_read_roots`: Additional directories the unAgent session may read
+  outside its working directory (default `[]`). Relative paths and `~` are
+  resolved against the session cwd and empty entries are rejected. The adapter
+  always adds the host cache directory `context.paths.cacheDir()` (which holds
+  every dispatcher's downloaded channel attachments, such as Feishu
+  `feishu-attachments/`), merges and de-duplicates the list, and caps it at the
+  unAgent protocol limit of 32 entries. Requires unAgent >= 0.2.2.
+- `approval_mode`: Session approval posture sent to unAgent as the ephemeral
+  per-session approval policy (default `"allow-all"`). `"allow-all"` replaces
+  the `settings.toml` approval baseline for that session — including its
+  `denyTools` list — and disables the OS sandbox, mirroring the unattended yolo
+  posture of Claude Code (`--dangerously-skip-permissions`) and Codex
+  (`danger-full-access`): the session allows all tool calls. Set to
+  `"read-only"` or `"ask"` to tighten; in those modes the adapter continues to
+  auto-answer the injected-MCP/agent-tool allow lists and denies everything
+  else instead of stalling.
 - `extra_args`: Trailing raw CLI flags passed verbatim to `unagent-daemon`.
 - `extra_env`: Extra environment variables merged into the daemon environment.
 
@@ -124,10 +131,14 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
   - `outputSchema` is passed on `session.create`/`resume` and enforced by the
     daemon (unAgent >= 0.1.8, capability `turn.outputSchema`); older daemons
     fail loudly with `UnsupportedFeatureError`. The daemon validates the final
-    JSON with AJV and retries, so `turn/completed.resultText` is schema-valid.
-  - Text streaming maps `session.delta` chunks into grouped cumulative
-    `assistant.message` activities and `session.compact` into
-    `context.compacted`; private reasoning remains suppressed.
+    JSON with AJV and retries; the adapter serializes the AJV-validated value
+    from `turn/completed.outcome.output` as `resultText` (unAgent >= 0.2.2).
+  - Ordinary text is emitted as ONE complete `assistant.message` per completed
+    `model/message`, with a monotonic `unagent-msg-*` id. `session.delta` is
+    intentionally ignored (its cumulative per-token snapshots flood card
+    consumers until Dreamux defines a streaming-text contract);
+    `session.compact` maps to `context.compacted` only when
+    `progress.phase === 'done'`; private reasoning stays suppressed.
 - **Privacy & turn settlement**:
   - Private reasoning (`session.reasoning` notifications and
     `model/message.message.reasoning`) is never forwarded as progress or final
@@ -135,7 +146,9 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
   - Submissions settle strictly on `turn/completed` (`completed`, `failed`, or
     `interrupted`), never on `turn.submit` admission or tool calls.
   - Unattended `user-input/requested` prompts are immediately cancelled
-    (`unavailable`).
+    (`unavailable`); child/ask_human prompts relayed via `agent.event` are
+    cancelled using the prompt's own session id so they cannot deadlock the
+    parent.
 - **Cold activity reads**: `readRecentActivity` reads
   `<dataDir>/sessions/<sessionId>/events.jsonl` directly with bounded tail
   scanning and verified opaque cursors.

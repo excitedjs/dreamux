@@ -584,8 +584,11 @@ failing the turn loudly if the model ends without calling it). (Task:
 
 ## unAgent runtime provider
 
-An agent can select the external `npm:@excitedjs/agent-runtime-unagent`
-provider, which drives a dedicated headless `unagent-daemon` subprocess over
+An agent can select the built-in `builtin:unagent` provider: the `unagent`
+plugin is always loaded as `createUnagentPlugin` from
+`@excitedjs/agent-runtime-unagent`, and the bare
+`npm:@excitedjs/agent-runtime-unagent` ref also resolves to its package-root
+default factory. It drives a dedicated headless `unagent-daemon` subprocess over
 a volatile JSON-RPC 2.0 Unix socket (or Windows named pipe). Model settings and
 session storage stay under unAgent's operator state root (`$UNAGENT_HOME` or
 `~/.unAgent`, with optional `data_dir`, `settings`, and `profile` overrides).
@@ -597,14 +600,31 @@ pass ephemerally on `session.create` and `session.resume` without mutating
 (requiring `@unagent/cli@0.1.6+` /
 [unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3); older
 daemons fail loudly). Private reasoning is never forwarded as progress or final
-response text; turns settle strictly on `turn/completed`; unattended
-`approval/requested` prompts are denied by default except the unAgent >= 0.2.0
-coordination tools auto-allowed by `auto_approve_agent_tools` (default true,
-opt out with false), while opt-in `auto_approve_injected_mcp: true` adds only
-`dreamux-<name>.*` tools; background-task peer turns without a Dreamux
-submission still publish `turn.result`; unattended `user-input/requested`
-prompts are cancelled; `outputSchema` fails
-loudly as unsupported; and cold `readRecentActivity` replays
+response text; only COMPLETED `model/message` assistant messages become
+`assistant.message` activities with monotonic `unagent-msg-*` ids, while
+cumulative `session.delta` chunks are intentionally ignored to avoid card
+flooding.
+Turns settle strictly on `turn/completed`; a `user`/unlabeled trigger is sent
+with `delivery: "steer"` when the daemon advertises `turn.steer`, and
+`turn/steered` input ids share the active turn's settlement (older daemons
+fall back to follow-up submit). `approval_mode` (default `"allow-all"`,
+also `"read-only"` and `"ask"`) is forwarded as the session approval
+policy: `allow-all` mirrors the unattended yolo posture of Claude Code and
+Codex, replaces the unAgent `settings.toml` approval baseline (including
+`denyTools`), and disables the OS sandbox; in tighter modes the adapter
+auto-answers only the unAgent >= 0.2.0 coordination tools under
+`auto_approve_agent_tools` (default true; set false to deny them) and, when
+`auto_approve_injected_mcp` is true (default false), only
+`dreamux-<name>.*` MCP tools, denying everything else. `allowed_read_roots`
+adds operator read directories, and the host cache directory from
+`context.paths.cacheDir()` — holding every dispatcher's
+`feishu-attachments/` — is granted read access automatically. Background-task
+peer turns without a Dreamux submission still publish `turn.result`;
+unattended `user-input/requested` prompts are cancelled; neutral
+`outputSchema` is supported on daemons advertising `turn.outputSchema`
+(unAgent daemon >= 0.2.2): the AJV-validated value is read from
+`turn/completed.outcome.output` and serialized as the result text, while
+older daemons fail loudly; and cold `readRecentActivity` replays
 `<dataDir>/sessions/<sessionId>/events.jsonl` without reasoning text.
 
 ## Codex reasoning effort
@@ -1081,8 +1101,9 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
 - **Plugins are opt-in through config.** An operator enables a plugin by
   listing it in the optional top-level `plugins[]` (`builtin:<id>` or
   `npm:<package>[#export]`, optionally with a plugin-owned `config` block). A
-  config without `plugins[]` behaves as before; the built-in Feishu channel is
-  always loaded and never listed. A plugin that fails to load, a duplicate
+  config without `plugins[]` behaves as before; the built-in Feishu channel and
+  the Codex, Claude Code, and unAgent runtimes are always loaded and never
+  listed. A plugin that fails to load, a duplicate
   plugin or provider name stops `dreamux serve` with an error naming the
   plugin. The current implementation ignores a plugin's `config` block when
   the plugin has no config reader; whether to retain this rule remains open in
