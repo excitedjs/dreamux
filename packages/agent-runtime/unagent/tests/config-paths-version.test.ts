@@ -49,6 +49,7 @@ describe('config, paths, version, and provider contracts', () => {
       auto_approve_injected_mcp: false,
       auto_approve_agent_tools: true,
       allowed_read_roots: [],
+      approval_mode: 'allow-all',
       extra_args: [],
       extra_env: {},
     });
@@ -257,5 +258,25 @@ describe('config, paths, version, and provider contracts', () => {
     const runtime = await provider.createRuntime(ctx);
     expect(runtime).toBeTruthy();
     expect(typeof runtime.start).toBe('function');
+  });
+});
+
+describe('approval_mode', () => {
+  it('defaults to allow-all to match Claude/Codex unattended yolo posture', () => {
+    expect(defaultUnagentConfig().approval_mode).toBe('allow-all');
+  });
+
+  it('accepts ask, read-only, and allow-all', () => {
+    for (const mode of ['ask', 'read-only', 'allow-all'] as const) {
+      expect(
+        readUnagentConfig({ approval_mode: mode }, 't.toml', '').approval_mode,
+      ).toBe(mode);
+    }
+  });
+
+  it('rejects unknown modes', () => {
+    expect(() =>
+      readUnagentConfig({ approval_mode: 'yolo' }, 't.toml', ''),
+    ).toThrow(RuleViolation);
   });
 });

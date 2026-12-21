@@ -385,11 +385,14 @@ export class UnagentRuntime implements AgentRuntime {
         (this.context as { readableRoots?: readonly string[] }).readableRoots ??
         [];
       const allowedReadRoots = [...new Set([...coreRoots, ...configRoots])];
-      const hostOptions =
-        builtHostOptions.hostOptions !== undefined &&
-        allowedReadRoots.length > 0
-          ? { ...builtHostOptions.hostOptions, allowedReadRoots }
-          : builtHostOptions.hostOptions;
+      const approval = { mode: this.context.config.approval_mode };
+      const hostOverrides = {
+        ...(allowedReadRoots.length > 0 ? { allowedReadRoots } : {}),
+        approval,
+      };
+      const hostOptions = builtHostOptions.hostOptions
+        ? { ...builtHostOptions.hostOptions, ...hostOverrides }
+        : hostOverrides;
       const injectedMcpPrefixes = builtHostOptions.injectedMcpPrefixes;
       const autoApprovePrefixes = this.context.config.auto_approve_injected_mcp
         ? injectedMcpPrefixes

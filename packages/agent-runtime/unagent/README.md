@@ -34,6 +34,8 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
     "profile": null,
     "auto_approve_injected_mcp": false,
     "auto_approve_agent_tools": true,
+    "allowed_read_roots": [],
+    "approval_mode": "allow-all",
     "extra_args": [],
     "extra_env": {}
   }
@@ -63,6 +65,17 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
   face the normal approval policy for shell, file, and network tools. Set this
   to `false` to deny the whole set (strictest behavior). It is independent of
   `auto_approve_injected_mcp`.
+- `allowed_read_roots`: Additional absolute directories the unAgent session may
+  read outside its working directory (default `[]`). Core also forwards the
+  host's attachment/cache roots (e.g. downloaded Feishu images) automatically;
+  these are merged and de-duplicated. Requires unAgent >= 0.2.2.
+- `approval_mode`: Session approval posture sent to unAgent (default
+  `"allow-all"`). This mirrors the unattended yolo posture of Claude Code
+  (`--dangerously-skip-permissions`) and Codex (`danger-full-access`): the
+  session allows all tool calls and disables the OS sandbox. Set to
+  `"read-only"` or `"ask"` to tighten; in those modes the adapter
+  continues to auto-answer the injected-MCP/agent-tool allow lists and denies
+  everything else instead of stalling.
 - `extra_args`: Trailing raw CLI flags passed verbatim to `unagent-daemon`.
 - `extra_env`: Extra environment variables merged into the daemon environment.
 

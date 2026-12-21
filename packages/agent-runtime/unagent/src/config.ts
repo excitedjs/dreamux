@@ -22,6 +22,8 @@ import {
  * orchestration primitives; their spawned children still face the normal
  * approval policy for shell/file tools. Set it to `false` to deny those too.
  */
+export type UnagentApprovalMode = 'allow-all' | 'read-only' | 'ask';
+
 export interface UnagentConfig {
   bin: string;
   data_dir: string | null;
@@ -30,6 +32,7 @@ export interface UnagentConfig {
   auto_approve_injected_mcp: boolean;
   auto_approve_agent_tools: boolean;
   allowed_read_roots: string[];
+  approval_mode: UnagentApprovalMode;
   extra_args: string[];
   extra_env: Record<string, string>;
 }
@@ -45,6 +48,7 @@ export function defaultUnagentConfig(): UnagentConfig {
     auto_approve_injected_mcp: false,
     auto_approve_agent_tools: true,
     allowed_read_roots: [],
+    approval_mode: 'allow-all',
     extra_args: [],
     extra_env: {},
   };
@@ -64,6 +68,21 @@ function readOptionalNonEmptyString(
   }
   return value;
 }
+
+const readApprovalMode = (
+  raw: Record<string, unknown>,
+  file: string,
+  prefix: string,
+): UnagentApprovalMode => {
+  const value =
+    readOptionalString(raw, 'approval_mode', file, prefix) ?? 'allow-all';
+  if (value !== 'allow-all' && value !== 'read-only' && value !== 'ask') {
+    throw new RuleViolation(
+      `dreamux config error in ${file}: ${prefix}approval_mode must be "allow-all", "read-only", or "ask"`,
+    );
+  }
+  return value;
+};
 
 export function readUnagentConfig(
   raw: Record<string, unknown>,
@@ -103,6 +122,7 @@ export function readUnagentConfig(
       file,
       prefix,
     ),
+    approval_mode: readApprovalMode(raw, file, prefix),
     extra_args: readStringArray(
       raw,
       'extra_args',

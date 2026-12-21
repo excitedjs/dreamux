@@ -70,6 +70,8 @@ export interface UnagentSessionHostOptions {
   readonly outputSchema?: JsonSchema;
   /** Extra read-only roots (e.g. downloaded attachment caches). */
   readonly allowedReadRoots?: readonly string[];
+  /** Session approval posture; allow-all mirrors Claude skip-permissions. */
+  readonly approval?: { readonly mode: 'ask' | 'read-only' | 'allow-all' };
 }
 
 export interface UnagentInitializeResult {
@@ -241,6 +243,7 @@ export class UnagentRpcClient {
       host.allowedReadRoots.length > 0
         ? { allowedReadRoots: host.allowedReadRoots }
         : {}),
+      ...(host?.approval !== undefined ? { approval: host.approval } : {}),
     });
     return this.acceptAttach('session.create', raw);
   }
@@ -268,6 +271,7 @@ export class UnagentRpcClient {
       host.allowedReadRoots.length > 0
         ? { allowedReadRoots: host.allowedReadRoots }
         : {}),
+      ...(host?.approval !== undefined ? { approval: host.approval } : {}),
     });
     return this.acceptAttach('session.resume', raw);
   }
