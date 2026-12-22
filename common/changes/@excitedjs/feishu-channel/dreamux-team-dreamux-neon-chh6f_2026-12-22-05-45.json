@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Add optional cumulative generation speed and prompt-cache hit counters on token.usage, populate them from unAgent model/usage events, and render compact tok/s and Cache % segments in Feishu COT usage summaries.",
+      "comment": "Append compact tok/s generation speed and Cache % hit rate segments to the Feishu COT token usage summary line when provided by the runtime.",
       "type": "minor",
       "packageName": "@excitedjs/feishu-channel"
     }
