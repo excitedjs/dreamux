@@ -1,8 +1,8 @@
 {
   "changes": [
     {
-      "comment": "Optimistically populate native cache counters on Codex, Claude Code, and Pi (plus native AssistantMessage.durationMs speed on Pi) and ensure Core deepFreeze freezes nested objects inside shallow-frozen provider activities.",
-      "type": "minor",
+      "comment": "Ensure platform deepFreeze recursively freezes nested objects inside shallow-frozen provider activities when sealing broadcast events.",
+      "type": "patch",
       "packageName": "@excitedjs/dreamux"
     }
   ],
