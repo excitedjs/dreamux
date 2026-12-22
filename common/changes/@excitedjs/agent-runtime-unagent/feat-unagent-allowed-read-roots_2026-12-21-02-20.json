@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Add allowed_read_roots config and pass allowedReadRoots on session.create/resume and automatically include the host cache directory (context.paths.cacheDir) so downloaded channel attachments such as Feishu images are readable outside the cwd (read-only). Paths are normalized and capped at 32 entries.",
+      "type": "minor",
+      "packageName": "@excitedjs/agent-runtime-unagent"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-unagent"
+}

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Support unAgent 0.2.0 multi-agent and detached background agents: auto-allow the exact coordination tool names (subagent, start_agent, agent_send, agent_close, background_tasks, background_task_output, background_task_kill) under the new auto_approve_agent_tools config switch (default true; false restores strict deny), keep the dreamux- MCP prefix behavior unchanged, and observe unbound background-peer turns as turn.result without settling a Dreamux submission. Document that structured image attachments still require a Dreamux neutral-contract extension. Setting auto_approve_agent_tools to false only makes the adapter reply deny to approval/requested prompts it actually receives in ask/tight modes: under allow-all the daemon raises no approvals, and under read-only upstream may auto-allow low-risk read-only tools such as an ordinary subagent before any prompt, so the adapter cannot block those specific calls via approval.respond.",
+      "type": "minor",
+      "packageName": "@excitedjs/agent-runtime-unagent"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-unagent"
+}

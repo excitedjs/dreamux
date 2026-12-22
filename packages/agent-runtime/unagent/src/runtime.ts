@@ -13,7 +13,11 @@ import type {
   AgentRuntimeSubmissionInput,
   RuntimeAdmission,
 } from '@excitedjs/dreamux-types';
-import { RuntimeStateFence, SupervisedChild } from '@excitedjs/dreamux-utils';
+import {
+  RuntimeStateFence,
+  SupervisedChild,
+  unsupportedFeatureError,
+} from '@excitedjs/dreamux-utils';
 
 import type { UnagentConfig } from './config.js';
 import {
@@ -23,7 +27,9 @@ import {
   unagentLogPath,
 } from './paths.js';
 import {
+  UNAGENT_AGENT_TOOL_NAMES,
   UnagentRpcClient,
+  type UnagentHostModelOption,
   type UnagentMcpServerOption,
   type UnagentSessionHostOptions,
 } from './rpc.js';
@@ -77,7 +83,7 @@ export function buildUnagentMcpServers(
 export function buildUnagentHostOptions(
   context: Pick<
     AgentRuntimeCreateContext<UnagentConfig>,
-    'systemPrompt' | 'mcpServers' | 'skillSources'
+    'systemPrompt' | 'mcpServers' | 'skillSources' | 'outputSchema'
   >,
 ): {
   hostOptions: UnagentSessionHostOptions | undefined;
@@ -106,17 +112,74 @@ export function buildUnagentHostOptions(
     }
   }
   const hasOptions =
-    systemPrompt !== undefined || mcpServers.length > 0 || skillDirs.length > 0;
+    systemPrompt !== undefined ||
+    mcpServers.length > 0 ||
+    skillDirs.length > 0 ||
+    context.outputSchema !== undefined;
   return {
     hostOptions: hasOptions
       ? {
           ...(systemPrompt !== undefined ? { systemPrompt } : {}),
           ...(mcpServers.length > 0 ? { mcpServers } : {}),
           ...(skillDirs.length > 0 ? { skillDirs } : {}),
+          ...(context.outputSchema !== undefined
+            ? { outputSchema: context.outputSchema }
+            : {}),
         }
       : undefined,
     injectedMcpPrefixes: mcpServers.map((server) => `${server.name}.`),
   };
+}
+
+export function buildUnagentHostModel(
+  config: Pick<UnagentConfig, 'provider' | 'model'>,
+): UnagentHostModelOption | undefined {
+  if (config.model === null) return undefined;
+  if (config.provider !== null) {
+    return { provider: config.provider, model: config.model };
+  }
+  return config.model;
+}
+
+export const MAX_ALLOWED_READ_ROOTS = 32;
+
+/**
+ * Build the session read-root allowlist: the host cache directory (which holds
+ * every dispatcher's downloaded channel attachments, e.g. Feishu
+ * feishu-attachments) plus operator-configured roots. Paths are tilde/relative
+ * resolved against the session cwd, de-duplicated, and bounded to the unAgent
+ * protocol limit of 32 entries.
+ */
+export function resolveAllowedReadRoots(options: {
+  readonly cacheDir: string;
+  readonly cwd: string;
+  readonly configRoots: readonly string[];
+  readonly env?: Parameters<typeof resolveUnagentPath>[2];
+}): string[] {
+  const { cacheDir, cwd, configRoots, env } = options;
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string): void => {
+    const trimmed = raw.trim();
+    if (trimmed === '') return;
+    const resolved = resolveUnagentPath(trimmed, cwd, env);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      roots.push(resolved);
+    }
+  };
+  add(cacheDir);
+  for (const root of configRoots) add(root);
+  if (roots.length > MAX_ALLOWED_READ_ROOTS) {
+    throw new Error(
+      'unagent allowed_read_roots must contain at most ' +
+        String(MAX_ALLOWED_READ_ROOTS) +
+        ' entries after including the host cache directory (got ' +
+        String(roots.length) +
+        '); reduce allowed_read_roots',
+    );
+  }
+  return roots;
 }
 
 export function buildUnagentDaemonArgs(
@@ -365,11 +428,35 @@ export class UnagentRuntime implements AgentRuntime {
         activeChild,
         () => unexpectedFailure,
       );
-      const { hostOptions, injectedMcpPrefixes } = buildUnagentHostOptions(
-        this.context,
-      );
+      const builtHostOptions = buildUnagentHostOptions(this.context);
+      // The host cache root contains every dispatcher's downloaded channel
+      // attachments; add it alongside operator-configured read roots.
+      const allowedReadRoots = resolveAllowedReadRoots({
+        cacheDir: this.context.paths.cacheDir(),
+        cwd: this.context.cwd,
+        configRoots: this.context.config.allowed_read_roots ?? [],
+        env,
+      });
+      const model = buildUnagentHostModel(this.context.config);
+      const reasoningEffort = this.context.config.effort ?? undefined;
+      const approval = { mode: this.context.config.approval_mode };
+      const hostOverrides: UnagentSessionHostOptions = {
+        allowedReadRoots,
+        approval,
+        ...(model !== undefined ? { model } : {}),
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      };
+      const hostOptions = builtHostOptions.hostOptions
+        ? { ...builtHostOptions.hostOptions, ...hostOverrides }
+        : hostOverrides;
+      const injectedMcpPrefixes = builtHostOptions.injectedMcpPrefixes;
       const autoApprovePrefixes = this.context.config.auto_approve_injected_mcp
         ? injectedMcpPrefixes
+        : [];
+      // unAgent >= 0.2.0 multi-agent/background coordination tools are exact
+      // kernel-bounded names; the switch lets operators restore full deny.
+      const autoApproveToolNames = this.context.config.auto_approve_agent_tools
+        ? UNAGENT_AGENT_TOOL_NAMES
         : [];
 
       let activeRpc!: UnagentRpcClient;
@@ -382,6 +469,7 @@ export class UnagentRuntime implements AgentRuntime {
           unexpectedFailure ??= error;
           this.handleUnexpectedFailure(activeChild, activeRpc, error);
         },
+        autoApproveToolNames,
       );
       activeRpc = rpc;
       this.rpc = rpc;
@@ -399,6 +487,24 @@ export class UnagentRuntime implements AgentRuntime {
       ) {
         throw new Error(
           'Connected unagent-daemon does not advertise required "session.options" capability for per-session systemPrompt/mcpServers/skillDirs injection',
+        );
+      }
+      // approval_mode and allowedReadRoots are host controls. Older daemons
+      // advertise session.options but silently ignore the approval policy,
+      // which could leave an operator-selected tight mode running under the
+      // settings.toml baseline (or allow-all with the sandbox disabled).
+      if (!init.capabilities.includes('session.hostControls')) {
+        throw new Error(
+          'Connected unagent-daemon does not advertise required "session.hostControls" capability for approval_mode/allowed_read_roots; upgrade @unagent/cli to 0.2.x or later',
+        );
+      }
+      if (
+        this.context.outputSchema !== undefined &&
+        !init.capabilities.includes('turn.outputSchema')
+      ) {
+        throw unsupportedFeatureError(
+          'outputSchema',
+          'Connected unagent-daemon does not advertise "turn.outputSchema"; upgrade unAgent to 0.1.8 or later for structured outputSchema support',
         );
       }
 

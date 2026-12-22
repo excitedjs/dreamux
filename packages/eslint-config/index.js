@@ -130,6 +130,8 @@ const PROVIDER_PACKAGES_BAN = {
     '@excitedjs/agent-runtime-codex/*',
     '@excitedjs/agent-runtime-claude-code',
     '@excitedjs/agent-runtime-claude-code/*',
+    '@excitedjs/agent-runtime-unagent',
+    '@excitedjs/agent-runtime-unagent/*',
     '@excitedjs/feishu-channel',
     '@excitedjs/feishu-channel/*',
     '@excitedjs/feishu-transport',

@@ -3,7 +3,6 @@ import type {
   AgentRuntimeCreateContext,
   AgentRuntimeProvider,
 } from '@excitedjs/dreamux-types';
-import { unsupportedFeatureError } from '@excitedjs/dreamux-utils';
 
 import { readUnagentRecentActivity } from './activity-reader.js';
 import {
@@ -39,12 +38,8 @@ export function createUnagentAgentRuntimeProvider(): AgentRuntimeProvider<Unagen
     async createRuntime(
       context: AgentRuntimeCreateContext<UnagentConfig>,
     ): Promise<AgentRuntime> {
-      if (context.outputSchema !== undefined) {
-        throw unsupportedFeatureError(
-          'outputSchema',
-          'unAgent runtime does not support native structured outputSchema constraints',
-        );
-      }
+      // outputSchema is capability-gated after initialize() in UnagentRuntime.start():
+      // older daemons without turn.outputSchema reject with unsupportedFeatureError then.
       return new UnagentRuntime(context);
     },
   };

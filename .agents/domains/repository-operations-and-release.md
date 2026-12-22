@@ -336,8 +336,8 @@ using current production owners and test-owned doubles where needed. Do not
 reintroduce a dormant public construction override merely to reproduce deleted
 test wiring. A new double belongs in `tests/`, not a published package export.
 
-`builtin:codex`, `builtin:claude-code`, and `builtin:feishu` load whether or
-not `plugins[]` lists them. `builtin:bootstrap` is imported only when
+`builtin:codex`, `builtin:claude-code`, `builtin:unagent`, and
+`builtin:feishu` load whether or not `plugins[]` lists them. `builtin:bootstrap` is imported only when
 `plugins[]` lists it, from `@excitedjs/dreamux-plugin-bootstrap` under
 `/packages/plugins/`. It is published (`shouldPublish: true` in `rush.json`)
 and listed in `@excitedjs/dreamux`'s `dependencies`, so installed builds can

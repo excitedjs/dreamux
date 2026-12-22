@@ -110,6 +110,14 @@ function installModules(modules: PluginModuleImporter) {
         },
       }),
     },
+    '@excitedjs/agent-runtime-unagent': {
+      createUnagentPlugin: () => ({
+        name: 'unagent',
+        contribute(host: ContributeHost) {
+          host.agentRuntimeProviders.contribute('unagent', fakeRuntimeProvider);
+        },
+      }),
+    },
     [FEISHU_PACKAGE]: { default: fakeFeishu() },
     ...modules,
   };
@@ -205,6 +213,7 @@ describe('loadPlugins', () => {
       ['feishu', 'always-loaded "builtin:feishu"'],
       ['codex', 'always-loaded "builtin:codex"'],
       ['claude-code', 'always-loaded "builtin:claude-code"'],
+      ['unagent', 'always-loaded "builtin:unagent"'],
       ['bootstrap', 'plugins[0] ("builtin:bootstrap")'],
       ['acme', 'plugins[1] ("npm:@acme/x#make")'],
     ]);
@@ -586,6 +595,7 @@ describe('startPlugins', () => {
       feishu: [],
       codex: [],
       'claude-code': [],
+      unagent: [],
       acme: [],
       beta: ['acme'],
     });
@@ -786,6 +796,7 @@ describe('plugins[] through loadConfig', () => {
       ['feishu', undefined],
       ['codex', undefined],
       ['claude-code', undefined],
+      ['unagent', undefined],
       ['acme', { size: 2 }],
     ]);
   });

@@ -38,7 +38,7 @@ the rush path only.
 | `@excitedjs/agent-runtime-claude-code` | `/packages/agent-runtime/claude-code/` | always-loaded built-in Claude Code plugin: contributes the Agent Runtime provider behind `builtin:claude-code` |
 | `@excitedjs/agent-runtime-antigravity` | `/packages/agent-runtime/antigravity/` | external Antigravity CLI provider: config-selected native tmux or resident ACP v1 behind `npm:@excitedjs/agent-runtime-antigravity` |
 | `@excitedjs/agent-runtime-pi` | `/packages/agent-runtime/pi/` | external Pi CLI provider: resident `pi --mode rpc` subprocess behind `npm:@excitedjs/agent-runtime-pi` |
-| `@excitedjs/agent-runtime-unagent` | `/packages/agent-runtime/unagent/` | external unAgent headless daemon provider: dedicated `unagent-daemon` JSON-RPC 2.0 subprocess behind `npm:@excitedjs/agent-runtime-unagent` |
+| `@excitedjs/agent-runtime-unagent` | `/packages/agent-runtime/unagent/` | always-loaded built-in unAgent plugin: contributes the Agent Runtime provider behind `builtin:unagent`; drives a dedicated `unagent-daemon` JSON-RPC 2.0 subprocess and supports session resume, steer delivery, and `outputSchema` (unAgent daemon >= 0.2.2) |
 | `@excitedjs/feishu-transport` | `/packages/channel/feishu-transport/` | platform-I/O core; **sole** importer of `@larksuiteoapi/node-sdk` |
 | `@excitedjs/feishu-channel` | `/packages/channel/feishu-channel/` | always-loaded built-in Feishu plugin: contributes the Channel provider behind `builtin:feishu` and publishes the Feishu extension api |
 | `@excitedjs/dreamux-plugin-bootstrap` | `/packages/plugins/bootstrap/` | built-in opt-in bootstrap plugin behind `builtin:bootstrap` (bundled with `@excitedjs/dreamux`): Dispatcher-only profile and personal Markdown memory files from the Dispatcher cwd's `.workspace/` (`identity.md`, `user.md`, optional `memory.md`) |
@@ -68,10 +68,11 @@ Owner for install/build/test, change files, and release:
 
 ## Provider Seams
 
-Two seams, three built-in providers resolved through one registry/catalog
-shape: `builtin:codex`, `builtin:claude-code`, and `builtin:feishu` are each
-contributed into the same registry by their own always-loaded plugin, before
-an operator-configured `npm:` provider or plugin loads into it:
+Two seams, four always-loaded built-in providers resolved through one registry/catalog
+shape: `builtin:codex`, `builtin:claude-code`, `builtin:unagent`, and
+`builtin:feishu` are each contributed into the same registry by their own
+always-loaded plugin, before an operator-configured `npm:` provider or plugin
+loads into it:
 
 - **Agent Runtime** — a provider factory creates a runtime handle with
   `start` / `submit({ text, trigger? })` / `stop`; provider-private session state crosses

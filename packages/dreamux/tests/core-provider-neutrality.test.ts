@@ -70,7 +70,8 @@ describe('core provider-id / channel-id neutrality', () => {
     // provider-id product branch the cell targets (e.g. `if (ref.raw ===
     // 'builtin:feishu')`). Scan for the composite form separately so that
     // bypass vector is closed too.
-    const compositePattern = /['"]builtin:(codex|claude-code|feishu)['"]/;
+    const compositePattern =
+      /['"]builtin:(codex|claude-code|unagent|feishu)['"]/;
     const offenders = allCoreFiles.filter((file) =>
       compositePattern.test(stripComments(readFileSync(file, 'utf8'))),
     );

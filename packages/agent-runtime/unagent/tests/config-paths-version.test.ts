@@ -6,11 +6,7 @@ import type {
   AgentRuntimeCreateContext,
   AgentRuntimeLogger,
 } from '@excitedjs/dreamux-types';
-import {
-  ActivityError,
-  isUnsupportedFeatureError,
-  RuleViolation,
-} from '@excitedjs/dreamux-utils';
+import { ActivityError, RuleViolation } from '@excitedjs/dreamux-utils';
 
 import {
   DEFAULT_UNAGENT_BIN,
@@ -28,6 +24,7 @@ import {
 import { createUnagentAgentRuntimeProvider } from '../src/provider.js';
 import {
   buildUnagentDaemonArgs,
+  buildUnagentHostModel,
   buildUnagentHostOptions,
   buildUnagentMcpServers,
 } from '../src/runtime.js';
@@ -43,17 +40,30 @@ const silentLogger: AgentRuntimeLogger = {
 };
 
 describe('config, paths, version, and provider contracts', () => {
-  it('parses defaults with least-privilege auto_approve_injected_mcp=false', () => {
+  it('parses defaults with least-privilege MCP opt-in and agent-tool allow on', () => {
     const cfg = readUnagentConfig({}, 'config.json', 'agent.config.');
     expect(cfg).toEqual({
       bin: DEFAULT_UNAGENT_BIN,
+      provider: null,
+      model: null,
+      effort: null,
       data_dir: null,
       settings: null,
       profile: null,
       auto_approve_injected_mcp: false,
+      auto_approve_agent_tools: true,
+      allowed_read_roots: [],
+      approval_mode: 'allow-all',
       extra_args: [],
       extra_env: {},
     });
+    expect(
+      readUnagentConfig(
+        { auto_approve_agent_tools: false },
+        'config.json',
+        'agent.config.',
+      ).auto_approve_agent_tools,
+    ).toBe(false);
   });
 
   it('rejects empty bin or optional path strings and non-boolean opt-in flag', () => {
@@ -66,6 +76,13 @@ describe('config, paths, version, and provider contracts', () => {
     expect(() =>
       readUnagentConfig(
         { auto_approve_injected_mcp: 'yes' },
+        'config.json',
+        'a.',
+      ),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig(
+        { auto_approve_agent_tools: 'yes' },
         'config.json',
         'a.',
       ),
@@ -222,7 +239,7 @@ describe('config, paths, version, and provider contracts', () => {
     ]);
   });
 
-  it('fails loudly when outputSchema is requested', async () => {
+  it('does not reject outputSchema at creation; capability gating happens at start', async () => {
     const provider = createUnagentAgentRuntimeProvider();
     const ctx = {
       identity: { runtimeId: 'r1', sessionId: null },
@@ -242,9 +259,93 @@ describe('config, paths, version, and provider contracts', () => {
       logger: silentLogger,
     } as AgentRuntimeCreateContext<ReturnType<typeof defaultUnagentConfig>>;
 
-    const err = await provider
-      .createRuntime(ctx)
-      .catch((cause: unknown) => cause);
-    expect(isUnsupportedFeatureError(err, 'outputSchema')).toBe(true);
+    const runtime = await provider.createRuntime(ctx);
+    expect(runtime).toBeTruthy();
+    expect(typeof runtime.start).toBe('function');
+  });
+});
+
+describe('approval_mode', () => {
+  it('defaults to allow-all to match Claude/Codex unattended yolo posture', () => {
+    expect(defaultUnagentConfig().approval_mode).toBe('allow-all');
+  });
+
+  it('accepts ask, read-only, and allow-all', () => {
+    for (const mode of ['ask', 'read-only', 'allow-all'] as const) {
+      expect(
+        readUnagentConfig({ approval_mode: mode }, 't.toml', '').approval_mode,
+      ).toBe(mode);
+    }
+  });
+
+  it('rejects unknown modes', () => {
+    expect(() =>
+      readUnagentConfig({ approval_mode: 'yolo' }, 't.toml', ''),
+    ).toThrow(RuleViolation);
+  });
+});
+
+describe('provider, model, and effort config', () => {
+  it('defaults provider, model, and effort to null', () => {
+    const cfg = defaultUnagentConfig();
+    expect(cfg.provider).toBeNull();
+    expect(cfg.model).toBeNull();
+    expect(cfg.effort).toBeNull();
+  });
+
+  it('accepts model alone, provider + model, and effort alone', () => {
+    const modelOnly = readUnagentConfig(
+      { model: 'my-model' },
+      'config.json',
+      'a.',
+    );
+    expect(modelOnly.provider).toBeNull();
+    expect(modelOnly.model).toBe('my-model');
+    expect(modelOnly.effort).toBeNull();
+    expect(buildUnagentHostModel(modelOnly)).toBe('my-model');
+
+    const crossProvider = readUnagentConfig(
+      { provider: 'openai', model: 'gpt-5.4', effort: 'high' },
+      'config.json',
+      'a.',
+    );
+    expect(crossProvider.provider).toBe('openai');
+    expect(crossProvider.model).toBe('gpt-5.4');
+    expect(crossProvider.effort).toBe('high');
+    expect(buildUnagentHostModel(crossProvider)).toEqual({
+      provider: 'openai',
+      model: 'gpt-5.4',
+    });
+
+    const effortOnly = readUnagentConfig(
+      { effort: 'medium' },
+      'config.json',
+      'a.',
+    );
+    expect(effortOnly.provider).toBeNull();
+    expect(effortOnly.model).toBeNull();
+    expect(effortOnly.effort).toBe('medium');
+    expect(buildUnagentHostModel(effortOnly)).toBeUndefined();
+  });
+
+  it('rejects provider without model, empty strings, and over-length values', () => {
+    expect(() =>
+      readUnagentConfig({ provider: 'openai' }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ provider: '  ', model: 'm' }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ model: '   ' }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ effort: '' }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ model: 'x'.repeat(129) }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
+    expect(() =>
+      readUnagentConfig({ effort: 'x'.repeat(65) }, 'config.json', 'a.'),
+    ).toThrow(RuleViolation);
   });
 });

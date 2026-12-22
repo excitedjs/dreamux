@@ -177,6 +177,22 @@ export class UnagentLiveActivity {
       tokens !== null && Number.isFinite(tokens) && tokens > 0 ? tokens : null;
   }
 
+  /** Report a completed context compaction as a live-only marker. */
+  handleCompact(params: unknown): void {
+    if (!isRecord(params)) return;
+    const progress = params['progress'];
+    // progress runs start -> summarizing -> done|skipped|failed; only done
+    // means the context was actually compacted.
+    if (!isRecord(progress) || progress['phase'] !== 'done') return;
+    const turnId =
+      typeof params['turnId'] === 'string' ? params['turnId'] : 'compact';
+    this.events({
+      kind: 'context.compacted',
+      id: turnId,
+      occurredAt: Date.now(),
+    });
+  }
+
   seedUsageFromEvents(replayed: readonly unknown[]): void {
     for (const raw of replayed) {
       if (!isRecord(raw) || raw['type'] !== 'model/usage') continue;
@@ -260,13 +276,16 @@ export class UnagentLiveActivity {
 
     if (type === 'model/message' && event['partial'] !== true) {
       const text = extractUnagentAssistantText(event['message']);
-      if (text !== null) {
-        // Upstream AssistantMessage has no native message id; use a monotonic
-        // process-local display id per the neutral Activity contract.
+      // assistant.message is a complete-message activity (matching Claude Code,
+      // Codex and Pi); Feishu opens a START/CONTENT/END group per event and does
+      // not coalesce by id. Emit once per completed model message with a
+      // monotonic id so multi-step tool loops never reuse an id. session.delta
+      // is intentionally ignored until Dreamux defines a streaming-text contract.
+      if (text !== null && text.trim() !== '') {
         this.messageSeq += 1;
         this.events({
           kind: 'assistant.message',
-          id: `unagent-msg-${this.messageSeq}`,
+          id: 'unagent-msg-' + this.messageSeq,
           occurredAt,
           text,
         });

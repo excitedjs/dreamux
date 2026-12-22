@@ -74,6 +74,10 @@ export const BUILTIN_PLUGIN_PACKAGES: Readonly<
     package: '@excitedjs/agent-runtime-claude-code',
     export: 'createClaudeCodePlugin',
   },
+  unagent: {
+    package: '@excitedjs/agent-runtime-unagent',
+    export: 'createUnagentPlugin',
+  },
 };
 
 /** Plugins loaded whether or not `plugins[]` lists them. */
@@ -81,6 +85,7 @@ export const ALWAYS_LOADED_PLUGIN_REFS: readonly string[] = [
   'builtin:feishu',
   'builtin:codex',
   'builtin:claude-code',
+  'builtin:unagent',
 ];
 
 /** The two fields a plugin-contributed registration names: id and kind. */

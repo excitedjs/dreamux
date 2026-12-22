@@ -6,6 +6,7 @@ import type {
   AgentRuntimeInterruptOutcome,
   AgentRuntimeSubmissionInput,
   DreamuxLogger,
+  JsonSchema,
   RuntimeAdmission,
   RuntimeCompletion,
   RuntimeSubmissionSettlement,
@@ -15,8 +16,42 @@ import {
   extractUnagentAssistantText,
   UnagentLiveActivity,
 } from './activity-live.js';
+import {
+  restoreActiveTurn,
+  type ActiveTurn,
+  type PendingSubmission,
+} from './turn-state.js';
+import { PromptResponder } from './prompt-responder.js';
 
 export const UNAGENT_PROTOCOL_VERSION = 1;
+
+/**
+ * Exact tool names of unAgent's multi-agent and detached background-task
+ * coordination family (shipped in unAgent 0.2.0). These are kernel-bounded
+ * orchestration primitives (depth/concurrency caps) and never execute OS
+ * commands themselves; the child agents they spawn still go through the
+ * regular approval policy for shell/file/network tools.
+ */
+export const UNAGENT_AGENT_TOOL_NAMES: readonly string[] = [
+  'subagent',
+  'start_agent',
+  'agent_send',
+  'agent_close',
+  'background_tasks',
+  'background_task_output',
+  'background_task_kill',
+];
+
+/**
+ * Maps Dreamux's neutral submission trigger to unAgent's delivery mode
+ * (mirrors the Pi provider): a human speaker (or an unlabeled submission)
+ * outranks the running work and steers it; scheduled/completion/agent-task/
+ * system news waits for the next turn (`followUp`).
+ */
+export const deliveryForTrigger = (
+  trigger: AgentRuntimeSubmissionInput['trigger'],
+): 'steer' | 'followUp' =>
+  trigger === undefined || trigger === 'user' ? 'steer' : 'followUp';
 
 export interface UnagentSystemPromptOption {
   readonly replace?: string;
@@ -33,10 +68,27 @@ export interface UnagentMcpServerOption {
   };
 }
 
+export type UnagentHostModelOption =
+  | string
+  | {
+      readonly provider: string;
+      readonly model: string;
+    };
+
 export interface UnagentSessionHostOptions {
   readonly systemPrompt?: UnagentSystemPromptOption;
   readonly mcpServers?: readonly UnagentMcpServerOption[];
   readonly skillDirs?: readonly string[];
+  /** Optional launch model override (`string` choice name or `{ provider, model }`). */
+  readonly model?: UnagentHostModelOption;
+  /** Optional launch reasoning effort override. */
+  readonly reasoningEffort?: string;
+  /** Session-bound JSON Schema for the final assistant output (issue #5). */
+  readonly outputSchema?: JsonSchema;
+  /** Extra read-only roots (e.g. downloaded attachment caches). */
+  readonly allowedReadRoots?: readonly string[];
+  /** Session approval posture; allow-all mirrors Claude skip-permissions. */
+  readonly approval?: { readonly mode: 'ask' | 'read-only' | 'allow-all' };
 }
 
 export interface UnagentInitializeResult {
@@ -58,17 +110,6 @@ interface PendingRequest {
   readonly method: string;
   readonly resolve: (result: unknown) => void;
   readonly reject: (error: Error) => void;
-}
-
-interface PendingSubmission {
-  readonly settle: (settlement: RuntimeSubmissionSettlement) => void;
-}
-
-interface ActiveTurn {
-  readonly turnId: string;
-  readonly inputIds: Set<string>;
-  readonly submissions: PendingSubmission[];
-  lastAssistantText: string | null;
 }
 
 interface Deferred<T> {
@@ -107,6 +148,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function serializeHostOptions(
+  host?: UnagentSessionHostOptions,
+): Record<string, unknown> {
+  if (host === undefined) return {};
+  return {
+    ...(host.systemPrompt !== undefined
+      ? { systemPrompt: host.systemPrompt }
+      : {}),
+    ...(host.mcpServers !== undefined && host.mcpServers.length > 0
+      ? { mcpServers: host.mcpServers }
+      : {}),
+    ...(host.skillDirs !== undefined && host.skillDirs.length > 0
+      ? { skillDirs: host.skillDirs }
+      : {}),
+    ...(host.outputSchema !== undefined
+      ? { outputSchema: host.outputSchema }
+      : {}),
+    ...(host.model !== undefined ? { model: host.model } : {}),
+    ...(host.reasoningEffort !== undefined
+      ? { reasoningEffort: host.reasoningEffort }
+      : {}),
+    ...(host.allowedReadRoots !== undefined && host.allowedReadRoots.length > 0
+      ? { allowedReadRoots: host.allowedReadRoots }
+      : {}),
+    ...(host.approval !== undefined ? { approval: host.approval } : {}),
+  };
+}
+
 const MAX_RECENT_SETTLED_INPUTS = 64;
 
 /**
@@ -121,6 +190,7 @@ const MAX_RECENT_SETTLED_INPUTS = 64;
 export class UnagentRpcClient {
   private readonly decoder = new StringDecoder('utf8');
   private readonly activity: UnagentLiveActivity;
+  private readonly prompts: PromptResponder;
   private readonly pendingRequests = new Map<number, PendingRequest>();
   private readonly pendingByInputId = new Map<string, PendingSubmission>();
   private readonly recentSettled = new Map<
@@ -134,6 +204,8 @@ export class UnagentRpcClient {
   private activeTurn: ActiveTurn | null = null;
   private admissionChain: Promise<void> = Promise.resolve();
   private closed = false;
+  /** Daemon advertised mid-turn steer (`turn.steer`, or the earlier `session.steer`). */
+  private steerSupported = false;
 
   constructor(
     private readonly socket: Socket,
@@ -142,8 +214,15 @@ export class UnagentRpcClient {
     private readonly autoApproveToolPrefixes: readonly string[],
     private readonly onFatalTransportError: (error: Error) => void = () =>
       undefined,
+    private readonly autoApproveToolNames: readonly string[] = [],
   ) {
     this.activity = new UnagentLiveActivity(events);
+    this.prompts = new PromptResponder({
+      request: (method, params) => this.request(method, params),
+      autoApproveToolNames: this.autoApproveToolNames,
+      autoApproveToolPrefixes: this.autoApproveToolPrefixes,
+      logger,
+    });
     this.socket.on('data', this.onData);
     this.socket.on('error', this.onSocketError);
     this.socket.on('close', this.onSocketClose);
@@ -167,6 +246,9 @@ export class UnagentRpcClient {
           (item): item is string => typeof item === 'string',
         )
       : [];
+    this.steerSupported =
+      capabilities.includes('turn.steer') ||
+      capabilities.includes('session.steer');
     const server = isRecord(raw['server']) ? raw['server'] : null;
     const serverVersion =
       server !== null && typeof server['version'] === 'string'
@@ -186,17 +268,9 @@ export class UnagentRpcClient {
   ): Promise<UnagentAttachResult> {
     const raw = await this.request('session.create', {
       cwd,
-      ...(host?.systemPrompt !== undefined
-        ? { systemPrompt: host.systemPrompt }
-        : {}),
-      ...(host?.mcpServers !== undefined && host.mcpServers.length > 0
-        ? { mcpServers: host.mcpServers }
-        : {}),
-      ...(host?.skillDirs !== undefined && host.skillDirs.length > 0
-        ? { skillDirs: host.skillDirs }
-        : {}),
+      ...serializeHostOptions(host),
     });
-    return this.acceptAttach('session.create', raw);
+    return this.parseAttach('session.create', raw);
   }
 
   async resumeSession(
@@ -206,17 +280,9 @@ export class UnagentRpcClient {
     const raw = await this.request('session.resume', {
       sessionId,
       afterSeq: 0,
-      ...(host?.systemPrompt !== undefined
-        ? { systemPrompt: host.systemPrompt }
-        : {}),
-      ...(host?.mcpServers !== undefined && host.mcpServers.length > 0
-        ? { mcpServers: host.mcpServers }
-        : {}),
-      ...(host?.skillDirs !== undefined && host.skillDirs.length > 0
-        ? { skillDirs: host.skillDirs }
-        : {}),
+      ...serializeHostOptions(host),
     });
-    return this.acceptAttach('session.resume', raw);
+    return this.parseAttach('session.resume', raw);
   }
 
   submit(input: AgentRuntimeSubmissionInput): Promise<RuntimeAdmission> {
@@ -225,9 +291,13 @@ export class UnagentRpcClient {
         return { status: 'stopped' };
       }
       try {
+        const delivery = deliveryForTrigger(input.trigger);
         const raw = await this.request('turn.submit', {
           sessionId: this.sessionId,
           text: input.text,
+          // Older daemons lack the capability: omit delivery so the daemon
+          // keeps its default followUp queue-batching behavior.
+          ...(this.steerSupported ? { delivery } : {}),
         });
         if (
           !isRecord(raw) ||
@@ -318,7 +388,7 @@ export class UnagentRpcClient {
     }
   }
 
-  private acceptAttach(method: string, raw: unknown): UnagentAttachResult {
+  private parseAttach(method: string, raw: unknown): UnagentAttachResult {
     if (
       !isRecord(raw) ||
       typeof raw['sessionId'] !== 'string' ||
@@ -341,12 +411,22 @@ export class UnagentRpcClient {
         ? info['contextLimit']
         : null;
     const events = Array.isArray(raw['events']) ? raw['events'] : [];
-
-    this.sessionId = sessionId;
-    this.lastSeenSeq = lastSeq;
-    this.activity.setContextWindow(contextLimit);
-    this.activity.seedUsageFromEvents(events);
     return { sessionId, lastSeq, state, contextLimit, events };
+  }
+
+  private applyAttach(attach: UnagentAttachResult): void {
+    this.sessionId = attach.sessionId;
+    this.lastSeenSeq = attach.lastSeq;
+    this.activeTurn = restoreActiveTurn(attach.events, attach.state);
+    this.activity.setContextWindow(attach.contextLimit);
+    this.activity.seedUsageFromEvents(attach.events);
+  }
+
+  /** Parse and apply an attach result (also used by focused client tests). */
+  acceptAttach(method: string, raw: unknown): UnagentAttachResult {
+    const attach = this.parseAttach(method, raw);
+    this.applyAttach(attach);
+    return attach;
   }
 
   private serializeAdmission<T>(task: () => Promise<T>): Promise<T> {
@@ -473,17 +553,37 @@ export class UnagentRpcClient {
       pending.reject(new RpcRemoteError(message, code, kind));
       return;
     }
+    if (
+      pending.method === 'session.create' ||
+      pending.method === 'session.resume'
+    ) {
+      try {
+        this.applyAttach(this.parseAttach(pending.method, frame['result']));
+      } catch (error) {
+        pending.reject(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        return;
+      }
+    }
     pending.resolve(frame['result']);
   }
 
   private handleNotification(method: string, params: unknown): void {
-    // Private reasoning streams and incremental text deltas are never
-    // forwarded as progress or final response text.
-    if (
-      method === 'session.reasoning' ||
-      method === 'session.delta' ||
-      method === 'session.compact'
-    ) {
+    // Private reasoning streams are never forwarded.
+    if (method === 'session.reasoning') return;
+    if (method === 'session.compact') {
+      if (!isRecord(params)) return;
+      if (this.sessionId !== null && params['sessionId'] !== this.sessionId)
+        return;
+      this.activity.handleCompact(params);
+      return;
+    }
+    // session.delta is intentionally ignored: assistant.message is a complete
+    // activity block and emitting a snapshot per cumulative delta floods card
+    // consumers until Dreamux defines a neutral streaming-text contract.
+    if (method === 'agent.event') {
+      this.prompts.handleAgentEvent(params, this.sessionId);
       return;
     }
     if (method !== 'session.event' || !isRecord(params)) return;
@@ -533,13 +633,50 @@ export class UnagentRpcClient {
       return;
     }
 
+    if (type === 'turn/steered') {
+      // A steer is injected into the already-active turn via its own event
+      // (it is not part of turn/started.inputIds). Fold the ids into the active
+      // turn so the shared turn/completed settles the steer submission too.
+      // Adding to inputIds also covers the fast-event race where turn/steered
+      // is processed before submit() binds its pending submission: the
+      // post-ACK binding then attaches directly via activeTurn.inputIds.
+      const steeredIds = Array.isArray(event['inputIds'])
+        ? event['inputIds'].filter(
+            (id): id is string => typeof id === 'string' && id !== '',
+          )
+        : [];
+      // A resumed/snapshot turn can have state 'running' without a replayed
+      // turn/started; lazily open the turn slot so the steer submission binds
+      // and settles on turn/completed instead of hanging.
+      if (this.activeTurn === null) {
+        const turnId =
+          typeof event['turnId'] === 'string' ? event['turnId'] : 'resumed';
+        this.activeTurn = {
+          turnId,
+          inputIds: new Set<string>(),
+          submissions: [],
+          lastAssistantText: null,
+        };
+      }
+      for (const inputId of steeredIds) {
+        this.activeTurn.inputIds.add(inputId);
+        const pending = this.pendingByInputId.get(inputId);
+        if (pending !== undefined) {
+          this.pendingByInputId.delete(inputId);
+          this.activeTurn.submissions.push(pending);
+        }
+      }
+      // Fall through to activity forwarding below; turn/steered is not a
+      // terminal event.
+    }
+
     if (type === 'approval/requested') {
-      this.handleApprovalRequested(event);
+      this.prompts.handleApproval(event, this.sessionId);
       return;
     }
 
     if (type === 'user-input/requested') {
-      this.handleUserInputRequested(event);
+      this.prompts.handleUserInput(event, this.sessionId);
       return;
     }
 
@@ -557,53 +694,6 @@ export class UnagentRpcClient {
     }
   }
 
-  private handleApprovalRequested(event: Record<string, unknown>): void {
-    if (this.sessionId === null) return;
-    const requestId = event['requestId'];
-    const toolName = event['name'];
-    if (typeof requestId !== 'string' || typeof toolName !== 'string') return;
-
-    const allowed = this.autoApproveToolPrefixes.some((prefix) =>
-      toolName.startsWith(prefix),
-    );
-    const decision = allowed ? 'allow' : 'deny';
-    void this.request('approval.respond', {
-      sessionId: this.sessionId,
-      requestId,
-      decision,
-      scope: 'once',
-    }).catch((error: unknown) => {
-      if (
-        error instanceof RpcRemoteError &&
-        error.kind === 'approval_not_pending'
-      ) {
-        // Read-only tools auto-resolve synchronously in unAgent's pipeline
-        // before a client response arrives; this is expected.
-        return;
-      }
-      this.logger.warn(
-        { error, requestId, toolName, decision },
-        'failed answering unAgent approval/requested',
-      );
-    });
-  }
-
-  private handleUserInputRequested(event: Record<string, unknown>): void {
-    if (this.sessionId === null) return;
-    const requestId = event['requestId'];
-    if (typeof requestId !== 'string') return;
-    void this.request('userInput.respond', {
-      sessionId: this.sessionId,
-      requestId,
-      decision: { outcome: 'cancelled', reason: 'unavailable' },
-    }).catch((error: unknown) => {
-      this.logger.warn(
-        { error, requestId },
-        'failed cancelling unAgent user-input/requested',
-      );
-    });
-  }
-
   private handleTurnCompleted(
     event: Record<string, unknown>,
     occurredAt: number,
@@ -617,11 +707,22 @@ export class UnagentRpcClient {
     const outcome = isRecord(event['outcome']) ? event['outcome'] : null;
     const status = outcome?.['status'];
 
+    // Structured-output turns carry the AJV-validated value on outcome.output
+    // (unAgent >= 0.2.2) and there is no resultText field on turn/completed.
+    // Serialize the validated value canonically so Dreamux Workflow JSON.parse
+    // never sees Markdown fences or surrounding prose.
+    const hasStructuredOutput =
+      outcome !== null &&
+      Object.prototype.hasOwnProperty.call(outcome, 'output');
+    const resultText: string | null = hasStructuredOutput
+      ? JSON.stringify(outcome!['output'])
+      : (turn?.lastAssistantText ?? null);
+
     if (status === 'completed') {
       this.activity.flushTurnUsage(turnId, occurredAt);
       const completion: RuntimeCompletion = {
         status: 'completed',
-        resultText: turn?.lastAssistantText ?? null,
+        resultText,
       };
       this.events({ kind: 'turn.result', completion });
       this.activity.emitTurnEnded('completed', null, occurredAt);

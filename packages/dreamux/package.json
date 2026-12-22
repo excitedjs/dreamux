@@ -39,6 +39,7 @@
   "dependencies": {
     "@excitedjs/agent-runtime-claude-code": "workspace:*",
     "@excitedjs/agent-runtime-codex": "workspace:*",
+    "@excitedjs/agent-runtime-unagent": "workspace:*",
     "@excitedjs/dreamux-plugin-bootstrap": "workspace:*",
     "@excitedjs/dreamux-types": "workspace:*",
     "@excitedjs/dreamux-utils": "workspace:*",
