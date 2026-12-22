@@ -676,7 +676,7 @@ export class AcpRuntime implements AgentRuntime {
     this.context.events({
       kind: 'turn.ended',
       occurredAt: Date.now(),
-      status: 'interrupted',
+      status: 'failed',
       reason: error.message,
     });
     this.connection?.close(error);

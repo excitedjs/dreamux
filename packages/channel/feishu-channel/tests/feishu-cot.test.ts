@@ -233,6 +233,7 @@ describe.each([LEADER, DISPATCHER])(
       await settle();
       expect(cot.cards).toHaveLength(1);
       expect(cotTerminal(cot.cards[0]!)).toBe('done');
+      expect(cot.cards[0]!.completeCalls).toEqual([]);
 
       // The anchor still stands, but nothing is open. A terminal has nothing to
       // finish, so it produces no card at all — not even one opened to close.
@@ -260,6 +261,8 @@ describe.each([LEADER, DISPATCHER])(
       await settle();
 
       expect(cotTerminal(cot.cards[0]!)).toBe('interrupted');
+      expect(cot.cards[0]!.completedReason).toBeNull();
+      expect(cot.cards[0]!.completeCalls).toEqual([]);
       await closeWithin(adapter);
     });
 
@@ -268,16 +271,25 @@ describe.each([LEADER, DISPATCHER])(
       submitInbound(adapter, recipient, 'turn-1', anchorAt('oc_home', 'om_1'));
       await settle();
 
+      cot.stallNextAppendMs = 20;
       adapter.handle(nativeEnd(recipient, 'failed'));
       await settle();
 
-      // AG-UI puts the failure terminal in its own event: a `RUN_FINISHED`
-      // carrying `failed` renders as completed in the Feishu client, exactly
-      // like a nonsense status, so a failed turn must not use one.
+      // AG-UI puts the failure terminal in its own event, and Feishu also
+      // requires `completeCot(error)` strictly after `appendCot(RUN_ERROR)`
+      // resolves to transition the rendered card to 任务失败.
       const card = cot.cards[0]!;
       expect(cotTerminal(card)).toBe('error');
       expect(card.events.at(-1)?.eventType).toBe('RUN_ERROR');
       expect(cotTerminalCount(card)).toBe(1);
+      expect(card.completedReason).toBe('error');
+      expect(card.completeCalls).toEqual([
+        {
+          messageId: card.messageId,
+          reason: 'error',
+          eventsBeforeComplete: card.events.length,
+        },
+      ]);
       // `code` alone: the client renders its own failure line and never the
       // supplied `message`, so nothing is sent in it.
       expect(card.events.at(-1)?.content).toEqual({ code: 'RUN_FAILED' });
@@ -285,6 +297,44 @@ describe.each([LEADER, DISPATCHER])(
       // Already ended: the session close that follows adds no second terminal.
       await closeWithin(adapter);
       expect(cotTerminalCount(card)).toBe(1);
+      expect(card.completeCalls).toHaveLength(1);
+    });
+
+    it('calls completeCot(error) after RUN_ERROR when a pending failed card is quarantined before flush', async () => {
+      if (recipient.teamName === null) return;
+      let mode: 'standard' | 'off' = 'standard';
+      const cot = createFakeCotClient();
+      const adapter = new FeishuCotAdapter({
+        dispatcherId: 'disp-cot',
+        channelId: 'chan-cot',
+        log: silentLog,
+        cotClient: cot,
+        lifecycle: createFeishuLifecycle(),
+        cotReasoning: false,
+        teamCotMode: () => mode,
+      });
+      submitInbound(adapter, recipient, 'turn-1', anchorAt('oc_home', 'om_1'));
+      await settle();
+
+      // Queue a failed terminal while the 500ms pacing window is active, then
+      // disable COT before the flush runs so the presentation quarantines with
+      // `terminalIntent === 'failed'`.
+      adapter.handle(nativeEnd(recipient, 'failed', 'upstream 429'));
+      mode = 'off';
+      cot.stallNextAppendMs = 20;
+      await settle();
+
+      const card = cot.cards[0]!;
+      expect(cotTerminal(card)).toBe('error');
+      expect(card.events.at(-1)?.eventType).toBe('RUN_ERROR');
+      expect(card.completeCalls).toEqual([
+        {
+          messageId: card.messageId,
+          reason: 'error',
+          eventsBeforeComplete: card.events.length,
+        },
+      ]);
+      await closeWithin(adapter);
     });
 
     it('shows a tool row and its result on the open card', async () => {

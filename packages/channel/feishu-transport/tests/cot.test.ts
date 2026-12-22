@@ -185,13 +185,41 @@ describe('appendCot', () => {
       {
         event_type: 'TEXT_MESSAGE_START',
         content: '{"messageId":"evt-1","role":"assistant"}',
-        timestamp: 1_700_000_000_500,
+        timestamp: 1_700_000_000_501,
       },
     ]);
     expect(JSON.parse(events[0]?.content ?? 'null')).toEqual({
       threadId: 'p1',
       runId: 'p1',
     });
+  });
+
+  test('stamps strictly increasing timestamps across batches even when the clock does not advance', async () => {
+    const { client, calls } = stubClient([{ code: 0 }, { code: 0 }]);
+    const cot = createFeishuCotClient(client, {
+      now: () => 1_700_000_000_500,
+    });
+    await cot.appendCot({
+      cotId: 'cot-1',
+      messageId: 'om-cot-1',
+      events: [
+        { eventType: 'TEXT_MESSAGE_START', content: { messageId: 'usage-1' } },
+        { eventType: 'TEXT_MESSAGE_START', content: { messageId: 'end-1' } },
+      ],
+    });
+    await cot.appendCot({
+      cotId: 'cot-1',
+      messageId: 'om-cot-1',
+      events: [{ eventType: 'RUN_ERROR', content: { code: 'RUN_FAILED' } }],
+    });
+
+    const timestamps = [
+      ...wireEvents(calls[0]).map((e) => e.timestamp),
+      ...wireEvents(calls[1]).map((e) => e.timestamp),
+    ];
+    expect(timestamps).toEqual([
+      1_700_000_000_500, 1_700_000_000_501, 1_700_000_000_502,
+    ]);
   });
 
   test('stamps a millisecond timestamp from the real clock by default', async () => {

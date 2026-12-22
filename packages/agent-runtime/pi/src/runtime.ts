@@ -132,9 +132,10 @@ export class PiRuntime implements AgentRuntime {
   stop(): Promise<void> {
     if (this.stopTask !== null) return this.stopTask;
     // Synchronously fence new input before awaiting anything.
+    const wasReady = this.ready;
     this.stopped = true;
     this.ready = false;
-    const task = this.doStop();
+    const task = this.doStop(wasReady);
     this.stopTask = task;
     void task.catch(() => {
       if (this.stopTask === task) this.stopTask = null;
@@ -353,7 +354,9 @@ export class PiRuntime implements AgentRuntime {
     stderrStream: WriteStream | null,
   ): Promise<void> {
     if (rpc !== null) {
-      rpc.closeForStop();
+      // Failed start never opened a live runtime; let Core's projectFailedEnd
+      // close any open display card with the real startup error.
+      rpc.closeForStop({ emitTurnEnd: false });
       if (this.rpc === rpc) this.rpc = null;
     }
     this.endChildStdin();
@@ -378,8 +381,9 @@ export class PiRuntime implements AgentRuntime {
     error: Error,
   ): void {
     if (this.stopped || this.child !== child) return;
+    const wasReady = this.ready;
     this.ready = false;
-    rpc.failTransport(error);
+    rpc.failTransport(error, { emitTurnEnd: wasReady });
     if (this.rpc === rpc) this.rpc = null;
     this.endChildStdin();
     this.closeStderrStream();
@@ -423,13 +427,13 @@ export class PiRuntime implements AgentRuntime {
     return task;
   }
 
-  private async doStop(): Promise<void> {
+  private async doStop(wasReady: boolean): Promise<void> {
     // Initiate native teardown BEFORE awaiting pending start or admissions so
     // any in-flight startup or RPC prompt unblocks immediately.
     const firstChild = this.child;
     let teardownError: unknown = null;
     try {
-      await this.teardownNative();
+      await this.teardownNative(wasReady);
     } catch (error) {
       teardownError = error;
     }
@@ -441,7 +445,7 @@ export class PiRuntime implements AgentRuntime {
       (this.child !== null && this.child !== firstChild)
     ) {
       try {
-        await this.teardownNative();
+        await this.teardownNative(false);
       } catch (error) {
         teardownError ??= error;
       }
@@ -461,16 +465,17 @@ export class PiRuntime implements AgentRuntime {
   }
 
   private async terminateForFence(): Promise<void> {
+    const wasReady = this.ready;
     this.stopped = true;
     this.ready = false;
-    await this.teardownNative();
+    await this.teardownNative(wasReady);
   }
 
-  private async teardownNative(): Promise<void> {
+  private async teardownNative(emitTurnEnd: boolean): Promise<void> {
     const rpc = this.rpc;
     this.rpc = null;
     if (rpc !== null) {
-      rpc.closeForStop();
+      rpc.closeForStop({ emitTurnEnd });
     }
     this.endChildStdin();
     const child = this.child;

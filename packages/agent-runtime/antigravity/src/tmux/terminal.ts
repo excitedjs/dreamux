@@ -147,13 +147,16 @@ export class TmuxTerminal {
     }
   }
 
-  teardown(error?: Error): void {
+  teardown(
+    error?: Error,
+    status: 'failed' | 'interrupted' = error ? 'failed' : 'interrupted',
+  ): void {
     const turn = this.turn;
     this.turn = undefined;
     this.events({
       kind: 'turn.ended',
       occurredAt: Date.now(),
-      status: 'interrupted',
+      status,
       reason: error?.message ?? null,
     });
     if (turn) {

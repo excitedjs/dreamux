@@ -1833,7 +1833,25 @@ the client's own fixed failure line and never the supplied string, and a card
 finished with `code` alone renders identically, so the field is neither
 rendered nor required. The end's reason reaches the operator only as ordinary
 text printed on the card just before the terminal — that print is load-bearing,
-not a second copy.
+not a second copy. Two platform behaviors confirmed by a four-card live probe
+on 2026-12-22 govern how failure terminals are delivered on the wire:
+
+1. **Strictly monotonic event timestamps.** `createFeishuCotClient` allocates
+   strictly increasing per-client millisecond timestamps across events in every
+   `appendCot` batch. Sharing the same millisecond across `token.usage`, the
+   error-reason `TEXT_MESSAGE_*`, and `RUN_ERROR` causes the Feishu client to
+   invert the error text above the usage summary and leave the card header on
+   the usage line.
+2. **Explicit `completeCot({ reason: 'error' })` after `RUN_ERROR`.** Appending
+   `RUN_ERROR` alone — even with monotonic timestamps or in a separate trailing
+   batch — leaves the Feishu client showing the last text line without
+   transitioning the card to *任务失败*. Calling `completeCot` with
+   `reason: 'error'` strictly after `appendCot(RUN_ERROR)` succeeds (on both
+   the normal failure path and a pending-failed card quarantined by `/cot off`)
+   transitions the card header and single footer to *任务失败* without
+   duplicating the footer. `completed` and `interrupted` remain `RUN_FINISHED`
+   alone (`completeCot` is not called for them). See
+   [fix-feishu-cot-error-termination](/.agents/tasks/channel/fix-feishu-cot-error-termination/README.md).
 
 The reference for all of this is **COT Message Brief** on the enterprise docs
 host, `open.larkoffice.com`

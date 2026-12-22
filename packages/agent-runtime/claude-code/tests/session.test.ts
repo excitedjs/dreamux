@@ -166,9 +166,9 @@ describe('resident session over real pipes', () => {
         resolvePid = resolve;
       });
       const nativeEnds: string[] = [];
-      let notifyEnd!: () => void;
-      const nextEnd = new Promise<void>((resolve) => {
-        notifyEnd = resolve;
+      let notifyTeardown!: () => void;
+      const teardownStarted = new Promise<void>((resolve) => {
+        notifyTeardown = resolve;
       });
       let releasePublish!: () => void;
       const publication = new Promise<void>((resolve) => {
@@ -220,6 +220,12 @@ describe('resident session over real pipes', () => {
               notifyPublish();
               await publication;
             }
+            if (
+              update.kind === 'status' &&
+              (update.status === 'degraded' || update.status === 'stopping')
+            ) {
+              notifyTeardown();
+            }
           },
         },
 
@@ -233,7 +239,6 @@ describe('resident session over real pipes', () => {
             resolvePid(Number(event.text));
           if (event.kind === 'turn.ended') {
             nativeEnds.push(event.status);
-            notifyEnd();
           }
         },
       });
@@ -243,7 +248,7 @@ describe('resident session over real pipes', () => {
         const childPid = await pid;
         const stopping = action === 'stop' ? runtime.stop() : null;
         if (action === 'exit') process.kill(childPid, 'SIGTERM');
-        await nextEnd;
+        await teardownStarted;
         releasePublish();
         if (action === 'exit') {
           await expect(starting).rejects.toThrow(
@@ -255,9 +260,9 @@ describe('resident session over real pipes', () => {
             'claude-code runtime is stopped',
           );
         }
-        expect(nativeEnds).toEqual([
-          action === 'exit' ? 'failed' : 'interrupted',
-        ]);
+        // Start never completed, so no native turn.ended may preempt Core's
+        // projectFailedEnd carrying the real startup error.
+        expect(nativeEnds).toEqual([]);
       } finally {
         releasePublish();
         await runtime.stop();

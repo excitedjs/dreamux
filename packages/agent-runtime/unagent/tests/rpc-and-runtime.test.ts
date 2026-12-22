@@ -15,7 +15,7 @@ import { isUnsupportedFeatureError } from '@excitedjs/dreamux-utils';
 
 import { UnagentLiveActivity } from '../src/activity-live.js';
 import { defaultUnagentConfig, type UnagentConfig } from '../src/config.js';
-import { deliveryForTrigger } from '../src/rpc.js';
+import { deliveryForTrigger } from '../src/protocol.js';
 import { UnagentRuntime } from '../src/runtime.js';
 
 const silentLogger: AgentRuntimeLogger = {
@@ -192,6 +192,15 @@ const server = createServer((socket) => {
         const inputId = 'in-' + seq;
         reply({ inputId });
         recorded.submitParams.push(msg.params);
+        if (mode === 'crash_mid_turn') {
+          sendEvent(socket, sid, { type: 'turn/started', turnId: 'turn-crash', inputIds: [inputId] });
+          setTimeout(() => {
+            socket.destroy();
+            server.close();
+            process.exit(1);
+          }, 15);
+          return;
+        }
         if (mode === 'steer_fold') {
           if (msg.params.delivery === 'steer' && steerActive) {
             // unAgent folds the steer into the live turn via turn/steered and
@@ -371,6 +380,11 @@ const server = createServer((socket) => {
         reply({ interrupted: true });
         sendEvent(socket, msg.params.sessionId, { type: 'turn/completed', turnId: currentTurnId, outcome: { status: 'interrupted', reason: 'user' } });
       } else if (msg.method === 'daemon.shutdown') {
+        if (mode === 'shutdown_drop') {
+          socket.destroy();
+          setTimeout(() => { server.close(); process.exit(0); }, 10);
+          return;
+        }
         reply({ accepted: true, activeTurns: 0 });
         setTimeout(() => { server.close(); process.exit(0); }, 10);
       }
@@ -1167,5 +1181,73 @@ describe('UnagentLiveActivity cumulative cache and speed telemetry', () => {
       expect('cache' in usage).toBe(false);
       expect('speed' in usage).toBe(false);
     }
+  });
+
+  it('emits turn.ended(failed) on real daemon crash, interrupted on silent shutdown drop, and suppresses turn.ended during failed start rollback', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dreamux-ua-err-parity-'));
+    tempDirs.push(dir);
+    const bin = await writeFakeDaemonScript(dir, FAKE_DAEMON_SERVER);
+
+    // 1. Failed start rollback (setupRequired) must emit no turn.ended so
+    // Core's projectFailedEnd owns the real startup error.
+    const setupCtx = makeContext(dir, bin, {
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'setup_required' },
+      },
+    });
+    const rtSetup = new UnagentRuntime(setupCtx.context);
+    await expect(rtSetup.start()).rejects.toThrow('setup mode');
+    await rtSetup.stop();
+    expect(
+      setupCtx.events.filter((event) => event.kind === 'turn.ended'),
+    ).toEqual([]);
+
+    // 2. Deliberate stop() when daemon closes socket without replying to
+    // daemon.shutdown must emit interrupted (never failed) exactly once.
+    const shutdownCtx = makeContext(dir, bin, {
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'shutdown_drop' },
+      },
+    });
+    const rtShutdown = new UnagentRuntime(shutdownCtx.context);
+    await rtShutdown.start();
+    await rtShutdown.stop();
+    expect(
+      shutdownCtx.events.filter((event) => event.kind === 'turn.ended'),
+    ).toEqual([
+      expect.objectContaining({
+        status: 'interrupted',
+        reason: 'runtime stopped',
+      }),
+    ]);
+
+    // 3. Unexpected daemon crash / socket drop mid-turn emits failed once,
+    // and subsequent stop() emits no second turn.ended.
+    const crashCtx = makeContext(dir, bin, {
+      config: {
+        ...defaultUnagentConfig(),
+        bin,
+        extra_env: { FAKE_MODE: 'crash_mid_turn' },
+      },
+    });
+    const rtCrash = new UnagentRuntime(crashCtx.context);
+    await rtCrash.start();
+    const adm = await rtCrash.submit({ text: 'trigger crash' });
+    if (adm.status !== 'submitted') throw new Error('expected submitted');
+    const settled = await adm.submission.settled;
+    expect(settled.kind).toBe('failed');
+    await rtCrash.stop();
+    expect(
+      crashCtx.events.filter((event) => event.kind === 'turn.ended'),
+    ).toEqual([
+      expect.objectContaining({
+        status: 'failed',
+        reason: expect.any(String),
+      }),
+    ]);
   });
 });

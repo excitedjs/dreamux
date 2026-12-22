@@ -67,6 +67,7 @@ export class TmuxRuntime implements AgentRuntime {
       terminate: () =>
         this.closeNative(
           new Error('Antigravity runtime state publication failed'),
+          'interrupted',
         ),
       log: (level, message, cause) =>
         context.logger[level]({ err: cause }, message),
@@ -243,14 +244,18 @@ export class TmuxRuntime implements AgentRuntime {
     }
   }
 
-  private closeNative(error?: Error): Promise<void> {
+  private closeNative(
+    error?: Error,
+    turnEndStatus: 'failed' | 'interrupted' = error ? 'failed' : 'interrupted',
+  ): Promise<void> {
     if (this.closing) return this.closing;
     const wasReady = this.ready;
     this.ready = false;
     if (this.closed === undefined) this.closed = error ?? null;
     clearTimeout(this.poll);
     this.interrupting?.finish(undefined);
-    if (wasReady) this.terminal.teardown(this.closed ?? undefined);
+    if (wasReady)
+      this.terminal.teardown(this.closed ?? undefined, turnEndStatus);
     const admissions = this.input?.close(this.closed ?? undefined);
     const closing = Promise.all([this.session.stop(), admissions]).then(
       () => undefined,

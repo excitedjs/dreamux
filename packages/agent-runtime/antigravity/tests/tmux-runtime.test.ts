@@ -526,6 +526,38 @@ describe.skipIf(process.platform === 'win32')(
         fake.events.some((event) => event.kind === 'turn.interrupted'),
       ).toBe(false);
     });
+
+    it('emits interrupted on lease revocation during lazy session publish and failed on unexpected transport failure', async () => {
+      // 1. Lease revocation on first-input lazy session publish stays interrupted.
+      const fenced = await setup(null, '', 'session');
+      await fenced.runtime.start();
+      const fencedPending = fenced.runtime.submit({ text: 'lazy session' });
+      await expect(fencedPending).resolves.toMatchObject({
+        status: 'ambiguous',
+      });
+      await fenced.runtime.stop();
+      expect(
+        fenced.events.filter((event) => event.kind === 'turn.ended'),
+      ).toEqual([expect.objectContaining({ status: 'interrupted' })]);
+
+      // 2. Unexpected transport failure (transcript mismatch) emits failed once.
+      const failed = await setup();
+      await failed.runtime.start();
+      await writeFile(join(failed.dir, 'mismatch'), '');
+      const failedPending = failed.runtime.submit({ text: 'mismatch input' });
+      await expect(failedPending).resolves.toMatchObject({
+        status: 'ambiguous',
+      });
+      await failed.runtime.stop();
+      expect(
+        failed.events.filter((event) => event.kind === 'turn.ended'),
+      ).toEqual([
+        expect.objectContaining({
+          status: 'failed',
+          reason: expect.any(String),
+        }),
+      ]);
+    });
   },
 );
 
@@ -542,7 +574,7 @@ function requireSubmitted(admission: RuntimeAdmission) {
 async function setup(
   prior: string | null = null,
   mode = '',
-  rejectStatus?: 'ready' | 'stopped',
+  rejectStatus?: 'ready' | 'stopped' | 'session',
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'agy-tmux-test-'));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
@@ -570,8 +602,15 @@ async function setup(
     state: {
       publish: async (update) => {
         updates.push(update);
-        if (update.kind === 'status' && update.status === rejectStatus) {
-          throw new Error('Could not publish ' + rejectStatus);
+        if (
+          (rejectStatus === 'session' && update.kind === 'session') ||
+          (update.kind === 'status' && update.status === rejectStatus)
+        ) {
+          const err = new Error('Could not publish ' + rejectStatus);
+          if (rejectStatus === 'session') {
+            err.name = 'AgentRuntimeStateLeaseRevokedError';
+          }
+          throw err;
         }
       },
     },

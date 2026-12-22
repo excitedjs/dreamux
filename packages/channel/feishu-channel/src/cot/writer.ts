@@ -259,6 +259,9 @@ export class CotCardWriter {
           await io.completeWithError({ cotId, messageId });
           return;
         }
+        if (presentation.terminalIntent === 'failed') {
+          await io.completeWithError({ cotId, messageId });
+        }
         presentation.closed = true;
         return;
       }
@@ -309,6 +312,12 @@ export class CotCardWriter {
         return;
       }
       if (finishing) {
+        if (presentation.terminalIntent === 'failed') {
+          // Live probe (2026-12-22) proved `RUN_ERROR` via `appendCot` alone
+          // leaves the card open on the last text line; `completeCot(error)`
+          // transitions the card header and footer to 任务失败.
+          await io.completeWithError({ cotId, messageId });
+        }
         presentation.closed = true;
         presentation.outbox.clear();
         this.opts.log.info(

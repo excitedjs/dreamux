@@ -129,9 +129,9 @@ export function subscribeTurnCollection(
       );
     } else if (notif.method === 'turn/completed') {
       const params = notif.params as TurnCompletedNotification;
-      if (params.turn.error != null) {
+      if (params.turn.error != null || params.turn.status === 'failed') {
         const failure = new Error(
-          params.turn.error.message || 'codex turn failed',
+          params.turn.error?.message || 'codex turn failed',
         );
         if (!rememberTerminal(terminalTurnIds, params.turn.id)) return;
         options.onTerminal?.(params.turn.id, failure);

@@ -175,10 +175,12 @@ export type RuntimeActivity =
       /**
        * The runtime stopped producing for the turn it was running, whatever
        * that turn contained. `completed` is the runtime's own successful
-       * terminal; `failed` is a proven terminal error; `interrupted` is a
-       * native turn that ended without either, such as a stop or a protocol
-       * loss. `reason` carries the runtime's own explanation when it holds
-       * one, so a display can say why rather than only that.
+       * terminal; `failed` is a proven terminal error or unexpected runtime /
+       * transport loss (process crash, connection drop, or turn timeout);
+       * `interrupted` is an explicit interrupt request or deliberate runtime
+       * teardown (`stop()` / lease fence). `reason` carries the runtime's own
+       * explanation when it holds one, so a display can say why rather than
+       * only that.
        * A native interrupt also reports `turn.interrupted` before this end.
        *
        * Core also reports this for an input no runtime accepted, because that

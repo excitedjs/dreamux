@@ -63,6 +63,8 @@ export class ClaudeCodeStreamRpc {
   private readonly aggregator = new TurnAggregator();
   private readonly requests = new Map<string, PendingRequest>();
   private readonly consumed = new Set<string>();
+  /** True once native turn envelopes arrived for a turn that has not yet emitted `result`. */
+  private nativeTurnActive = false;
   private timer: NodeJS.Timeout | null = null;
   private closed = false;
   private readonly control: ClaudeCodeControlRpc;
@@ -175,6 +177,7 @@ export class ClaudeCodeStreamRpc {
     }
     this.requests.clear();
     this.consumed.clear();
+    this.nativeTurnActive = false;
     this.aggregator.discard();
     this.clearIdleIfEmpty();
     // The session ended before claude answered the ask, so the ask is answered
@@ -243,12 +246,19 @@ export class ClaudeCodeStreamRpc {
         this.aggregator.accept(line);
         break;
       case 'assistant':
+        // Subagent stream lines carry `parent_tool_use_id` and can arrive
+        // after the main turn's `result`; only main-session activity marks a
+        // main native turn active.
+        if (line.raw['parent_tool_use_id'] == null)
+          this.nativeTurnActive = true;
         this.aggregator.accept(line);
         this.options.onProtocolEvent?.({ kind: 'stream', line });
         break;
       case 'user':
       case 'compact_boundary':
       case 'stream_event':
+        if (line.raw['parent_tool_use_id'] == null)
+          this.nativeTurnActive = true;
         this.options.onProtocolEvent?.({ kind: 'stream', line });
         break;
       case 'command_lifecycle': {
@@ -266,11 +276,27 @@ export class ClaudeCodeStreamRpc {
             (state === 'cancelled' && !this.consumed.has(commandUuid))
           ) {
             this.requests.delete(commandUuid);
+            const error = new Error(`claude command was ${state}`);
             request.settle({
               kind: 'failed',
-              error: new Error(`claude command was ${state}`),
+              error,
             });
             this.clearIdleIfEmpty();
+            // Core only synthesizes `turn.ended` for non-`submitted`
+            // admissions; when an admitted command is rejected before entering
+            // any native turn and no other request, consumed turn, or active
+            // native background turn remains to produce a `result`, end the
+            // open display card as failed.
+            if (
+              this.requests.size === 0 &&
+              this.consumed.size === 0 &&
+              !this.nativeTurnActive
+            ) {
+              this.options.onProtocolEvent?.({
+                kind: 'command_failed',
+                reason: error.message,
+              });
+            }
           }
         }
         // An unconsumed command's cancellation cannot discard generating text.
@@ -279,6 +305,7 @@ export class ClaudeCodeStreamRpc {
         break;
       }
       case 'result': {
+        this.nativeTurnActive = false;
         this.aggregator.accept(line);
         const outcome = this.aggregator.takeOutcome()!;
         const commandUuids = new Set(this.consumed);
@@ -397,7 +424,7 @@ export function completionFromTurnOutcome(
 export function turnFailureMessage(outcome: TurnOutcome): string {
   return (
     outcome.errors.join('; ') ||
-    (outcome.subtype === 'success' ? outcome.text : '') ||
+    outcome.text ||
     outcome.terminalReason ||
     outcome.subtype ||
     'claude turn failed'

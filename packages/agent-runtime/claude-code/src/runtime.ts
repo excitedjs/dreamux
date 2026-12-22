@@ -75,6 +75,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     log: (level, message, error) => this.log(level, message, error),
   });
   private stopped = false;
+  private ready = false;
   private readonly pendingAdmissions = new Set<Promise<RuntimeAdmission>>();
   private session: ClaudeCodeSession | null = null;
   private activity!: NativeActivityState;
@@ -155,6 +156,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     // awaited un-swallowed unlike the best-effort background status writes.
     await this.publishStatus('ready');
     this.assertGeneration(generation);
+    this.ready = true;
     return this.startOutcome();
   }
 
@@ -171,17 +173,19 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     // just failed, and never report a stop the fence could not prove.
     if (this.fence.isFenced) return this.track(this.stopAfterFatalTeardown());
     if (this.status === 'stopped') return;
+    const wasReady = this.ready;
     this.stopped = true;
+    this.ready = false;
     this.generation += 1;
     // A live child being torn down will never report the native turn it was
     // still running, so this stop reports one interrupted end for it, without
     // asking whether a turn was open: the runtime keeps no such answer, and a
-    // consumer with nothing open ignores the end. The end is for a live child
-    // and not otherwise, as the fence's is: a start that failed left no child,
-    // and Core stops that runtime before revoking its generation, so an end
-    // here would close the card ahead of Core's own failed end carrying the
-    // start error.
-    if (this.session?.isAlive()) this.endNativeTurn('interrupted', null);
+    // consumer with nothing open ignores the end. Only a runtime that finished
+    // starting emits this end: a start that failed (including during durable
+    // session/ready publication) leaves the card open for Core's own failed
+    // end carrying the real start error.
+    if (wasReady && this.session?.isAlive())
+      this.endNativeTurn('interrupted', null);
     return this.track(this.stopRuntime());
   }
 
@@ -408,12 +412,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   ): Promise<void> {
     if (this.session !== session) return; // already replaced/stopped
     if (this.stopped) return;
+    const wasReady = this.ready;
+    this.ready = false;
     // Invalidate any in-flight start generation synchronously so an active
     // `start()` awaiting durable `session` or `ready` publication rejects
     // instead of returning success on a dead child.
     this.generation += 1;
     this.log('error', 'claude-code resident child exited unexpectedly');
-    this.endNativeTurn('failed', error.message);
+    if (wasReady) this.endNativeTurn('failed', error.message);
     // Publish `degraded` synchronously before awaiting teardown so Core sees
     // the degraded generation immediately (including for `wake: false`
     // completion delivery) and joins the single-flight `session.stop()` during
@@ -462,15 +468,18 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * write is already refused.
    */
   private async terminateForFence(): Promise<void> {
+    const wasReady = this.ready;
     this.stopped = true;
+    this.ready = false;
     this.generation += 1;
     const session = this.session;
     if (session !== null) {
       // Killing a live child interrupts whatever it was running; the end is
-      // reported for that child and not otherwise. A fence that fires while a
-      // start is still failing has no child, and the card is then closed by
-      // Core's own failed end carrying the start error.
-      if (session.isAlive()) this.endNativeTurn('interrupted', null);
+      // reported only once startup completed. A fence firing during durable
+      // session/ready publication leaves the card open for Core's failed end
+      // carrying the real start error.
+      if (wasReady && session.isAlive())
+        this.endNativeTurn('interrupted', null);
       // The reference is dropped only once this child's own stop succeeded; a
       // failure propagates to `RuntimeStateFence.terminated()` with the
       // termination authority intact, and leaves the status alone so a later

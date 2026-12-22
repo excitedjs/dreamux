@@ -179,12 +179,12 @@ export function runStartedEvent(presentationId: string): FeishuCotEventInput {
  * is evidence, never the response code.
  *
  * `RUN_ERROR` sends `{ code }` alone. The reference documents a `message`
- * beside it, but two probes show the client neither renders it — an expanded
- * card shows the text appended before the terminal and then the client's own
- * fixed failure line, never the supplied string — nor requires it: a terminal
- * carrying only `code` renders identically. The failure reason reaches the
- * operator as that appended text message, which is the only thing that puts it
- * on the card.
+ * beside it, but probes show the client neither renders it nor requires it,
+ * and a 2026-12-22 live probe further confirmed that `RUN_ERROR` via
+ * `appendCot` alone does not transition the card to 任务失败 — the writer must
+ * also call `completeCot({ reason: 'error' })` after appending `RUN_ERROR`.
+ * The failure reason reaches the operator as the text message appended before
+ * the terminal, which is the only thing that puts it on the card.
  */
 export function runTerminalEvent(
   presentationId: string,

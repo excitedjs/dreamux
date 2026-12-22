@@ -879,6 +879,16 @@ it.each([
   [
     {
       type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: [],
+      result: 'HTTP 429 rate limit',
+    },
+    'HTTP 429 rate limit',
+  ],
+  [
+    {
+      type: 'result',
       subtype: 'success',
       is_error: true,
       terminal_reason: 'api_error',

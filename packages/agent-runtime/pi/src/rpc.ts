@@ -255,7 +255,7 @@ export class PiRpcClient {
     return task;
   }
 
-  closeForStop(): void {
+  closeForStop(options?: { readonly emitTurnEnd?: boolean }): void {
     if (this.closed) return;
     this.closed = true;
     this.stdout.off('data', this.onData);
@@ -268,10 +268,15 @@ export class PiRpcClient {
         submission.settle({ kind: 'stopped' });
       }
     }
-    this.activity.emitTeardownEnd('runtime stopped');
+    if (options?.emitTurnEnd !== false) {
+      this.activity.emitTeardownEnd('runtime stopped', 'interrupted');
+    }
   }
 
-  failTransport(error: Error): void {
+  failTransport(
+    error: Error,
+    options?: { readonly emitTurnEnd?: boolean },
+  ): void {
     if (this.closed) return;
     this.closed = true;
     this.stdout.off('data', this.onData);
@@ -283,7 +288,9 @@ export class PiRpcClient {
         submission.settle({ kind: 'failed', error });
       }
     }
-    this.activity.emitTeardownEnd(error.message);
+    if (options?.emitTurnEnd !== false) {
+      this.activity.emitTeardownEnd(error.message, 'failed');
+    }
   }
 
   private readonly onStreamError = (error: Error): void => {
@@ -295,8 +302,8 @@ export class PiRpcClient {
       return;
     }
     this.logger.warn({ error }, 'Pi RPC stdio stream error');
-    this.failTransport(error);
     this.onFatalTransportError(error);
+    if (!this.closed) this.failTransport(error);
   };
 
   private serializeAdmission<T>(action: () => Promise<T>): Promise<T> {
@@ -568,8 +575,8 @@ export class PiRpcClient {
       const error = new Error(
         `Pi startup blocked on interactive extension dialog (${method}) before RPC stdin became ready`,
       );
-      this.failTransport(error);
       this.onFatalTransportError(error);
+      if (!this.closed) this.failTransport(error, { emitTurnEnd: false });
       return;
     }
     this.writeFireAndForget({

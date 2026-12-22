@@ -28,11 +28,11 @@ import {
 } from './paths.js';
 import {
   UNAGENT_AGENT_TOOL_NAMES,
-  UnagentRpcClient,
   type UnagentHostModelOption,
   type UnagentMcpServerOption,
   type UnagentSessionHostOptions,
-} from './rpc.js';
+} from './protocol.js';
+import { UnagentRpcClient } from './rpc.js';
 
 const DREAMUX_MCP_PREFIX = 'dreamux-';
 const MCP_NAME_SAFE = /[^A-Za-z0-9_-]/g;
@@ -300,10 +300,11 @@ export class UnagentRuntime implements AgentRuntime {
   }
 
   stop(): Promise<void> {
+    const wasReady = this.ready;
     this.stopped = true;
     this.ready = false;
     if (this.stopTask === null) {
-      this.stopTask = this.doStop();
+      this.stopTask = this.doStop(wasReady);
     }
     return this.stopTask;
   }
@@ -561,7 +562,9 @@ export class UnagentRuntime implements AgentRuntime {
     socketPath: string | null,
   ): Promise<void> {
     if (rpc !== null) {
-      rpc.closeForStop();
+      // Failed start never opened a live runtime; let Core's projectFailedEnd
+      // close any open display card with the real startup error.
+      rpc.closeForStop({ emitTurnEnd: false });
       if (this.rpc === rpc) this.rpc = null;
     }
     try {
@@ -585,9 +588,10 @@ export class UnagentRuntime implements AgentRuntime {
     error: Error,
   ): void {
     if (this.stopped || this.child !== child) return;
+    const wasReady = this.ready;
     this.ready = false;
     if (rpc !== null) {
-      rpc.failTransport(error);
+      rpc.failTransport(error, { emitTurnEnd: wasReady });
       if (this.rpc === rpc) this.rpc = null;
     }
     this.closeLogStream();
@@ -631,11 +635,11 @@ export class UnagentRuntime implements AgentRuntime {
     return task;
   }
 
-  private async doStop(): Promise<void> {
+  private async doStop(wasReady: boolean): Promise<void> {
     const firstChild = this.child;
     let teardownError: unknown = null;
     try {
-      await this.teardownNative();
+      await this.teardownNative(wasReady);
     } catch (error) {
       teardownError = error;
     }
@@ -645,7 +649,7 @@ export class UnagentRuntime implements AgentRuntime {
       (this.child !== null && this.child !== firstChild)
     ) {
       try {
-        await this.teardownNative();
+        await this.teardownNative(false);
       } catch (error) {
         teardownError ??= error;
       }
@@ -665,17 +669,18 @@ export class UnagentRuntime implements AgentRuntime {
   }
 
   private async terminateForFence(): Promise<void> {
+    const wasReady = this.ready;
     this.stopped = true;
     this.ready = false;
-    await this.teardownNative();
+    await this.teardownNative(wasReady);
   }
 
-  private async teardownNative(): Promise<void> {
+  private async teardownNative(emitTurnEnd: boolean): Promise<void> {
     const rpc = this.rpc;
     this.rpc = null;
     if (rpc !== null) {
-      await rpc.shutdownDaemon('dreamux stop');
-      rpc.closeForStop();
+      await rpc.shutdownDaemon('dreamux stop', { emitTurnEnd });
+      rpc.closeForStop({ emitTurnEnd });
     }
     const child = this.child;
     if (child !== null) {
