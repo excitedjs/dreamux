@@ -1,0 +1,39 @@
+{
+  "name": "@excitedjs/dreamux-plugin-bootstrap",
+  "entries": [
+    {
+      "version": "0.1.0",
+      "tag": "@excitedjs/dreamux-plugin-bootstrap_v0.1.0",
+      "date": "Tue, 22 Dec 2026 18:15:09 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Publish and bundle @excitedjs/dreamux-plugin-bootstrap (shouldPublish: true, superseding the earlier unpublished decision by operator ruling), scope builtin:bootstrap strictly to the Dispatcher (removing TeamLeader leaderLaunch injection so TeamLeaders rely on their provider's native memory and no longer inherit .workspace/identity.md or .workspace/user.md), and add optional Dispatcher-owned .workspace/memory.md personal Markdown notes injected at Dispatcher launch whenever non-empty without requiring it during onboarding."
+          },
+          {
+            "comment": "Initial release: the built-in bootstrap plugin. It injects `.workspace/identity.md` and `user.md` from the Dispatcher cwd into the Dispatcher and TeamLeader launch prompts, and guides the Dispatcher to create them while either is missing."
+          }
+        ],
+        "none": [
+          {
+            "comment": "Final pass (R53): added --passWithNoTests to the package's test script, since its only test file (bootstrap.test.ts) was deleted this pass under R43 pending a rebuild against R48/R52's hook renames and R50's stateDir addition. Dev-tooling only; no runtime or published-API change."
+          },
+          {
+            "comment": "Code organization refactor stage 2b, item 1: enable exactOptionalPropertyTypes. No source change needed; the package already compiled clean under the flag."
+          },
+          {
+            "comment": "Code organization refactor stage 3: added prettier --check to the package's lint script and reformatted src/tests/ to the shared repo-root config (R2). Whitespace/quote-style only; no runtime or published-API change."
+          },
+          {
+            "comment": "Code organization refactor stage 6f, item 1: updated the two internal tap registrations (dispatcher.hooks.launch, team.hooks.leaderLaunch) to follow the matching dreamux-types rename. No change to this package's own published surface."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@excitedjs/dreamux-types\" to `0.15.0`"
+          }
+        ]
+      }
+    }
+  ]
+}

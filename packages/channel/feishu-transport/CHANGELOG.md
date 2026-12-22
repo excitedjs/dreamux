@@ -1,6 +1,18 @@
 # Change Log - @excitedjs/feishu-transport
 
-This log was last generated on Sat, 28 Nov 2026 02:21:15 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 18:15:09 GMT and should not be manually modified.
+
+## 0.14.0
+Tue, 22 Dec 2026 18:15:09 GMT
+
+### Minor changes
+
+- Restore optional removeReaction on FeishuTransport for deleting message reactions
+- Support optional fill width for generated interactive Markdown cards, include that width in the per-message size budget, and replace localMarkdownImages/replaceLocalMarkdownImages with unified single-pass scanMarkdownMedia and applyMarkdownEdits.
+
+### Patches
+
+- Fix Feishu COT error termination and align provider turn.ended failure parity across all runtimes.
 
 ## 0.13.0
 Sat, 28 Nov 2026 02:21:15 GMT

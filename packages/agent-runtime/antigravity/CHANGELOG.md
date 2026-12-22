@@ -1,6 +1,14 @@
 # Change Log - @excitedjs/agent-runtime-antigravity
 
-This log was last generated on Thu, 10 Dec 2026 03:19:17 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 18:15:09 GMT and should not be manually modified.
+
+## 0.3.1
+Tue, 22 Dec 2026 18:15:09 GMT
+
+### Patches
+
+- Fix Feishu COT error termination and align provider turn.ended failure parity across all runtimes.
+- Republish beta prerelease after stable 0.3.0 so the npm beta dist-tag resolves against published @excitedjs/dreamux-utils@0.10.0 instead of the incomplete beta.334 publish.
 
 ## 0.3.0
 Thu, 10 Dec 2026 03:19:17 GMT

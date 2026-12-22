@@ -1,6 +1,24 @@
 # Change Log - @excitedjs/dreamux
 
-This log was last generated on Thu, 10 Dec 2026 03:19:17 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 18:15:09 GMT and should not be manually modified.
+
+## 0.31.0
+Tue, 22 Dec 2026 18:15:09 GMT
+
+### Minor changes
+
+- Register the unAgent runtime as the built-in provider `builtin:unagent` and always load it alongside codex and claude-code.
+- Add team.last for cold on-demand reads of a TeamLeader's recent activity, remove duplicate status/runtime_status/last_error fields from teammate.last MCP output (kept on the teammate.last Command), add team.report for TeamLeader-to-Dispatcher upward peer messaging with Core-bound provenance and no reply loop, update Dispatcher/TeamLeader prompts and dispatcher-workflow skill for the personal secretary + autonomous-Team dual-track model, and bundle @excitedjs/dreamux-plugin-bootstrap as a runtime dependency so installed builds can enable builtin:bootstrap directly (superseding the earlier unpublished decision by operator ruling).
+- Update built-in Feishu maintenance skill references for binding-scoped trust_group and require_mention overrides, unmentioned_cooldown_ms config, and Team-scoped /cot preferences.
+
+### Patches
+
+- Update dreamux-maintenance config-envelope reference now that @excitedjs/agent-runtime-unagent is published.
+- Distinguish caller-boundary task reminders across Dispatcher-owned assignments (`DISPATCHER_TASK_REMINDER` for `team.create`/`team.send`, Dispatcher `teammate.spawn`/`teammate.send`, and Dispatcher Workflows), TeamLeader assignments (`AGENT_TASK_REMINDER` for TeamLeader `teammate.spawn`/`teammate.send` and TeamLeader Workflows), and peer/upward messages (`AGENT_PEER_REMINDER`), and read in-flight `starting` Teams through their held leader launch in `team.last`.
+- Ensure platform deepFreeze recursively freezes nested objects inside shallow-frozen provider activities when sealing broadcast events.
+- Document the external @excitedjs/agent-runtime-unagent provider ref in the maintenance config-envelope reference.
+- Document per-binding unmentioned_cooldown_ms on Feishu routing rows in dreamux-maintenance reference
+- Document inline Mermaid flowcharts, system font requirements and fill-width Feishu replies in the maintenance guide.
 
 ## 0.30.0
 Thu, 10 Dec 2026 03:19:17 GMT

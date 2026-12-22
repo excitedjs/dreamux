@@ -1,6 +1,6 @@
 {
   "name": "@excitedjs/agent-runtime-unagent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "External unAgent headless daemon Agent Runtime provider for Dreamux, speaking unAgent JSON-RPC 2.0 over a dedicated volatile Unix socket.",
   "license": "MIT",
   "repository": {

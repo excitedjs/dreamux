@@ -2,6 +2,18 @@
   "name": "@excitedjs/dreamux-utils",
   "entries": [
     {
+      "version": "0.10.1",
+      "tag": "@excitedjs/dreamux-utils_v0.10.1",
+      "date": "Tue, 22 Dec 2026 18:15:09 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Canonicalize allowed roots inside openActivityFile and extract shared readJsonlTailWindow/scanJsonlTailWindow activity scan helpers."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.10.0",
       "tag": "@excitedjs/dreamux-utils_v0.10.0",
       "date": "Thu, 10 Dec 2026 03:19:17 GMT",

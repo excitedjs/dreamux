@@ -1,6 +1,13 @@
 # Change Log - @excitedjs/dreamux-utils
 
-This log was last generated on Thu, 10 Dec 2026 03:19:17 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 18:15:09 GMT and should not be manually modified.
+
+## 0.10.1
+Tue, 22 Dec 2026 18:15:09 GMT
+
+### Patches
+
+- Canonicalize allowed roots inside openActivityFile and extract shared readJsonlTailWindow/scanJsonlTailWindow activity scan helpers.
 
 ## 0.10.0
 Thu, 10 Dec 2026 03:19:17 GMT

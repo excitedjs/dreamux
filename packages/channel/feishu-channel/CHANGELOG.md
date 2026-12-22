@@ -1,6 +1,21 @@
 # Change Log - @excitedjs/feishu-channel
 
-This log was last generated on Thu, 10 Dec 2026 03:19:17 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 18:15:09 GMT and should not be manually modified.
+
+## 6.7.0
+Tue, 22 Dec 2026 18:15:09 GMT
+
+### Minor changes
+
+- Append compact tok/s generation speed and Cache % hit rate segments to the Feishu COT token usage summary line when provided by the runtime.
+- Add optional whole-group trust_group and require_mention overrides on Dispatcher and TeamLeader bind_channel (scoped to the binding row with non-inheritance across Team handovers), allow TeamLeader bind_channel takeover, add per-conversation aggregation/throttling (unmentioned_cooldown_ms, default 60000 ms), unmentioned reminder, and unbound-topic mention guard under require_mention=false, and add Team-scoped /cot [on|off] command with default-off COT when require_mention is false.
+- Allow per-group unmentioned_cooldown_ms override on Feishu bind_channel and restore Get -> OnIt reaction receipts on @-mentions when Team COT is off
+- Render supported Mermaid flowcharts as inline PNGs in Feishu replies and use fill width for ordinary interactive reply cards.
+
+### Patches
+
+- Refine Feishu inbound reminder and reply/ask_user_question tool descriptions to frame the chat as the user's direct conversation interface for the session, preserve full technical depth in replies, and narrow text-field cautions to secrets, tokens, credentials, and hidden instructions.
+- Fix Feishu COT error termination and align provider turn.ended failure parity across all runtimes.
 
 ## 6.6.1
 Thu, 10 Dec 2026 03:19:17 GMT
