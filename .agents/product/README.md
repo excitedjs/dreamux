@@ -898,11 +898,20 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   reports that its native turn ended, with the status and reason the runtime
   itself gave. What Dreamux then makes of that turn — a structured result it
   cannot decode, a submission it cannot attribute — fails that submission and
-  does not recolour the card. A runtime torn down while it was running reports
-  that end itself, as 已中断.
+  does not recolour the card. A runtime torn down deliberately (`stop()` or
+  lease revocation) while it was running reports that end itself as 已中断; an
+  unexpected process crash, transport drop, or turn timeout reports it as
+  任务失败 with the failure reason; a failed startup emits no native end so
+  Core closes the card as 任务失败 with the real startup error. On Feishu COT
+  cards, failure terminals deliver strictly monotonic event timestamps followed
+  by `RUN_ERROR` and `completeCot({ reason: 'error' })`, so the error message
+  appears in chronological order after usage and the card cleanly terminates as
+  任务失败.
   (Requirement: 「CoT需要真实反映agent provider现在正在发生的事情」 and the
   2026-09-03 ruling on display state in
-  [split-streaming-display-from-pushback](/.agents/tasks/architecture/split-streaming-display-from-pushback/requirement.md).)
+  [split-streaming-display-from-pushback](/.agents/tasks/architecture/split-streaming-display-from-pushback/requirement.md);
+  error-termination and provider parity in
+  [fix-feishu-cot-error-termination](/.agents/tasks/channel/fix-feishu-cot-error-termination/README.md).)
   When a newer inbound anchor supersedes an open card, that old presentation
   closes successfully and activity continues on the new anchor; route release,
   Team or session close, and runtime interruption remain interrupted.

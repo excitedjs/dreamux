@@ -502,11 +502,12 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   private async stopRuntime(): Promise<void> {
+    const wasReady = this.startOutcome !== null;
     this.setStatus('stopping');
     // Teardown must be initiated before any status/start/restart join. Closing
     // the client is what rejects stuck ready/RPC admissions; the generation
     // fence prevents pre-authority startup work from publishing later.
-    const teardown = this.teardownCodexRuntime();
+    const teardown = this.teardownCodexRuntime({ emitTurnEnd: wasReady });
     void teardown.catch(() => undefined);
     // The terminal writes are awaited so stop cannot resolve before they land
     // — Core revokes this generation's lease right after stop settles — but
@@ -531,7 +532,7 @@ export class CodexRuntime implements AgentRuntime {
     const wasStopping = this.stopping;
     this.stopping = true;
     try {
-      await this.teardownCodexRuntime();
+      await this.teardownCodexRuntime({ emitTurnEnd: false });
       this.stopping = wasStopping;
     } catch (error) {
       // Retain the stop fence together with the process authority. Only a
@@ -541,18 +542,24 @@ export class CodexRuntime implements AgentRuntime {
     }
   }
 
-  private teardownCodexRuntime(): Promise<void> {
+  private teardownCodexRuntime(options?: {
+    readonly failure?: Error;
+    readonly emitTurnEnd?: boolean;
+  }): Promise<void> {
     if (this.teardownTask !== null) return this.teardownTask;
-    const task = this.runTeardown().finally(() => {
+    const task = this.runTeardown(options).finally(() => {
       if (this.teardownTask === task) this.teardownTask = null;
     });
     this.teardownTask = task;
     return task;
   }
 
-  private async runTeardown(): Promise<void> {
+  private async runTeardown(options?: {
+    readonly failure?: Error;
+    readonly emitTurnEnd?: boolean;
+  }): Promise<void> {
     const turnManager = this.turnManager;
-    const managerStop = turnManager?.stop() ?? Promise.resolve();
+    const managerStop = turnManager?.stop(options) ?? Promise.resolve();
     void managerStop.catch(() => undefined);
 
     const client = this.client;
@@ -613,6 +620,7 @@ export class CodexRuntime implements AgentRuntime {
     if (this.stopping || this.fence.isFenced || this.status === 'degraded') {
       return;
     }
+    const wasReady = this.startOutcome !== null;
     // Invalidate any in-flight start generation synchronously so an active
     // startup awaiting durable session publication cannot install TurnManager
     // or overwrite `degraded` with `ready` on a dead transport.
@@ -626,7 +634,10 @@ export class CodexRuntime implements AgentRuntime {
         lastError: reason,
       }),
     );
-    void this.teardownCodexRuntime().catch((error: unknown) => {
+    void this.teardownCodexRuntime({
+      failure: new Error(reason),
+      emitTurnEnd: wasReady,
+    }).catch((error: unknown) => {
       this.log(
         'error',
         'codex runtime teardown after transport loss failed',
@@ -683,9 +694,10 @@ export class CodexRuntime implements AgentRuntime {
    * generation refuse new input and cancel any pending restart immediately.
    */
   private async terminateForFence(): Promise<void> {
+    const wasReady = this.startOutcome !== null;
     this.stopping = true;
     this.generation += 1;
-    await this.teardownCodexRuntime();
+    await this.teardownCodexRuntime({ emitTurnEnd: wasReady });
     // Reached only when teardown converged. A failed teardown propagates to
     // `RuntimeStateFence.terminated()` and leaves the status alone, so a later
     // `stop()` cannot read 'stopped' off a child that was never proved dead.

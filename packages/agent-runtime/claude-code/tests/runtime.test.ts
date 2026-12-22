@@ -1243,6 +1243,7 @@ describe('ClaudeCodeRuntime admission and stop convergence', () => {
 
     releaseReady();
     await expect(starting).rejects.toThrow('claude resident child exited');
+    expect(h.nativeEnds).toEqual([]);
     await expect(runtime.submit({ text: 'after exit' })).resolves.toMatchObject(
       {
         status: 'failed',
@@ -1284,8 +1285,9 @@ describe('ClaudeCodeRuntime leased state sink', () => {
     const runtime = await tracked(h.createRuntime());
     await expect(runtime.start()).rejects.toThrow(/lease revoked/);
     // The fenced runtime tore its native session down rather than leaving it
-    // running unobserved.
+    // running unobserved, and emitted no premature turn.ended before start resolved.
     expect(h.sessions[0]!.alive).toBe(false);
+    expect(h.nativeEnds).toEqual([]);
     await expect(runtime.submit({ text: 'too late' })).resolves.toEqual({
       status: 'stopped',
     });

@@ -393,7 +393,110 @@ describe('CodexRuntime developerInstructions re-supply', () => {
     await stopping;
 
     expect(nativeEnds).toHaveLength(1);
-    expect(nativeEnds[0]!.status).toBe('interrupted');
+    expect(nativeEnds[0]!.status).toBe('failed');
+    expect(nativeEnds[0]!.reason).toContain('EOF');
+  });
+
+  it('treats turn/completed with status=failed and null error as a failed turn', async () => {
+    const client = new FakeCodexRpcClient({
+      autoComplete: false,
+      freshThreadId: 'thr-fail-null',
+      scriptedTurnIds: ['turn-fail-null'],
+    });
+    const nativeEnds: NativeTurnEnd[] = [];
+    const { deps } = makeDeps({
+      client,
+      events: (event) => {
+        if (event.kind === 'turn.ended') nativeEnds.push(event);
+      },
+    });
+    const runtime = new CodexRuntime(identity(null), deps);
+    await runtime.start();
+    const admission = requireSubmitted(await runtime.submit({ text: 'work' }));
+
+    client.emit({
+      method: 'turn/completed',
+      params: {
+        threadId: 'thr-fail-null',
+        turn: {
+          id: 'turn-fail-null',
+          items: [],
+          status: 'failed',
+          error: null,
+        },
+      },
+    });
+
+    const settled = await admission.settled;
+    expect(settled.kind).toBe('completion');
+    if (settled.kind === 'completion') {
+      expect(settled.completion.status).toBe('failed');
+    }
+    expect(nativeEnds).toEqual([
+      expect.objectContaining({
+        status: 'failed',
+        reason: 'codex turn failed',
+      }),
+    ]);
+    await runtime.stop();
+  });
+
+  it('emits no turn.ended when rolling back a failed start after TurnManager construction', async () => {
+    const state = new RecordingStateSink();
+    const origPublish = state.publish.bind(state);
+    state.publish = async (update) => {
+      if (update.kind === 'status' && update.status === 'ready') {
+        throw new Error('ready write failed');
+      }
+      return origPublish(update);
+    };
+    const nativeEnds: NativeTurnEnd[] = [];
+    const { deps } = makeDeps({
+      state,
+      events: (event) => {
+        if (event.kind === 'turn.ended') nativeEnds.push(event);
+      },
+    });
+    const runtime = new CodexRuntime(identity(null), deps);
+    await expect(runtime.start()).rejects.toThrow('ready write failed');
+    expect(nativeEnds).toEqual([]);
+  });
+
+  it('settles a late turn/start ACK as failed (not stopped) when EOF raced admission', async () => {
+    const client = new FakeCodexRpcClient({ autoComplete: false });
+    const nativeEnds: NativeTurnEnd[] = [];
+    const { deps } = makeDeps({
+      client,
+      events: (event) => {
+        if (event.kind === 'turn.ended') nativeEnds.push(event);
+      },
+    });
+    const runtime = new CodexRuntime(identity(null), deps);
+    await runtime.start();
+    client.block('turn/start');
+    const pendingAdmission = runtime.submit({ text: 'racing eof' });
+    await waitFor(() => client.methods.includes('turn/start'));
+
+    // ACK resolves and queues submit()'s continuation microtask, then EOF
+    // fires synchronously in the same tick before bindSubmission runs.
+    client.release('turn/start', { turn: { id: 'turn-late-ack' } });
+    client.emitClose(new Error('EOF during turn/start'));
+
+    const admission = requireSubmitted(await pendingAdmission);
+    const settled = await admission.settled;
+    expect(settled).toEqual({
+      kind: 'failed',
+      error: expect.objectContaining({
+        message: expect.stringContaining('EOF during turn/start'),
+      }),
+    });
+    expect(nativeEnds).toEqual([
+      expect.objectContaining({
+        status: 'failed',
+        reason: expect.stringContaining('EOF during turn/start'),
+      }),
+    ]);
+    await runtime.stop();
   });
 });
 

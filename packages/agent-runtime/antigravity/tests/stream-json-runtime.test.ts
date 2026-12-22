@@ -689,6 +689,13 @@ describe('StreamJsonRuntime', () => {
         (event) => event.kind === 'turn.ended' && event.status === 'completed',
       ),
     ).toBe(false);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'turn.ended',
+        status: 'failed',
+        reason: expect.stringContaining('exited (7)'),
+      }),
+    );
   });
 
   it('emits turn.ended(interrupted) when a state persistence failure fences an active runtime', async () => {

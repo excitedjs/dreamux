@@ -31,6 +31,12 @@ export interface FakeCotCard {
   readonly appendBatches: FeishuCotEventInput[][];
   /** The reason a `completeCot` call closed this card, if one ever did. */
   completedReason: string | null;
+  /** Every `completeCot` call in order, with the event count already appended. */
+  readonly completeCalls: Array<{
+    readonly messageId: string;
+    readonly reason: string;
+    readonly eventsBeforeComplete: number;
+  }>;
 }
 
 export interface FakeCotClient extends FeishuCotClient {
@@ -73,6 +79,7 @@ export function createFakeCotClient(): FakeCotClient {
         appendStarts: [],
         appendBatches: [],
         completedReason: null,
+        completeCalls: [],
       });
       return created;
     },
@@ -95,6 +102,11 @@ export function createFakeCotClient(): FakeCotClient {
       if (card === undefined)
         throw new Error(`no fake COT card ${input.cotId}`);
       card.completedReason = input.reason;
+      card.completeCalls.push({
+        messageId: input.messageId,
+        reason: input.reason,
+        eventsBeforeComplete: card.events.length,
+      });
     },
   };
   return client;

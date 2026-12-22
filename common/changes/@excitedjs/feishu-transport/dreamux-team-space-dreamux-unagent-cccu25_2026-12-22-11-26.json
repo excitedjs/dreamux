@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Fix Feishu COT error termination and align provider turn.ended failure parity across all runtimes.",
+      "type": "patch",
+      "packageName": "@excitedjs/feishu-transport"
+    }
+  ],
+  "packageName": "@excitedjs/feishu-transport",
+  "email": "053700@gmail.com"
+}

@@ -1272,6 +1272,31 @@ settlement is per submission and a native turn is not. Core emits its own
 could ever report one. A provider that wants its work presented live must emit
 the terminal itself.
 
+All five runtime providers (`codex`, `claude-code`, `pi`, `unagent`, and
+`antigravity` across `acp`, `stream-json`, and `tmux`) follow one uniform
+`turn.ended` failure-parity contract (see
+[fix-feishu-cot-error-termination](/.agents/tasks/channel/fix-feishu-cot-error-termination/README.md)):
+
+- **Deliberate stop or lease revocation** (`stop()`, lease-fence teardown, or
+  explicit `interrupt()`) emits `turn.ended` with `status: 'interrupted'` once
+  startup has completed.
+- **Unexpected runtime failure** (child crash, socket/transport EOF, or turn
+  inactivity timeout) emits `turn.ended` with `status: 'failed'` and the error
+  message as `reason`, once — never `interrupted` and never duplicated by a
+  subsequent `stop()`.
+- **Incomplete startup rollback** (any failure, exit, stop, or state-publish
+  fence error before `start()` finishes durable `ready` publication) emits no
+  `turn.ended`, leaving the open card for Core's `projectFailedEnd` carrying
+  the real startup error.
+- **Provider-specific protocol failures**: Codex treats `turn/completed` with
+  `turn.status === 'failed'` as failed even when `turn.error` is null and
+  retains teardown failure reasons across late `turn/start` ACK races; Claude
+  Code emits `turn.ended('failed', reason)` when a sole admitted command is
+  `refused`, `discarded`, or unconsumed-`cancelled` while no other request,
+  consumed turn, or active main-session native turn (excluding subagent
+  `parent_tool_use_id` lines) remains, and preserves `result` error text
+  without leaking prior `lastAssistantText`.
+
 Scheduling asks no question either. A due cron fire is submitted immediately
 through its owner's ordinary admission gate; whether the runtime folds that
 input into a turn already running or starts a new one is the runtime's own

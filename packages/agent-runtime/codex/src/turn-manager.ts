@@ -63,6 +63,7 @@ export class TurnManager {
   private nextNativeAdmission = 0;
   private readonly nativeTurns = new Map<string, NativeTurnRecord>();
   private protocolFailure: Error | null = null;
+  private teardownFailure: Error | null = null;
   private collector: TurnCollector | null = null;
   private tokenUsage: ThreadTokenUsage | null = null;
   private decisionTail: Promise<void> = Promise.resolve();
@@ -94,21 +95,37 @@ export class TurnManager {
     });
   }
 
-  async stop(): Promise<void> {
+  async stop(options?: {
+    readonly failure?: Error;
+    readonly emitTurnEnd?: boolean;
+  }): Promise<void> {
     this.stopped = true;
+    const failure = options?.failure;
+    if (failure !== undefined) this.teardownFailure ??= failure;
     this.collector?.dispose();
     this.collector = null;
     this.reasoningActivity.close();
     while (this.pendingAdmissions.size > 0)
       await Promise.allSettled([...this.pendingAdmissions]);
     // The collector is gone, so nothing will ever report a turn codex started
-    // and never finished: this teardown reports one interrupted end, without
-    // asking whether a turn was open. The manager keeps no such answer; a
-    // consumer with nothing open ignores the end.
-    this.endNativeTurn('interrupted', null);
+    // and never finished: this teardown reports one terminal end (failed with
+    // reason on transport loss, interrupted on deliberate stop), unless a
+    // prior protocol failure already emitted one or a failed startup rollback
+    // suppressed it so Core's projectFailedEnd owns the startup error.
+    if (options?.emitTurnEnd !== false && this.protocolFailure === null) {
+      if (failure !== undefined) {
+        this.endNativeTurn('failed', failure.message);
+      } else {
+        this.endNativeTurn('interrupted', null);
+      }
+    }
+    const settlement: RuntimeSubmissionSettlement =
+      failure !== undefined
+        ? { kind: 'failed', error: failure }
+        : { kind: 'stopped' };
     for (const record of this.nativeTurns.values()) {
       if (record.completion !== null) continue;
-      for (const member of record.members) member.settle({ kind: 'stopped' });
+      for (const member of record.members) member.settle(settlement);
     }
     for (const [turnId, record] of this.nativeTurns) {
       if (record.completion === null) this.nativeTurns.delete(turnId);
@@ -210,12 +227,13 @@ export class TurnManager {
       deferred.settle({ kind: 'completion', completion: selected });
       return;
     }
-    if (this.stopped) {
-      deferred.settle({ kind: 'stopped' });
+    const boundFailure = this.protocolFailure ?? this.teardownFailure;
+    if (boundFailure !== null) {
+      deferred.settle({ kind: 'failed', error: boundFailure });
       return;
     }
-    if (this.protocolFailure !== null) {
-      deferred.settle({ kind: 'failed', error: this.protocolFailure });
+    if (this.stopped) {
+      deferred.settle({ kind: 'stopped' });
       return;
     }
     const record = this.nativeTurns.get(turnId) ?? {

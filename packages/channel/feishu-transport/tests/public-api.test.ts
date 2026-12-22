@@ -256,10 +256,10 @@ it('creates a public COT client with bounded batches and catchable platform erro
     data: {
       cot_id: 'cot',
       message_id: 'cot-message',
-      events: Array.from({ length: 50 }, () => ({
+      events: Array.from({ length: 50 }, (_, index) => ({
         event_type: 'TEXT_MESSAGE_CONTENT',
         content: '{"delta":"hello"}',
-        timestamp: 1234,
+        timestamp: 1234 + index,
       })),
     },
   });

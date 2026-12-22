@@ -325,12 +325,15 @@ export class PiLiveActivity {
     this.closedReasoningKeys.clear();
   }
 
-  emitTeardownEnd(reason: string | null): void {
+  emitTeardownEnd(
+    reason: string | null,
+    status: 'failed' | 'interrupted' = 'interrupted',
+  ): void {
     this.closeAllReasoning();
     this.emit({
       kind: 'turn.ended',
       occurredAt: Date.now(),
-      status: 'interrupted',
+      status,
       reason,
     });
     this.pendingTools.clear();

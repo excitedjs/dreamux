@@ -65,6 +65,11 @@ export function handleProtocolEvent(
   event: ClaudeProtocolEvent,
   context: ProtocolEventContext,
 ): void {
+  if (event.kind === 'command_failed') {
+    endNativeTurn('failed', event.reason, context);
+    context.activity.tools.clear();
+    return;
+  }
   if (event.kind === 'result' || event.kind === 'interrupted') {
     const interrupted = event.kind === 'interrupted';
     const id = event.uuid;

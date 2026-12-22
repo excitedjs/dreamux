@@ -1021,7 +1021,11 @@ describe('native ACP runtime', () => {
     });
     expect(events.some((event) => event.kind === 'turn.result')).toBe(false);
     expect(events).toContainEqual(
-      expect.objectContaining({ kind: 'turn.ended', status: 'interrupted' }),
+      expect.objectContaining({
+        kind: 'turn.ended',
+        status: 'failed',
+        reason: expect.any(String),
+      }),
     );
   });
 
@@ -1145,7 +1149,11 @@ describe('native ACP runtime', () => {
       ),
     );
     expect(events).toContainEqual(
-      expect.objectContaining({ kind: 'turn.ended', status: 'interrupted' }),
+      expect.objectContaining({
+        kind: 'turn.ended',
+        status: 'failed',
+        reason: expect.stringContaining('timed out'),
+      }),
     );
   });
 

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   AgentRuntime,
@@ -524,6 +524,15 @@ describe('PiRuntime contract', () => {
 
     const ambiguous = await runtime.submit({ text: 'CRASH_BEFORE_RESPONSE' });
     expect(ambiguous.status).toBe('ambiguous');
+    await vi.waitFor(() =>
+      expect(h.events).toContainEqual(
+        expect.objectContaining({
+          kind: 'turn.ended',
+          status: 'failed',
+          reason: expect.stringContaining('exited unexpectedly'),
+        }),
+      ),
+    );
   });
 
   it('observes unprompted native background turns and emits turn.result once', async () => {
@@ -587,6 +596,7 @@ describe('PiRuntime contract', () => {
       status: 'stopped',
     });
     await runtime.stop();
+    expect(h.events.filter((e) => e.kind === 'turn.ended')).toEqual([]);
   });
 
   it('handles stop() racing a still-pending start() cleanly', async () => {

@@ -141,6 +141,17 @@ export function createFeishuCotClient(
   options: FeishuCotClientOptions = {},
 ): FeishuCotClient {
   const now = options.now ?? Date.now;
+  // Feishu's COT backend/client does not preserve array order when multiple
+  // events share an identical millisecond timestamp (live probe 2026-12-22:
+  // `end` rendered ahead of `usage` inside the same millisecond batch).
+  // Advance strictly monotonically across events and batches so wire order
+  // always matches emission order.
+  let lastTimestamp = 0;
+  const nextTimestamp = (): number => {
+    const current = now();
+    lastTimestamp = current > lastTimestamp ? current : lastTimestamp + 1;
+    return lastTimestamp;
+  };
   return {
     async createCot(
       input: FeishuCotCreateInput,
@@ -202,7 +213,9 @@ export function createFeishuCotClient(
         method: 'PUT',
         url: '/open-apis/im/v1/message_cot',
         data: {
-          events: input.events.map((event) => toWireEvent(event, now)),
+          events: input.events.map((event) =>
+            toWireEvent(event, nextTimestamp),
+          ),
           message_id: input.messageId,
           cot_id: input.cotId,
         },

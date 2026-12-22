@@ -198,6 +198,7 @@ export type ClaudeProtocolEvent =
       readonly uuid: string | null;
       readonly outcome: TurnOutcome;
     }
+  | { readonly kind: 'command_failed'; readonly reason: string }
   | { readonly kind: 'stream'; readonly line: ClaudeActivityLine }
   | {
       readonly kind: 'result';

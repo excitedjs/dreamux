@@ -6,7 +6,6 @@ import type {
   AgentRuntimeInterruptOutcome,
   AgentRuntimeSubmissionInput,
   DreamuxLogger,
-  JsonSchema,
   RuntimeAdmission,
   RuntimeCompletion,
   RuntimeSubmissionSettlement,
@@ -17,94 +16,19 @@ import {
   UnagentLiveActivity,
 } from './activity-live.js';
 import {
+  deliveryForTrigger,
+  serializeHostOptions,
+  UNAGENT_PROTOCOL_VERSION,
+  type UnagentAttachResult,
+  type UnagentInitializeResult,
+  type UnagentSessionHostOptions,
+} from './protocol.js';
+import {
   restoreActiveTurn,
   type ActiveTurn,
   type PendingSubmission,
 } from './turn-state.js';
 import { PromptResponder } from './prompt-responder.js';
-
-export const UNAGENT_PROTOCOL_VERSION = 1;
-
-/**
- * Exact tool names of unAgent's multi-agent and detached background-task
- * coordination family (shipped in unAgent 0.2.0). These are kernel-bounded
- * orchestration primitives (depth/concurrency caps) and never execute OS
- * commands themselves; the child agents they spawn still go through the
- * regular approval policy for shell/file/network tools.
- */
-export const UNAGENT_AGENT_TOOL_NAMES: readonly string[] = [
-  'subagent',
-  'start_agent',
-  'agent_send',
-  'agent_close',
-  'background_tasks',
-  'background_task_output',
-  'background_task_kill',
-];
-
-/**
- * Maps Dreamux's neutral submission trigger to unAgent's delivery mode
- * (mirrors the Pi provider): a human speaker (or an unlabeled submission)
- * outranks the running work and steers it; scheduled/completion/agent-task/
- * system news waits for the next turn (`followUp`).
- */
-export const deliveryForTrigger = (
-  trigger: AgentRuntimeSubmissionInput['trigger'],
-): 'steer' | 'followUp' =>
-  trigger === undefined || trigger === 'user' ? 'steer' : 'followUp';
-
-export interface UnagentSystemPromptOption {
-  readonly replace?: string;
-  readonly append?: readonly string[];
-}
-
-export interface UnagentMcpServerOption {
-  readonly name: string;
-  readonly config: {
-    readonly type: 'stdio';
-    readonly command: string;
-    readonly args: readonly string[];
-    readonly env: Readonly<Record<string, string>>;
-  };
-}
-
-export type UnagentHostModelOption =
-  | string
-  | {
-      readonly provider: string;
-      readonly model: string;
-    };
-
-export interface UnagentSessionHostOptions {
-  readonly systemPrompt?: UnagentSystemPromptOption;
-  readonly mcpServers?: readonly UnagentMcpServerOption[];
-  readonly skillDirs?: readonly string[];
-  /** Optional launch model override (`string` choice name or `{ provider, model }`). */
-  readonly model?: UnagentHostModelOption;
-  /** Optional launch reasoning effort override. */
-  readonly reasoningEffort?: string;
-  /** Session-bound JSON Schema for the final assistant output (issue #5). */
-  readonly outputSchema?: JsonSchema;
-  /** Extra read-only roots (e.g. downloaded attachment caches). */
-  readonly allowedReadRoots?: readonly string[];
-  /** Session approval posture; allow-all mirrors Claude skip-permissions. */
-  readonly approval?: { readonly mode: 'ask' | 'read-only' | 'allow-all' };
-}
-
-export interface UnagentInitializeResult {
-  readonly protocolVersion: number;
-  readonly capabilities: readonly string[];
-  readonly setupRequired: boolean;
-  readonly serverVersion: string | null;
-}
-
-export interface UnagentAttachResult {
-  readonly sessionId: string;
-  readonly lastSeq: number;
-  readonly state: 'idle' | 'running';
-  readonly contextLimit: number | null;
-  readonly events: readonly unknown[];
-}
 
 interface PendingRequest {
   readonly method: string;
@@ -148,34 +72,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function serializeHostOptions(
-  host?: UnagentSessionHostOptions,
-): Record<string, unknown> {
-  if (host === undefined) return {};
-  return {
-    ...(host.systemPrompt !== undefined
-      ? { systemPrompt: host.systemPrompt }
-      : {}),
-    ...(host.mcpServers !== undefined && host.mcpServers.length > 0
-      ? { mcpServers: host.mcpServers }
-      : {}),
-    ...(host.skillDirs !== undefined && host.skillDirs.length > 0
-      ? { skillDirs: host.skillDirs }
-      : {}),
-    ...(host.outputSchema !== undefined
-      ? { outputSchema: host.outputSchema }
-      : {}),
-    ...(host.model !== undefined ? { model: host.model } : {}),
-    ...(host.reasoningEffort !== undefined
-      ? { reasoningEffort: host.reasoningEffort }
-      : {}),
-    ...(host.allowedReadRoots !== undefined && host.allowedReadRoots.length > 0
-      ? { allowedReadRoots: host.allowedReadRoots }
-      : {}),
-    ...(host.approval !== undefined ? { approval: host.approval } : {}),
-  };
-}
-
 const MAX_RECENT_SETTLED_INPUTS = 64;
 
 /**
@@ -204,6 +100,8 @@ export class UnagentRpcClient {
   private activeTurn: ActiveTurn | null = null;
   private admissionChain: Promise<void> = Promise.resolve();
   private closed = false;
+  /** Non-null while `shutdownDaemon` is awaiting graceful exit; socket close uses `closeForStop`. */
+  private shutdownClose: { readonly emitTurnEnd: boolean } | null = null;
   /** Daemon advertised mid-turn steer (`turn.steer`, or the earlier `session.steer`). */
   private steerSupported = false;
 
@@ -350,8 +248,13 @@ export class UnagentRpcClient {
     return { status: interrupted ? 'interrupted' : 'idle' };
   }
 
-  async shutdownDaemon(reason: string): Promise<void> {
-    if (this.closed || this.socket.destroyed || this.socket.writableEnded) {
+  async shutdownDaemon(
+    reason: string,
+    options?: { readonly emitTurnEnd?: boolean },
+  ): Promise<void> {
+    if (this.closed) return;
+    this.shutdownClose = { emitTurnEnd: options?.emitTurnEnd !== false };
+    if (this.socket.destroyed || this.socket.writableEnded) {
       return;
     }
     try {
@@ -361,28 +264,45 @@ export class UnagentRpcClient {
     }
   }
 
-  closeForStop(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.socket.off('data', this.onData);
-    this.socket.off('close', this.onSocketClose);
-    const stopError = new Error('unAgent RPC client closed');
-    this.rejectPendingRequests(stopError);
-    this.settleAllSubmissions({ kind: 'stopped' });
-    this.activity.emitTurnEnded('interrupted', 'runtime stopped');
-    if (!this.socket.destroyed) {
-      this.socket.destroy();
-    }
+  closeForStop(options?: { readonly emitTurnEnd?: boolean }): void {
+    this.closeTransport(
+      new Error('unAgent RPC client closed'),
+      { kind: 'stopped' },
+      'interrupted',
+      'runtime stopped',
+      options?.emitTurnEnd !== false,
+    );
   }
 
-  failTransport(error: Error): void {
+  failTransport(
+    error: Error,
+    options?: { readonly emitTurnEnd?: boolean },
+  ): void {
+    this.closeTransport(
+      error,
+      { kind: 'failed', error },
+      'failed',
+      error.message,
+      options?.emitTurnEnd !== false,
+    );
+  }
+
+  private closeTransport(
+    requestError: Error,
+    settlement: RuntimeSubmissionSettlement,
+    turnEndStatus: 'failed' | 'interrupted',
+    turnEndReason: string,
+    emitTurnEnd: boolean,
+  ): void {
     if (this.closed) return;
     this.closed = true;
     this.socket.off('data', this.onData);
     this.socket.off('close', this.onSocketClose);
-    this.rejectPendingRequests(error);
-    this.settleAllSubmissions({ kind: 'failed', error });
-    this.activity.emitTurnEnded('interrupted', error.message);
+    this.rejectPendingRequests(requestError);
+    this.settleAllSubmissions(settlement);
+    if (emitTurnEnd) {
+      this.activity.emitTurnEnded(turnEndStatus, turnEndReason);
+    }
     if (!this.socket.destroyed) {
       this.socket.destroy();
     }
@@ -498,15 +418,23 @@ export class UnagentRpcClient {
 
   private readonly onSocketError = (error: Error): void => {
     if (this.closed) return;
-    this.failTransport(error);
+    if (this.shutdownClose !== null) {
+      this.closeForStop(this.shutdownClose);
+      return;
+    }
     this.onFatalTransportError(error);
+    if (!this.closed) this.failTransport(error);
   };
 
   private readonly onSocketClose = (): void => {
     if (this.closed) return;
+    if (this.shutdownClose !== null) {
+      this.closeForStop(this.shutdownClose);
+      return;
+    }
     const error = new Error('unAgent daemon socket closed unexpectedly');
-    this.failTransport(error);
     this.onFatalTransportError(error);
+    if (!this.closed) this.failTransport(error);
   };
 
   private handleLine(line: string): void {

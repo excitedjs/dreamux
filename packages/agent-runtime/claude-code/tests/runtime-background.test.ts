@@ -528,6 +528,149 @@ describe('resident background turns and submitted commands', () => {
     },
   );
 
+  it.each(['refused', 'discarded', 'cancelled'] as const)(
+    'emits a failed turn.ended when a sole admitted command is %s before starting',
+    async (state) => {
+      const h = await harness();
+      h.activity.length = 0;
+      const a = await h.submit('A');
+      const aUuid = h.writes[1]!.uuid;
+      h.lifecycle(aUuid, state);
+      await expect(a.settled).resolves.toMatchObject({
+        kind: 'failed',
+        error: expect.objectContaining({
+          message: `claude command was ${state}`,
+        }),
+      });
+      expect(h.activity.filter((event) => event.kind === 'turn.ended')).toEqual(
+        [
+          expect.objectContaining({
+            status: 'failed',
+            reason: `claude command was ${state}`,
+          }),
+        ],
+      );
+      expect(h.reap).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not prematurely close an active unstarted background turn when another command is refused', async () => {
+    const h = await harness();
+    h.activity.length = 0;
+    // Unstarted native background turn opens a Bash tool call.
+    h.emit({
+      type: 'assistant',
+      uuid: 'bg-asst-1',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'bg-call-1',
+            name: 'Bash',
+            input: { command: 'echo bg', description: 'Run bg echo' },
+          },
+        ],
+      },
+    });
+    const b = await h.submit('B');
+    const bUuid = h.writes[1]!.uuid;
+    h.lifecycle(bUuid, 'refused');
+    await expect(b.settled).resolves.toMatchObject({ kind: 'failed' });
+    // Active background turn must remain open and keep its tool metadata.
+    expect(h.activity.filter((event) => event.kind === 'turn.ended')).toEqual(
+      [],
+    );
+
+    h.emit({
+      type: 'user',
+      uuid: 'bg-user-1',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'bg-call-1',
+            content: 'bg',
+            is_error: false,
+          },
+        ],
+      },
+    });
+    h.result('background finished');
+    expect(
+      h.activity.find(
+        (event) =>
+          event.kind === 'tool.call' &&
+          event.id === 'bg-call-1' &&
+          event.status === 'completed',
+      ),
+    ).toMatchObject({
+      toolName: 'Bash',
+      action: 'run',
+    });
+    expect(h.activity.filter((event) => event.kind === 'turn.ended')).toEqual([
+      expect.objectContaining({ status: 'completed', reason: null }),
+    ]);
+  });
+
+  it.each(['refused', 'discarded', 'cancelled'] as const)(
+    'still emits failed turn.ended when a command is %s after background subagent chatter',
+    async (state) => {
+      const h = await harness();
+      h.activity.length = 0;
+      // Background subagent emits post-result envelopes carrying parent_tool_use_id.
+      h.emit({
+        type: 'assistant',
+        uuid: 'sub-asst-1',
+        parent_tool_use_id: 'toolu_agent_1',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'subagent chatter' }],
+        },
+      });
+      h.emit({
+        type: 'user',
+        uuid: 'sub-user-1',
+        parent_tool_use_id: 'toolu_agent_1',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'sub-call-1',
+              content: 'ok',
+              is_error: false,
+            },
+          ],
+        },
+      });
+      h.emit({
+        type: 'stream_event',
+        parent_tool_use_id: 'toolu_agent_1',
+        event: { type: 'content_block_delta' },
+      });
+
+      const a = await h.submit('A');
+      const aUuid = h.writes[1]!.uuid;
+      h.lifecycle(aUuid, state);
+      await expect(a.settled).resolves.toMatchObject({
+        kind: 'failed',
+        error: expect.objectContaining({
+          message: `claude command was ${state}`,
+        }),
+      });
+      expect(h.activity.filter((event) => event.kind === 'turn.ended')).toEqual(
+        [
+          expect.objectContaining({
+            status: 'failed',
+            reason: `claude command was ${state}`,
+          }),
+        ],
+      );
+    },
+  );
+
   it('reports a failed native end when a background session exits with no pending request', async () => {
     const h = await harness();
     h.activity.length = 0;

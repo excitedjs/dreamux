@@ -466,7 +466,11 @@ export class TurnAggregator {
     const r = this.result;
     if (r === null) return null;
     const text =
-      r.text !== null && r.text.length > 0 ? r.text : this.lastAssistantText;
+      r.text !== null && r.text.length > 0
+        ? r.text
+        : r.isError
+          ? ''
+          : this.lastAssistantText;
     return {
       isError: r.isError,
       text,
