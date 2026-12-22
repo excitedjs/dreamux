@@ -30,5 +30,5 @@
 
 ## Delivery
 
-- Pull request: Not opened.
+- Pull request: https://github.com/excitedjs/dreamux/pull/523
 - Knowledge closeout: Complete.
