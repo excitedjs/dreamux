@@ -24,13 +24,6 @@ interface ActiveReasoningPart {
   receivedDelta: boolean;
 }
 
-export interface PiUsageSeed {
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly contextWindow: number | null;
-  readonly contextUsedTokens: number | null;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -49,6 +42,12 @@ function numberField(obj: Record<string, unknown>, key: string): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? value
     : 0;
+}
+
+function positiveNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : null;
 }
 
 function toJsonValue(value: unknown): JsonValue | null {
@@ -173,17 +172,50 @@ export class PiLiveActivity {
 
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
+  private totalCachedTokens = 0;
+  private sawCacheTelemetry = false;
+  private totalSpeedOutputTokens = 0;
+  private totalGenerationMs = 0;
   private contextWindow: number | null = null;
   private contextUsedTokens: number | null = null;
   private sawUsageInRun = false;
 
   constructor(private readonly events: AgentRuntimeEventSink) {}
 
-  seedUsage(seed: PiUsageSeed): void {
-    this.totalInputTokens = seed.inputTokens;
-    this.totalOutputTokens = seed.outputTokens;
-    this.contextWindow = seed.contextWindow;
-    this.contextUsedTokens = seed.contextUsedTokens;
+  seedFromSessionStats(
+    raw: unknown,
+    fallbackContextWindow: number | null,
+  ): void {
+    if (!isRecord(raw)) return;
+    const tokens = isRecord(raw['tokens']) ? raw['tokens'] : null;
+    const contextUsage = isRecord(raw['contextUsage'])
+      ? raw['contextUsage']
+      : null;
+    const cachedTokens = tokens === null ? 0 : numberField(tokens, 'cacheRead');
+    const cacheWriteTokens =
+      tokens === null ? 0 : numberField(tokens, 'cacheWrite');
+    this.totalInputTokens =
+      tokens === null
+        ? 0
+        : numberField(tokens, 'input') + cachedTokens + cacheWriteTokens;
+    this.totalOutputTokens =
+      tokens === null ? 0 : numberField(tokens, 'output');
+    this.totalCachedTokens = cachedTokens;
+    this.sawCacheTelemetry = cachedTokens > 0 || cacheWriteTokens > 0;
+    this.contextWindow =
+      contextUsage !== null &&
+      typeof contextUsage['contextWindow'] === 'number' &&
+      Number.isFinite(contextUsage['contextWindow']) &&
+      contextUsage['contextWindow'] > 0
+        ? contextUsage['contextWindow']
+        : fallbackContextWindow;
+    this.contextUsedTokens =
+      contextUsage !== null &&
+      typeof contextUsage['tokens'] === 'number' &&
+      Number.isFinite(contextUsage['tokens']) &&
+      contextUsage['tokens'] >= 0
+        ? contextUsage['tokens']
+        : null;
   }
 
   setContextWindow(windowTokens: number | null): void {
@@ -218,6 +250,16 @@ export class PiLiveActivity {
       case 'compaction_end':
         this.handleCompactionEnd(event);
         break;
+      case 'entry_appended': {
+        const entry = event['entry'];
+        if (!isRecord(entry)) break;
+        if (entry['type'] === 'usage' || entry['type'] === 'branch_summary') {
+          this.recordUsage(entry['usage'], false, null, false);
+        } else if (entry['type'] === 'compaction') {
+          this.applyCompaction(entry['usage'], false);
+        }
+        break;
+      }
       case 'session_info_changed': {
         const name = event['name'];
         if (typeof name === 'string' && name.trim() !== '') {
@@ -262,6 +304,22 @@ export class PiLiveActivity {
                 usedTokens: this.contextUsedTokens,
                 windowTokens: this.contextWindow,
               },
+        ...(this.sawCacheTelemetry && this.totalInputTokens > 0
+          ? {
+              cache: {
+                cachedTokens: this.totalCachedTokens,
+                cacheBaseTokens: this.totalInputTokens,
+              },
+            }
+          : {}),
+        ...(this.totalGenerationMs > 0
+          ? {
+              speed: {
+                outputTokens: this.totalSpeedOutputTokens,
+                generationMs: this.totalGenerationMs,
+              },
+            }
+          : {}),
       });
       this.sawUsageInRun = false;
     }
@@ -411,7 +469,11 @@ export class PiLiveActivity {
         text,
       });
     }
-    this.recordUsage(message['usage'], true);
+    this.recordUsage(
+      message['usage'],
+      true,
+      positiveNumber(message['durationMs']),
+    );
     this.currentMsgId = null;
     this.closedReasoningKeys.clear();
   }
@@ -470,8 +532,12 @@ export class PiLiveActivity {
     if (event['aborted'] === true) return;
     const result = event['result'];
     if (!isRecord(result)) return;
+    this.applyCompaction(result['usage'], true);
+  }
+
+  private applyCompaction(usage: unknown, markRunUsage: boolean): void {
     this.compactSeq += 1;
-    this.recordUsage(result['usage'], false);
+    this.recordUsage(usage, false, null, markRunUsage);
     this.contextUsedTokens = null;
     this.emit({
       kind: 'context.compacted',
@@ -480,21 +546,35 @@ export class PiLiveActivity {
     });
   }
 
-  private recordUsage(usage: unknown, updateContext: boolean): void {
+  private recordUsage(
+    usage: unknown,
+    updateContext: boolean,
+    durationMs: number | null = null,
+    markRunUsage: boolean = true,
+  ): void {
     if (!isRecord(usage)) return;
-    const input =
-      numberField(usage, 'input') +
-      numberField(usage, 'cacheRead') +
-      numberField(usage, 'cacheWrite');
+    const cacheRead = numberField(usage, 'cacheRead');
+    const cacheWrite = numberField(usage, 'cacheWrite');
+    const input = numberField(usage, 'input') + cacheRead + cacheWrite;
     const output = numberField(usage, 'output');
     const total = numberField(usage, 'totalTokens');
     if (input === 0 && output === 0 && total === 0) return;
     this.totalInputTokens += input;
     this.totalOutputTokens += output;
+    this.totalCachedTokens += cacheRead;
+    if (cacheRead > 0 || cacheWrite > 0) {
+      this.sawCacheTelemetry = true;
+    }
+    if (durationMs !== null) {
+      this.totalSpeedOutputTokens += output;
+      this.totalGenerationMs += durationMs;
+    }
     if (updateContext) {
       this.contextUsedTokens = total > 0 ? total : input + output;
     }
-    this.sawUsageInRun = true;
+    if (markRunUsage) {
+      this.sawUsageInRun = true;
+    }
   }
 
   private closeAllReasoning(): void {

@@ -461,7 +461,11 @@ describe('TurnAggregator native usage', () => {
     agg.accept(result(models));
     expect(agg.takeOutcome()).toMatchObject({
       text: 'answer',
-      tokenUsage: { inputTokens: 28_568, outputTokens: 69 },
+      tokenUsage: {
+        inputTokens: 28_568,
+        outputTokens: 69,
+        cache: { cachedTokens: 22_000, cacheBaseTokens: 28_568 },
+      },
       contextTokens: 14_500,
     });
     expect(agg.outcome()).toBeNull();
@@ -469,11 +473,43 @@ describe('TurnAggregator native usage', () => {
     agg.accept(assistant(750));
     agg.accept(result({ main: { ...models.main, inputTokens: 10_000 } }));
     expect(agg.takeOutcome()).toMatchObject({
-      tokenUsage: { inputTokens: 34_000, outputTokens: 60 },
+      tokenUsage: {
+        inputTokens: 34_000,
+        outputTokens: 60,
+        cache: { cachedTokens: 20_000, cacheBaseTokens: 34_000 },
+      },
       contextTokens: 14_750,
     });
     agg.accept(result(models));
     expect(agg.takeOutcome()?.contextTokens).toBeNull();
+  });
+
+  it('pairs cacheBaseTokens only from models reporting cacheReadInputTokens and omits cache when absent', () => {
+    const agg = new TurnAggregator();
+    agg.accept(
+      result({
+        cachedModel: {
+          inputTokens: 200,
+          cacheReadInputTokens: 700,
+          cacheCreationInputTokens: 100,
+          outputTokens: 40,
+        },
+        plainModel: {
+          inputTokens: 5_000,
+          outputTokens: 10,
+        },
+      }),
+    );
+    expect(agg.takeOutcome()?.tokenUsage).toEqual({
+      inputTokens: 6_000,
+      outputTokens: 50,
+      cache: { cachedTokens: 700, cacheBaseTokens: 1_000 },
+    });
+
+    agg.accept(result({ plainModel: { inputTokens: 500, outputTokens: 20 } }));
+    const plain = agg.takeOutcome()?.tokenUsage;
+    expect(plain).toEqual({ inputTokens: 500, outputTokens: 20 });
+    expect(plain !== undefined && 'cache' in plain).toBe(false);
   });
 
   it('discards context when native cancellation discards the pending turn', () => {

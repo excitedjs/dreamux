@@ -148,6 +148,28 @@ export type RuntimeActivity =
         readonly usedTokens: number;
         readonly windowTokens: number | null;
       } | null;
+      /**
+       * Session-cumulative prompt-cache counters across requests that reported
+       * cache usage (`cachedTokens` against `cacheBaseTokens`, where
+       * `cacheBaseTokens` counts input tokens only for those requests).
+       * Omitted when the runtime reports no cache telemetry.
+       */
+      readonly cache?: {
+        readonly cachedTokens: number;
+        readonly cacheBaseTokens: number;
+      };
+      /**
+       * Session-cumulative output generation counters across requests with a
+       * positive native duration measurement (`generationMs > 0` — e.g. decode
+       * window in unAgent or monotonic request-to-response `durationMs` in Pi),
+       * keeping `outputTokens` paired with `generationMs` so untimed requests
+       * do not skew throughput. Omitted when the runtime reports no generation
+       * timing.
+       */
+      readonly speed?: {
+        readonly outputTokens: number;
+        readonly generationMs: number;
+      };
     })
   | {
       /**

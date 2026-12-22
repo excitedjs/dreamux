@@ -209,17 +209,21 @@ function assertEntryCount(
  * validated MCP tool catalog are the same "hold this fact, prevent a later
  * mutation from rewriting what was already broadcast" need, just applied
  * directly to an object the caller already knows is JSON-shaped, without
- * paying for another validate/serialize/parse round trip. `Object.isFrozen`
- * short-circuits a value (or sub-value) that is already frozen, so freezing
- * twice, or freezing a structure that shares a frozen branch, does no
- * redundant work.
+ * paying for another validate/serialize/parse round trip. Traversal tracks
+ * visited objects with a `WeakSet` rather than stopping at `Object.isFrozen`,
+ * so a shallow-frozen provider activity never leaves nested sub-objects
+ * (`context`, `cache`, `speed`, etc.) mutable across broadcast listeners.
  */
-export function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) {
+export function deepFreeze<T>(
+  value: T,
+  seen: WeakSet<object> = new WeakSet(),
+): T {
+  if (value === null || typeof value !== 'object' || seen.has(value)) {
     return value;
   }
-  for (const nested of Object.values(value)) deepFreeze(nested);
-  return Object.freeze(value);
+  seen.add(value);
+  for (const nested of Object.values(value)) deepFreeze(nested, seen);
+  return Object.isFrozen(value) ? value : Object.freeze(value);
 }
 
 export function isPlainObject(

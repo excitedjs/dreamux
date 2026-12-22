@@ -113,7 +113,11 @@ export interface ThreadItem {
 export type TurnStatus = 'completed' | 'interrupted' | 'failed' | 'inProgress';
 
 export interface ThreadTokenUsage {
-  total: { inputTokens: number; outputTokens: number };
+  total: {
+    inputTokens: number;
+    outputTokens: number;
+    cachedInputTokens?: number;
+  };
   last: { totalTokens: number };
   modelContextWindow: number | null;
 }

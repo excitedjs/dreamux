@@ -72,12 +72,6 @@ during `session_start` before RPC stdin becomes ready fails startup loudly.
   `ctx.newSession()` or `ctx.switchSession()` (for example Pi's optional
   `/handoff` example extension). Dreamux retains the session identity captured
   at startup.
-- **Background `entry_appended` token usage**: Live `token.usage` seeds
-  cumulative totals from `get_session_stats` at startup and accumulates
-  streamed `message_end` (assistant and `toolResult`) plus `compaction_end`
-  usage. Standalone background `usage` entries forwarded by Pi via
-  `entry_appended` (such as cache warming) are currently ignored during live
-  runs and are reflected on the next restart via `get_session_stats`.
 - **Custom extension queue/hook races during `interrupt()`**: Pi's RPC protocol
   does not clear pending queues atomically inside `abort` and does not assign
   message IDs to `prompt` / `clear_queue` queue entries. Under default Pi usage

@@ -10,11 +10,7 @@ import type {
   RuntimeSubmissionSettlement,
 } from '@excitedjs/dreamux-types';
 
-import {
-  extractAssistantText,
-  PiLiveActivity,
-  type PiUsageSeed,
-} from './activity-live.js';
+import { extractAssistantText, PiLiveActivity } from './activity-live.js';
 import { PI_STRUCTURED_OUTPUT_TOOL_NAME } from './mcp-extension.js';
 
 export interface PiRpcStateData {
@@ -76,12 +72,6 @@ const DIALOG_UI_METHODS = new Set(['select', 'confirm', 'input', 'editor']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function nonNegativeNumber(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? value
-    : 0;
 }
 
 /**
@@ -175,37 +165,19 @@ export class PiRpcClient {
     });
   }
 
-  async seedUsageFromStats(contextWindow: number | null): Promise<void> {
-    const raw = await this.sendCommand({ type: 'get_session_stats' });
-    if (!isRecord(raw)) return;
-    const tokens = isRecord(raw['tokens']) ? raw['tokens'] : null;
-    const contextUsage = isRecord(raw['contextUsage'])
-      ? raw['contextUsage']
-      : null;
-    const seed: PiUsageSeed = {
-      inputTokens:
-        tokens === null
-          ? 0
-          : nonNegativeNumber(tokens['input']) +
-            nonNegativeNumber(tokens['cacheRead']) +
-            nonNegativeNumber(tokens['cacheWrite']),
-      outputTokens: tokens === null ? 0 : nonNegativeNumber(tokens['output']),
-      contextWindow:
-        contextUsage !== null &&
-        typeof contextUsage['contextWindow'] === 'number' &&
-        Number.isFinite(contextUsage['contextWindow']) &&
-        contextUsage['contextWindow'] > 0
-          ? contextUsage['contextWindow']
-          : contextWindow,
-      contextUsedTokens:
-        contextUsage !== null &&
-        typeof contextUsage['tokens'] === 'number' &&
-        Number.isFinite(contextUsage['tokens']) &&
-        contextUsage['tokens'] >= 0
-          ? contextUsage['tokens']
-          : null,
-    };
-    this.activity.seedUsage(seed);
+  seedUsageFromStats(contextWindow: number | null): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.enqueueCommand(
+        { type: 'get_session_stats' },
+        (raw) => {
+          // Seed usage synchronously inside handleResponse before onData parses
+          // any subsequent entry_appended line in the same stdout chunk.
+          this.activity.seedFromSessionStats(raw, contextWindow);
+          resolve();
+        },
+        reject,
+      );
+    });
   }
 
   submit(input: AgentRuntimeSubmissionInput): Promise<RuntimeAdmission> {

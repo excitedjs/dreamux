@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Optimistically populate native cache counters on Codex, Claude Code, and Pi (plus native AssistantMessage.durationMs speed on Pi) and ensure Core deepFreeze freezes nested objects inside shallow-frozen provider activities.",
+      "type": "minor",
+      "packageName": "@excitedjs/agent-runtime-claude-code"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-claude-code",
+  "email": "053700@gmail.com"
+}

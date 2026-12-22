@@ -128,7 +128,24 @@ export function tokenUsageSummary(event: CotTokenUsage): string {
         : formatTokenCount(context.usedTokens);
   }
   const total = event.inputTokens + event.outputTokens;
-  return `Context usage ${contextUsage} | Token usage: total=${formatTokenCount(total)} input=${formatTokenCount(event.inputTokens)} output=${formatTokenCount(event.outputTokens)}`;
+  const parts = [
+    `Context usage ${contextUsage}`,
+    `Token usage: total=${formatTokenCount(total)} input=${formatTokenCount(event.inputTokens)} output=${formatTokenCount(event.outputTokens)}`,
+  ];
+  if (event.speed !== undefined && event.speed.generationMs > 0) {
+    const rate =
+      Math.round(
+        (event.speed.outputTokens * 10_000) / event.speed.generationMs,
+      ) / 10;
+    parts.push(`${rate} tok/s`);
+  }
+  if (event.cache !== undefined && event.cache.cacheBaseTokens > 0) {
+    const hitPercent = Math.round(
+      (event.cache.cachedTokens * 100) / event.cache.cacheBaseTokens,
+    );
+    parts.push(`Cache ${hitPercent}%`);
+  }
+  return parts.join(' | ');
 }
 
 function formatTokenCount(count: number): string {

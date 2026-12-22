@@ -21,6 +21,7 @@ import type {
   RuntimeCompletion,
 } from '@excitedjs/dreamux-types';
 
+import { PiLiveActivity } from '../src/activity-live.js';
 import { defaultPiConfig, type PiConfig } from '../src/config.js';
 import providerFactory from '../src/index.js';
 import { encodePiCwd } from '../src/paths.js';
@@ -387,6 +388,10 @@ describe('PiRuntime contract', () => {
       usedTokens: 185,
       windowTokens: 128000,
     });
+    expect(usageEvent?.cache).toEqual({
+      cachedTokens: 50,
+      cacheBaseTokens: 705,
+    });
   });
 
   it('serializes concurrent idle submit() admissions so two simultaneous prompts never collide (B1)', async () => {
@@ -614,5 +619,357 @@ describe('PiRuntime contract', () => {
       },
     );
     expect(collected).toEqual({ bin: '/usr/local/bin/pi' });
+  });
+});
+
+describe('PiLiveActivity optimistic cache and speed telemetry', () => {
+  it('accumulates native cache counters and pairs assistant durationMs for speed across turns while ignoring toolResult durationMs and untimed seeds', () => {
+    const events: AgentRuntimeEvent[] = [];
+    const activity = new PiLiveActivity((event) => {
+      events.push(event);
+    });
+    activity.seedFromSessionStats(
+      {
+        tokens: {
+          input: 400,
+          output: 500,
+          cacheRead: 1_500,
+          cacheWrite: 100,
+        },
+        contextUsage: { tokens: 2_000, contextWindow: 200_000 },
+      },
+      200_000,
+    );
+
+    activity.onRunStart();
+    // Tool execution durationMs must NOT count toward LLM generation speed.
+    activity.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        durationMs: 9_000,
+        usage: {
+          input: 100,
+          output: 20,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 120,
+        },
+      },
+    });
+    // Assistant message with native monotonic durationMs: paired into speed.
+    activity.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'first' }],
+        durationMs: 2_000,
+        usage: {
+          input: 100,
+          output: 80,
+          cacheRead: 800,
+          cacheWrite: 0,
+          totalTokens: 980,
+        },
+      },
+    });
+    activity.emitRunSettled('completed', null, false);
+
+    const firstUsage = events.find((e) => e.kind === 'token.usage');
+    expect(firstUsage).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'pi-turn-1',
+      inputTokens: 3_000,
+      outputTokens: 600,
+      context: { usedTokens: 980, windowTokens: 200_000 },
+      cache: { cachedTokens: 2_300, cacheBaseTokens: 3_000 },
+      speed: { outputTokens: 80, generationMs: 2_000 },
+    });
+
+    // Second turn: untimed assistant message advances totals and cache, while
+    // speed preserves the previous timed pair without adding untimed output.
+    activity.onRunStart();
+    activity.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'second' }],
+        durationMs: 0,
+        usage: {
+          input: 200,
+          output: 120,
+          cacheRead: 800,
+          cacheWrite: 0,
+          totalTokens: 1_120,
+        },
+      },
+    });
+    activity.emitRunSettled('completed', null, false);
+
+    const usageEvents = events.filter((e) => e.kind === 'token.usage');
+    expect(usageEvents[1]).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'pi-turn-2',
+      inputTokens: 4_000,
+      outputTokens: 720,
+      context: { usedTokens: 1_120, windowTokens: 200_000 },
+      cache: { cachedTokens: 3_100, cacheBaseTokens: 4_000 },
+      speed: { outputTokens: 80, generationMs: 2_000 },
+    });
+  });
+
+  it('omits cache when no cache activity occurred and omits speed when durationMs is absent', () => {
+    const events: AgentRuntimeEvent[] = [];
+    const activity = new PiLiveActivity((event) => {
+      events.push(event);
+    });
+    activity.onRunStart();
+    activity.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'plain' }],
+        usage: {
+          input: 500,
+          output: 50,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 550,
+        },
+      },
+    });
+    activity.emitRunSettled('completed', null, false);
+
+    const usage = events.find((e) => e.kind === 'token.usage');
+    expect(usage).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'pi-turn-1',
+      inputTokens: 500,
+      outputTokens: 50,
+      context: { usedTokens: 550, windowTokens: null },
+    });
+    expect(usage !== undefined && 'cache' in usage).toBe(false);
+    expect(usage !== undefined && 'speed' in usage).toBe(false);
+  });
+
+  it('accumulates standalone entry_appended usage (e.g. cache warming) identically to seeded stats without affecting speed or context', () => {
+    const liveEvents: AgentRuntimeEvent[] = [];
+    const live = new PiLiveActivity((event) => {
+      liveEvents.push(event);
+    });
+    live.setContextWindow(200_000);
+    // Idle cache-warmer entry_appended before a turn starts: updates cumulative
+    // totals and cache telemetry without marking an active run's usage or speed.
+    live.onEvent({
+      type: 'entry_appended',
+      entry: {
+        type: 'usage',
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 50_000,
+          cacheWrite: 0,
+          totalTokens: 50_000,
+        },
+      },
+    });
+    live.onRunStart();
+    live.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'warm' }],
+        durationMs: 1_000,
+        usage: {
+          input: 50_500,
+          output: 50,
+          cacheRead: 500,
+          cacheWrite: 0,
+          totalTokens: 51_050,
+        },
+      },
+    });
+    live.emitRunSettled('completed', null, false);
+
+    // Compare against a fresh resumed instance seeded with equivalent session stats.
+    const resumedEvents: AgentRuntimeEvent[] = [];
+    const resumed = new PiLiveActivity((event) => {
+      resumedEvents.push(event);
+    });
+    resumed.seedFromSessionStats(
+      {
+        tokens: {
+          input: 0,
+          output: 0,
+          cacheRead: 50_000,
+          cacheWrite: 0,
+        },
+        contextUsage: { tokens: null, contextWindow: 200_000 },
+      },
+      200_000,
+    );
+    resumed.onRunStart();
+    resumed.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'warm' }],
+        durationMs: 1_000,
+        usage: {
+          input: 50_500,
+          output: 50,
+          cacheRead: 500,
+          cacheWrite: 0,
+          totalTokens: 51_050,
+        },
+      },
+    });
+    resumed.emitRunSettled('completed', null, false);
+
+    const liveUsage = liveEvents.find((e) => e.kind === 'token.usage');
+    const resumedUsage = resumedEvents.find((e) => e.kind === 'token.usage');
+    expect(liveUsage).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'pi-turn-1',
+      inputTokens: 101_000,
+      outputTokens: 50,
+      context: { usedTokens: 51_050, windowTokens: 200_000 },
+      cache: { cachedTokens: 50_500, cacheBaseTokens: 101_000 },
+      speed: { outputTokens: 50, generationMs: 1_000 },
+    });
+    expect(resumedUsage).toEqual({
+      ...liveUsage,
+      occurredAt: expect.any(Number),
+    });
+  });
+
+  it('accumulates extension compaction entry_appended usage identically to seeded stats while clearing stale context and excluding speed', () => {
+    const liveEvents: AgentRuntimeEvent[] = [];
+    const live = new PiLiveActivity((event) => {
+      liveEvents.push(event);
+    });
+    live.setContextWindow(200_000);
+    live.onRunStart();
+    live.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'turn-1' }],
+        durationMs: 2_000,
+        usage: {
+          input: 16_000,
+          output: 50,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 16_050,
+        },
+      },
+    });
+    // Extension-submitted compaction emits entry_appended without compaction_end.
+    live.onEvent({
+      type: 'entry_appended',
+      entry: {
+        type: 'compaction',
+        usage: {
+          input: 1_000,
+          output: 100,
+          cacheRead: 18_000,
+          cacheWrite: 0,
+          totalTokens: 19_100,
+        },
+      },
+    });
+    live.emitRunSettled('completed', null, false);
+
+    // Second turn after compaction.
+    live.onRunStart();
+    live.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'turn-2' }],
+        durationMs: 2_000,
+        usage: {
+          input: 5_000,
+          output: 50,
+          cacheRead: 5_000,
+          cacheWrite: 0,
+          totalTokens: 10_050,
+        },
+      },
+    });
+    live.emitRunSettled('completed', null, false);
+
+    // Compare against a resumed session seeded with turn-1 + compaction stats.
+    const resumedEvents: AgentRuntimeEvent[] = [];
+    const resumed = new PiLiveActivity((event) => {
+      resumedEvents.push(event);
+    });
+    resumed.seedFromSessionStats(
+      {
+        tokens: {
+          input: 17_000,
+          output: 150,
+          cacheRead: 18_000,
+          cacheWrite: 0,
+        },
+        contextUsage: { tokens: null, contextWindow: 200_000 },
+      },
+      200_000,
+    );
+    resumed.onRunStart();
+    resumed.onEvent({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'turn-2' }],
+        durationMs: 2_000,
+        usage: {
+          input: 5_000,
+          output: 50,
+          cacheRead: 5_000,
+          cacheWrite: 0,
+          totalTokens: 10_050,
+        },
+      },
+    });
+    resumed.emitRunSettled('completed', null, false);
+
+    const liveUsages = liveEvents.filter((e) => e.kind === 'token.usage');
+    const resumedUsage = resumedEvents.find((e) => e.kind === 'token.usage');
+    expect(liveEvents.some((e) => e.kind === 'context.compacted')).toBe(true);
+    // Turn 1 context was cleared by the compaction entry; compaction usage is included.
+    expect(liveUsages[0]).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'pi-turn-1',
+      inputTokens: 35_000,
+      outputTokens: 150,
+      context: null,
+      cache: { cachedTokens: 18_000, cacheBaseTokens: 35_000 },
+      speed: { outputTokens: 50, generationMs: 2_000 },
+    });
+    // Turn 2 cumulative totals and cache match resumed stats 1:1 (45,000 in, 200 out, 23,000 cached).
+    expect(liveUsages[1]).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'pi-turn-2',
+      inputTokens: 45_000,
+      outputTokens: 200,
+      context: { usedTokens: 10_050, windowTokens: 200_000 },
+      cache: { cachedTokens: 23_000, cacheBaseTokens: 45_000 },
+      speed: { outputTokens: 100, generationMs: 4_000 },
+    });
+    expect(resumedUsage).toMatchObject({
+      inputTokens: 45_000,
+      outputTokens: 200,
+      context: { usedTokens: 10_050, windowTokens: 200_000 },
+      cache: { cachedTokens: 23_000, cacheBaseTokens: 45_000 },
+      speed: { outputTokens: 50, generationMs: 2_000 },
+    });
   });
 });

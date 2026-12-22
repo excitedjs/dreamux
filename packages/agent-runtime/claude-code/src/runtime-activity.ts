@@ -85,6 +85,7 @@ export function handleProtocolEvent(
             contextTokens == null
               ? null
               : { usedTokens: contextTokens, windowTokens: null },
+          ...(usage.cache === undefined ? {} : { cache: usage.cache }),
         },
         context.events,
       );
