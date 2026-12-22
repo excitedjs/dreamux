@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Add optional cumulative generation speed and prompt-cache hit counters on token.usage, populate them from unAgent model/usage events, and render compact tok/s and Cache % segments in Feishu COT usage summaries.",
+      "type": "minor",
+      "packageName": "@excitedjs/dreamux-types"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux-types",
+  "email": "053700@gmail.com"
+}
