@@ -15,6 +15,7 @@ import type {
   AgentEntitySpawnResult,
   AgentEntityWorktreeIdentity,
 } from './identity.js';
+import type { PreparedWorktreeClaim } from '../worktree/rollback-claim.js';
 import type { TeamMateWorktreeRequest } from '../worktree/types.js';
 
 export interface SpawnTeamMateInput {
@@ -73,6 +74,12 @@ export interface TeamMateSharedWorkspace {
    * checkout's fate, so persisting a second copy would only let the two drift.
    */
   createdCheckout: boolean;
+  /**
+   * Present when `prepare()` was called with `holdCreationLock: true` on a
+   * newly created checkout: the caller calls `commit()` (verify + unlock) right
+   * before durable identity persistence, or `rollback()` on failure.
+   */
+  creationClaim?: PreparedWorktreeClaim;
 }
 
 /**

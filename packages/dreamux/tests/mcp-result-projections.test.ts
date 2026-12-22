@@ -9,6 +9,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
+import { quoteModelValue } from '@excitedjs/dreamux-utils';
 import { createTeamMateMcpDelegate } from '../src/service/agent/mcp.js';
 import type { TeamMateMessagingOwner } from '../src/service/agent/member-mcp.js';
 import {
@@ -240,6 +241,59 @@ describe.each(['dispatcher', 'team_leader'] as const)(
     });
   },
 );
+
+it('includes repo path and branch in TeamLeader spawn receipt when repo is requested', async () => {
+  const f = await dispatcherFixture();
+  const managedRepo: AgentEntityRuntimeStatus['repo'] = {
+    mode: 'managed',
+    path: '/workspace/.workspace/worktree/repo/mate-1',
+    source_repo: '/repo',
+    branch: 'dreamux/mate-1',
+    base_ref: 'abc123',
+    cleanup: 'delete-on-close',
+    cleanup_state: 'managed-active',
+  };
+  const spawn = vi.spyOn(f.host.teammates, 'spawn').mockResolvedValue({
+    status: 'submitted',
+    teammate: teammateStatus({ repo: managedRepo }),
+  });
+
+  const result = await leaderDelegate(f.host).call({
+    name: 'spawn',
+    arguments: {
+      name_prefix: 'mate',
+      prompt: 'go',
+      intent: 'isolated work',
+      repo: { mode: 'managed' },
+    },
+  });
+
+  expect(spawn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: 'mate',
+      worktree: {
+        mode: 'managed',
+        base_ref: undefined,
+        branch: undefined,
+        cleanup: undefined,
+      },
+    }),
+  );
+  expect(result).toEqual({
+    ok: true,
+    structured: {
+      name: 'mate-1',
+      status: 'submitted',
+      repo: {
+        path: managedRepo.path,
+        branch: managedRepo.branch,
+      },
+    },
+    text:
+      `Started TeamMate "mate-1" in ${quoteModelValue(managedRepo.path)} on branch ${quoteModelValue(managedRepo.branch!)}.\n\n` +
+      TEAMMATE_DISPATCH_SUCCESS_REMINDER,
+  });
+});
 
 it.each([
   {

@@ -1,4 +1,5 @@
 import { DreamuxError, StatedFailure } from '../../platform/errors.js';
+import type { BlockedMemberWorktree } from '../agent/worktree-cleanup.js';
 import type { WorktreeCleanupBlockedReason } from '../worktree/manager.js';
 
 /**
@@ -62,13 +63,38 @@ export class IdempotencyConflictError extends StatedFailure {
  * newly dirty checkout, but it does not reopen the closed Team.
  */
 export class TeamDissolveBlockedError extends DreamuxError {
-  constructor(reason: WorktreeCleanupBlockedReason) {
+  constructor(
+    teamReason: WorktreeCleanupBlockedReason | null,
+    blockedMembers: readonly BlockedMemberWorktree[] = [],
+  ) {
     super(
       'TEAM_DISSOLVE_BLOCKED',
-      `Team dissolve is blocked because the managed worktree is ${reason}. ` +
-        'Commit or move that work, or dissolve with force to discard the checkout.',
+      formatTeamDissolveBlockedMessage(teamReason, blockedMembers),
     );
   }
+}
+
+function formatTeamDissolveBlockedMessage(
+  teamReason: WorktreeCleanupBlockedReason | null,
+  blockedMembers: readonly BlockedMemberWorktree[],
+): string {
+  if (blockedMembers.length === 0 && teamReason !== null) {
+    return (
+      `Team dissolve is blocked because the managed worktree is ${teamReason}. ` +
+      'Commit or move that work, or dissolve with force to discard the checkout.'
+    );
+  }
+  const targets = [
+    ...(teamReason !== null ? [`Team worktree (${teamReason})`] : []),
+    ...blockedMembers.map(
+      (member) => `TeamMate ${JSON.stringify(member.name)} (${member.reason})`,
+    ),
+  ];
+  return (
+    'Team dissolve is blocked because managed worktrees have uncommitted or ' +
+    `unmerged work: ${targets.join(', ')}. ` +
+    'Commit or move that work, or dissolve with force to discard the delete-on-close checkouts.'
+  );
 }
 
 /**

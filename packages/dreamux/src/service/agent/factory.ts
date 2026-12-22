@@ -55,6 +55,17 @@ export class UnbuiltAgent {
       closeNote: note,
     });
   }
+
+  /**
+   * Reclaim a managed worktree on an already-closed member record without
+   * reopening it or altering its original close metadata.
+   */
+  async cleanupWorktree(options?: {
+    force?: boolean;
+  }): Promise<AgentEntityIdentity> {
+    const worktree = await this.deps.worktrees.cleanup(this.identity, options);
+    return this.deps.identities.update({ worktree });
+  }
 }
 
 /** One dispatcher binds fixed collaborators and its shared admission ledger. */

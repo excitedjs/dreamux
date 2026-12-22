@@ -206,14 +206,22 @@ the Team.
   collection startup recovery (keeping `service.ts` under the 700-line cap;
   `TeamService` sits near that cap at ~695 code lines and is a candidate for a
   focused follow-up decomposition).
-  The member collection binds `{ id, workspace }` once for a Team, or `null`
-  for dispatcher members. Ordinary and Workflow creation both use that scope;
-  Team members always record a reuse-cwd workspace and never reclaim the Team
-  checkout. The collection tier (`index.ts`, `commands.ts`, `mcp.ts`) is
-  `TeamCollection`: one materialization cache (construction dedup,
-  live-instance eviction, and the closed-Team worktree recovery sweep) plus a
-  private not-materialized Team list/summary/history projection and the Team
-  Commands and MCP delegate.
+  The member collection binds `{ id, workspace, deferWorktreeCleanup }` once
+  for a Team, or `null` for dispatcher members. Ordinary `teammate.spawn` and
+  Workflow `agent()` creation default to inheriting the Team's shared directory
+  (`reuse-cwd`, `keep`, never reclaiming the Team checkout) and may opt into
+  isolated managed Git worktrees or explicit paths via `repo` (or Workflow
+  `isolation: 'worktree'`). `agent/worktree-cleanup.ts` owns member dissolve
+  precheck, cold close, post-stop reclamation (updating `{ worktree }` via
+  `UnbuiltAgent.cleanupWorktree` without materializing closed entities), and
+  `createMemberWithPreparedWorkspace` (committing the native Git preparing lock
+  in `worktree/rollback-claim.ts` right before durable identity persistence).
+  `team/worktree-cleanup.ts` owns joint Team + member precheck, dissolve record
+  patching, and post-stop `reclaimDissolvedTeamWorktrees`. The collection tier
+  (`index.ts`, `commands.ts`, `mcp.ts`) is `TeamCollection`: one materialization
+  cache (construction dedup, live-instance eviction, and the closed-Team
+  worktree recovery sweep) plus a private not-materialized Team
+  list/summary/history projection and the Team Commands and MCP delegate.
   `TeamCollection` implements `TeamsPort` directly. Admin operations enter
   dispatcher admission and then open the addressed Team; its submit and
   interrupt perform the Team check. The admin scheduler lookup remains a real

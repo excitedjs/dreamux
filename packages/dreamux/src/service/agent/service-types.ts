@@ -92,6 +92,7 @@ export interface WorkflowTeammateSubmitInput {
 export interface CreateLockedTeammateOptions {
   systemPromptAppend?: readonly string[];
   outputSchema?: JsonSchema | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 export interface LockedTeammate {
@@ -142,6 +143,12 @@ export interface TeammateServiceOptions {
    * presentation and routing only and is never persisted.
    */
   role: TeammateRole;
+  /**
+   * Checked right before `close` performs physical worktree removal; when true,
+   * the owning Team has already committed `closed` and will reclaim closed
+   * member worktrees after every runtime and the TeamLeader have stopped.
+   */
+  shouldDeferWorktreeCleanup?: () => boolean;
   loggerFields?: Record<string, unknown>;
 }
 

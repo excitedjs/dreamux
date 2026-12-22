@@ -343,22 +343,28 @@ status: submitted }`) proves only that the request was accepted; writing the
   record or the managed worktree to clear the visible state.
 - Only the precheck that runs before the closed record is written can refuse a
   dirty or unmerged worktree and leave the Team open and running; a non-forced
-  dissolve always calls it first, and a refusal there means nothing else about
-  the dissolve ran. Once that precheck passes (or `force` skips it) and the
-  closed record lands, the Team closes regardless of what the worktree looks
-  like afterward: a member that dirties the worktree in the gap between the
-  precheck and the actual reclaim no longer blocks the dissolve, and a
-  non-forced reclaim then only keeps the directory instead of removing it.
-  `force: true` on the dissolve authorizes `git worktree remove --force` and
-  discards the uncommitted, untracked, or unmerged work in the managed
-  checkout, whenever the reclaim itself runs. `cleanup: keep` and non-managed
-  workspaces are terminally retained. The record's `worktree.cleanup` is
-  written once at creation from the caller's `repo` request: a managed
-  worktree requested without `cleanup` records `delete-on-close`; a reused
-  directory records `keep`. For a managed `delete-on-close` worktree, Dreamux
-  runs `git worktree remove <path>`, forced only under that authorization: it
-  does not use ref reachability as an eligibility check, and neither form
-  deletes the managed branch or its commits.
+  dissolve always assesses both the Team's own managed `delete-on-close`
+  worktree and every Team member's non-terminal managed `delete-on-close`
+  worktree (live, cold, and previously closed with `cleanup_state !== "deleted"`)
+  first, and a refusal (`TEAM_DISSOLVE_BLOCKED`) leaves the Team open and
+  untouched. Once that precheck passes (or `force` skips it) and the closed
+  record lands, the Team closes regardless of what any worktree looks like
+  afterward: a member that dirties a worktree in the gap between the precheck
+  and the post-stop reclaim no longer blocks the dissolve, and a non-forced
+  reclaim keeps that directory instead of removing it. After all Workflows,
+  scheduler jobs, members, and the TeamLeader stop, Dreamux reclaims closed
+  members' eligible/forced managed `delete-on-close` worktrees (patching only
+  `worktree` fields on already-closed member identities) and then reclaims the
+  Team's own managed checkout. `force: true` on the dissolve authorizes
+  `git worktree remove --force` across the Team and all such member checkouts,
+  discarding uncommitted, untracked, or unmerged work in those managed
+  checkouts. `cleanup: keep` and non-managed workspaces (`reuse-cwd`) are
+  terminally retained. Each worktree's `cleanup` is written once at creation
+  from its `repo` request: a managed worktree requested without `cleanup`
+  records `delete-on-close`; a reused directory records `keep`. For a managed
+  `delete-on-close` worktree, Dreamux runs `git worktree remove <path>`, forced
+  only under that authorization: it does not use ref reachability as an
+  eligibility check, and neither form deletes the managed branch or its commits.
 - A Team's cron store file is deleted while its resources close, _after_ the
   closed record is committed — not before — alongside every other child
   resource (Workflows, members, the leader). Once the closed record lands the
