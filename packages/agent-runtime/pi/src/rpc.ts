@@ -17,7 +17,6 @@ export interface PiRpcStateData {
   readonly sessionId: string;
   readonly sessionFile: string | null;
   readonly isStreaming: boolean;
-  readonly contextWindow: number | null;
 }
 
 interface PendingCommand {
@@ -157,7 +156,6 @@ export class PiRpcClient {
                 ? raw['sessionFile']
                 : null,
             isStreaming: raw['isStreaming'] === true,
-            contextWindow,
           });
         },
         reject,
@@ -165,14 +163,14 @@ export class PiRpcClient {
     });
   }
 
-  seedUsageFromStats(contextWindow: number | null): Promise<void> {
+  seedUsageFromStats(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       this.enqueueCommand(
         { type: 'get_session_stats' },
         (raw) => {
           // Seed usage synchronously inside handleResponse before onData parses
           // any subsequent entry_appended line in the same stdout chunk.
-          this.activity.seedFromSessionStats(raw, contextWindow);
+          this.activity.seedFromSessionStats(raw);
           resolve();
         },
         reject,

@@ -628,18 +628,15 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     const activity = new PiLiveActivity((event) => {
       events.push(event);
     });
-    activity.seedFromSessionStats(
-      {
-        tokens: {
-          input: 400,
-          output: 500,
-          cacheRead: 1_500,
-          cacheWrite: 100,
-        },
-        contextUsage: { tokens: 2_000, contextWindow: 200_000 },
+    activity.seedFromSessionStats({
+      tokens: {
+        input: 400,
+        output: 500,
+        cacheRead: 1_500,
+        cacheWrite: 100,
       },
-      200_000,
-    );
+      contextUsage: { tokens: 2_000, contextWindow: 200_000 },
+    });
 
     activity.onRunStart();
     // Tool execution durationMs must NOT count toward LLM generation speed.
@@ -799,18 +796,15 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     const resumed = new PiLiveActivity((event) => {
       resumedEvents.push(event);
     });
-    resumed.seedFromSessionStats(
-      {
-        tokens: {
-          input: 0,
-          output: 0,
-          cacheRead: 50_000,
-          cacheWrite: 0,
-        },
-        contextUsage: { tokens: null, contextWindow: 200_000 },
+    resumed.seedFromSessionStats({
+      tokens: {
+        input: 0,
+        output: 0,
+        cacheRead: 50_000,
+        cacheWrite: 0,
       },
-      200_000,
-    );
+      contextUsage: { tokens: null, contextWindow: 200_000 },
+    });
     resumed.onRunStart();
     resumed.onEvent({
       type: 'message_end',
@@ -909,18 +903,15 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     const resumed = new PiLiveActivity((event) => {
       resumedEvents.push(event);
     });
-    resumed.seedFromSessionStats(
-      {
-        tokens: {
-          input: 17_000,
-          output: 150,
-          cacheRead: 18_000,
-          cacheWrite: 0,
-        },
-        contextUsage: { tokens: null, contextWindow: 200_000 },
+    resumed.seedFromSessionStats({
+      tokens: {
+        input: 17_000,
+        output: 150,
+        cacheRead: 18_000,
+        cacheWrite: 0,
       },
-      200_000,
-    );
+      contextUsage: { tokens: null, contextWindow: 200_000 },
+    });
     resumed.onRunStart();
     resumed.onEvent({
       type: 'message_end',

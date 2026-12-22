@@ -153,7 +153,7 @@ describe('PiRpcClient and PiRuntime edge-case regressions (Round 2)', () => {
       silentLogger,
     );
 
-    const seedPromise = rpc.seedUsageFromStats(200_000);
+    const seedPromise = rpc.seedUsageFromStats();
     await new Promise((r) => setTimeout(r, 10));
     const statsCmd = sent[0]!;
     expect(statsCmd['type']).toBe('get_session_stats');

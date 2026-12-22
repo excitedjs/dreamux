@@ -145,14 +145,7 @@ export interface TurnOutcome {
    * was returned.
    */
   readonly hasStructuredOutput: boolean;
-  readonly tokenUsage?: {
-    readonly inputTokens: number;
-    readonly outputTokens: number;
-    readonly cache?: {
-      readonly cachedTokens: number;
-      readonly cacheBaseTokens: number;
-    };
-  };
+  readonly tokenUsage?: ResultEnvelope['tokenUsage'];
   readonly contextTokens?: number | null;
 }
 

@@ -301,7 +301,7 @@ export class PiRuntime implements AgentRuntime {
         );
       }
       try {
-        await rpc.seedUsageFromStats(state.contextWindow);
+        await rpc.seedUsageFromStats();
       } catch (error) {
         // Transport death during stats seed must abort startup cleanly.
         this.assertLiveStart(activeChild, activeRpc);

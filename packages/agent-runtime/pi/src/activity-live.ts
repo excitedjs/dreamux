@@ -182,33 +182,24 @@ export class PiLiveActivity {
 
   constructor(private readonly events: AgentRuntimeEventSink) {}
 
-  seedFromSessionStats(
-    raw: unknown,
-    fallbackContextWindow: number | null,
-  ): void {
+  seedFromSessionStats(raw: unknown): void {
     if (!isRecord(raw)) return;
-    const tokens = isRecord(raw['tokens']) ? raw['tokens'] : null;
+    this.totalInputTokens = 0;
+    this.totalOutputTokens = 0;
+    this.totalCachedTokens = 0;
+    this.sawCacheTelemetry = false;
+    this.recordUsage(raw['tokens'], false, null, false);
     const contextUsage = isRecord(raw['contextUsage'])
       ? raw['contextUsage']
       : null;
-    const cachedTokens = tokens === null ? 0 : numberField(tokens, 'cacheRead');
-    const cacheWriteTokens =
-      tokens === null ? 0 : numberField(tokens, 'cacheWrite');
-    this.totalInputTokens =
-      tokens === null
-        ? 0
-        : numberField(tokens, 'input') + cachedTokens + cacheWriteTokens;
-    this.totalOutputTokens =
-      tokens === null ? 0 : numberField(tokens, 'output');
-    this.totalCachedTokens = cachedTokens;
-    this.sawCacheTelemetry = cachedTokens > 0 || cacheWriteTokens > 0;
-    this.contextWindow =
+    if (
       contextUsage !== null &&
       typeof contextUsage['contextWindow'] === 'number' &&
       Number.isFinite(contextUsage['contextWindow']) &&
       contextUsage['contextWindow'] > 0
-        ? contextUsage['contextWindow']
-        : fallbackContextWindow;
+    ) {
+      this.contextWindow = contextUsage['contextWindow'];
+    }
     this.contextUsedTokens =
       contextUsage !== null &&
       typeof contextUsage['tokens'] === 'number' &&
