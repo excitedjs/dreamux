@@ -985,9 +985,15 @@ emit another usage activity.
 
 - The payload carries `inputTokens`/`outputTokens` — the native runtime's
   cumulative session totals — plus optional context
-  `{usedTokens, windowTokens}`. Values pass through verbatim; the runtime
-  differences nothing and keeps no history. A consumer derives a turn delta
-  by differencing consecutive snapshots for the same agent.
+  `{usedTokens, windowTokens}`, optional paired cumulative prompt-cache
+  counters `cache?: {cachedTokens, cacheBaseTokens}`, and optional paired
+  cumulative output-generation counters `speed?: {outputTokens, generationMs}`.
+  Paired counters include only requests that reported the corresponding
+  telemetry (`cacheBaseTokens` counts input only for cache-reporting requests;
+  `speed.outputTokens` counts output only for requests with positive
+  `generationMs`). Values pass through verbatim; the runtime differences
+  nothing and keeps no history. A consumer derives a turn delta by differencing
+  consecutive snapshots for the same agent.
 - Codex's collector forwards matching-thread `thread/tokenUsage/updated`.
   TurnManager replaces one latest snapshot, consumes it at the turn's
   terminal, and clears it both there and on a collector/thread change.
@@ -1431,7 +1437,14 @@ native message id. Submissions settle strictly on `turn/completed`, never on
 are denied immediately (`scope: "once"`) by default; opting into
 `auto_approve_injected_mcp: true` allows only Dreamux-injected MCP tools
 (`dreamux-<name>.*`) while continuing to deny all other unapproved tool calls.
-Unattended `user-input/requested` prompts are cancelled (`unavailable`). Cold
+Unattended `user-input/requested` prompts are cancelled (`unavailable`). Live
+`token.usage` seeds from replayed `model/usage` events on `session.resume`
+(`afterSeq: 0`) and accumulates live `model/usage` events across the session
+(`usage.input` already includes `usage.cached` and is never double-counted),
+pairing `usage.cached` with `usage.input` into optional `cache` counters and
+pairing `usage.output` with positive `timing.generationMs` (additive optional
+field from [unagent-dev/unagent#25](https://github.com/unagent-dev/unagent/pull/25))
+into optional `speed` counters. Cold
 `readRecentActivity` reads `<dataDir>/sessions/<sessionId>/events.jsonl` via
 the shared `@excitedjs/dreamux-utils` `readJsonlTailWindow` scanner with
 verified opaque cursors and bounded forward `tool/result` outcome lookup across

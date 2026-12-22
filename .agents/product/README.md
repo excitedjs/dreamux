@@ -767,22 +767,27 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   final batch. A replacement card starts from new increments without replay.
   (Task: [stream COT reasoning](/.agents/tasks/channel/stream-cot-reasoning/README.md).)
 - **A native turn closes with a compact usage line when metrics are available.**
-  Both built-in runtimes emit a dedicated `token.usage` activity immediately
+  Supported runtimes emit a dedicated `token.usage` activity immediately
   before the native end, carrying the native runtime's cumulative session
   counters; the Feishu CoT layer renders them as
-  `Context usage <value> | Token usage: total=<count> input=<count> output=<count>`.
+  `Context usage <value> | Token usage: total=<count> input=<count> output=<count>`,
+  optionally appending `| <rate> tok/s` and `| Cache <percent>%` when the
+  runtime supplies paired cumulative generation-speed (`speed`) or prompt-cache
+  (`cache`) counters (as unAgent does).
   Codex shows context percentage when the app-server supplies a positive
   window; without one the field is absent and the line shows `n/a`. Claude
   Code structurally lacks a window, so it shows its latest main-model input
   token count (excluding the final response) as a compact number. Counts use
   decimal lowercase `k`, `m`, and `b`, at most one decimal, and plain numbers
-  below 1,000. Totals are native cumulative measurements, not a Dreamux
-  historical ledger; Claude's cumulative scope is its resident query/process.
-  Missing totals omit the activity. The counters are not
-  conversation content: the line is display-only, never an answer delivered to
-  another agent or inserted into model context, and the activity is live-only
-  with no cold-read replay.
-  (Task: [standalone-token-usage-activity](/.agents/tasks/architecture/standalone-token-usage-activity/README.md).)
+  below 1,000; `tok/s` rounds to at most one decimal (dropping trailing `.0`),
+  and cache hit rate rounds to a whole percentage. Totals are native cumulative
+  measurements, not a Dreamux historical ledger; Claude's cumulative scope is
+  its resident query/process. Missing totals omit the activity, and missing or
+  zero-denominator speed/cache metrics omit only their own segment. The counters
+  are not conversation content: the line is display-only, never an answer
+  delivered to another agent or inserted into model context, and the activity is
+  live-only with no cold-read replay.
+  (Tasks: [standalone-token-usage-activity](/.agents/tasks/architecture/standalone-token-usage-activity/README.md), [display-unagent-speed-and-cache-hit-rate](/.agents/tasks/channel/display-unagent-speed-and-cache-hit-rate/README.md).)
 - **A runtime's own conversation traffic is not the agent speaking.** What a
   Claude Code session emits as a `user` envelope — its tool results, and the
   context the CLI injects into its own conversation such as the whole SKILL.md

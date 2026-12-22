@@ -23,6 +23,18 @@ function nonNegativeNumber(value: unknown): number {
     : 0;
 }
 
+function optionalNonNegativeNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : null;
+}
+
+function positiveNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
 function toJsonValue(value: unknown): JsonValue | null {
   if (
     value === null ||
@@ -149,6 +161,10 @@ export class UnagentLiveActivity {
   private readonly openTools = new Map<string, TrackedToolCall>();
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
+  private totalCachedTokens = 0;
+  private totalCacheBaseTokens = 0;
+  private totalSpeedOutputTokens = 0;
+  private totalGenerationMs = 0;
   private contextWindowTokens: number | null = null;
   private lastContextUsedTokens: number | null = null;
   private sawTurnUsage = false;
@@ -164,7 +180,7 @@ export class UnagentLiveActivity {
   seedUsageFromEvents(replayed: readonly unknown[]): void {
     for (const raw of replayed) {
       if (!isRecord(raw) || raw['type'] !== 'model/usage') continue;
-      this.accumulateUsage(raw['usage'], false);
+      this.accumulateUsage(raw, false);
     }
   }
 
@@ -238,7 +254,7 @@ export class UnagentLiveActivity {
     }
 
     if (type === 'model/usage') {
-      this.accumulateUsage(event['usage'], true);
+      this.accumulateUsage(event, true);
       return;
     }
 
@@ -282,6 +298,22 @@ export class UnagentLiveActivity {
               windowTokens: this.contextWindowTokens,
             }
           : null,
+      ...(this.totalCacheBaseTokens > 0
+        ? {
+            cache: {
+              cachedTokens: this.totalCachedTokens,
+              cacheBaseTokens: this.totalCacheBaseTokens,
+            },
+          }
+        : {}),
+      ...(this.totalGenerationMs > 0
+        ? {
+            speed: {
+              outputTokens: this.totalSpeedOutputTokens,
+              generationMs: this.totalGenerationMs,
+            },
+          }
+        : {}),
     });
   }
 
@@ -299,14 +331,32 @@ export class UnagentLiveActivity {
     });
   }
 
-  private accumulateUsage(raw: unknown, markTurn: boolean): void {
+  private accumulateUsage(
+    event: Record<string, unknown>,
+    markTurn: boolean,
+  ): void {
+    const raw = event['usage'];
     if (!isRecord(raw)) return;
     const input = nonNegativeNumber(raw['input']);
     const output = nonNegativeNumber(raw['output']);
+    // unAgent normalizes `usage.input` to already include cached tokens across
+    // all providers, so never add `cached` into `totalInputTokens` or context.
     this.totalInputTokens += input;
     this.totalOutputTokens += output;
     if (input > 0) {
       this.lastContextUsedTokens = input;
+    }
+    const cached = optionalNonNegativeNumber(raw['cached']);
+    if (cached !== null) {
+      this.totalCachedTokens += cached;
+      this.totalCacheBaseTokens += input;
+    }
+    const timing = isRecord(event['timing']) ? event['timing'] : null;
+    const generationMs =
+      timing !== null ? positiveNumber(timing['generationMs']) : null;
+    if (generationMs !== null) {
+      this.totalSpeedOutputTokens += output;
+      this.totalGenerationMs += generationMs;
     }
     if (markTurn) {
       this.sawTurnUsage = true;

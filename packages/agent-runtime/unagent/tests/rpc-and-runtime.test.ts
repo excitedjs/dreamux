@@ -11,6 +11,7 @@ import type {
   AgentRuntimeStateUpdate,
 } from '@excitedjs/dreamux-types';
 
+import { UnagentLiveActivity } from '../src/activity-live.js';
 import { defaultUnagentConfig, type UnagentConfig } from '../src/config.js';
 import { UnagentRuntime } from '../src/runtime.js';
 
@@ -511,5 +512,122 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
       }).context,
     );
     await expect(missingResumeRt.start()).rejects.toThrow(/session not found/i);
+  });
+});
+
+describe('UnagentLiveActivity cumulative cache and speed telemetry', () => {
+  it('accumulates paired cache and speed counters across replay and live events without double-counting cached input', () => {
+    const events: AgentRuntimeEvent[] = [];
+    const activity = new UnagentLiveActivity((event) => {
+      events.push(event);
+    });
+    activity.setContextWindow(128_000);
+
+    // Seed from session.resume replay:
+    // 1. Legacy event without timing or cached: counts toward total input/output only.
+    // 2. Historical timed + cached event: counts toward paired cache and speed counters.
+    activity.seedUsageFromEvents([
+      {
+        type: 'model/usage',
+        turnId: 't-old-1',
+        step: 1,
+        usage: { input: 5_000, output: 9_000 },
+      },
+      {
+        type: 'model/usage',
+        turnId: 't-old-2',
+        step: 1,
+        usage: { input: 1_000, output: 100, cached: 800 },
+        timing: { generationMs: 2_000 },
+      },
+    ]);
+
+    // Live turn:
+    // 1. Zero-length timing window is ignored for speed, while cached=0 still counts in cacheBase.
+    activity.onSessionEvent({
+      type: 'model/usage',
+      turnId: 't-live',
+      step: 1,
+      usage: { input: 2_000, output: 50, cached: 0 },
+      timing: { generationMs: 0 },
+    });
+    // 2. Normal timed + cached request.
+    activity.onSessionEvent({
+      type: 'model/usage',
+      turnId: 't-live',
+      step: 2,
+      usage: { input: 3_000, output: 300, cached: 2_200 },
+      timing: { generationMs: 3_000 },
+    });
+
+    activity.flushTurnUsage('t-live', 1_700_000_000_000);
+
+    expect(events).toEqual([
+      {
+        kind: 'token.usage',
+        id: 't-live',
+        occurredAt: 1_700_000_000_000,
+        // input already includes cached across all providers (5000 + 1000 + 2000 + 3000)
+        inputTokens: 11_000,
+        outputTokens: 9_450,
+        context: { usedTokens: 3_000, windowTokens: 128_000 },
+        // Only requests reporting `cached` (1000 + 2000 + 3000 = 6000; cached = 800 + 0 + 2200 = 3000)
+        cache: { cachedTokens: 3_000, cacheBaseTokens: 6_000 },
+        // Only requests with positive `generationMs` (100 + 300 = 400 over 2000 + 3000 = 5000ms)
+        speed: { outputTokens: 400, generationMs: 5_000 },
+      },
+    ]);
+
+    // Second turn without cache or timing telemetry: total counters advance while
+    // prior cumulative cache and speed counters survive across flushes.
+    activity.onSessionEvent({
+      type: 'model/usage',
+      turnId: 't-live-2',
+      step: 1,
+      usage: { input: 4_000, output: 150 },
+    });
+    activity.flushTurnUsage('t-live-2', 1_700_000_000_100);
+
+    expect(events[1]).toEqual({
+      kind: 'token.usage',
+      id: 't-live-2',
+      occurredAt: 1_700_000_000_100,
+      inputTokens: 15_000,
+      outputTokens: 9_600,
+      context: { usedTokens: 4_000, windowTokens: 128_000 },
+      cache: { cachedTokens: 3_000, cacheBaseTokens: 6_000 },
+      speed: { outputTokens: 400, generationMs: 5_000 },
+    });
+  });
+
+  it('omits cache and speed when events carry neither telemetry field', () => {
+    const events: AgentRuntimeEvent[] = [];
+    const activity = new UnagentLiveActivity((event) => {
+      events.push(event);
+    });
+    activity.onSessionEvent({
+      type: 'model/usage',
+      turnId: 't-plain',
+      step: 1,
+      usage: { input: 400, output: 80 },
+    });
+    activity.flushTurnUsage('t-plain', 1_700_000_000_001);
+
+    expect(events).toEqual([
+      {
+        kind: 'token.usage',
+        id: 't-plain',
+        occurredAt: 1_700_000_000_001,
+        inputTokens: 400,
+        outputTokens: 80,
+        context: { usedTokens: 400, windowTokens: null },
+      },
+    ]);
+    const usage = events[0];
+    expect(usage?.kind).toBe('token.usage');
+    if (usage?.kind === 'token.usage') {
+      expect('cache' in usage).toBe(false);
+      expect('speed' in usage).toBe(false);
+    }
   });
 });
