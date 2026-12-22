@@ -20,7 +20,7 @@
 
 ## Delivery
 
-- Pull request: Pending opening against `next`.
+- Pull request: [#520](https://github.com/excitedjs/dreamux/pull/520).
 - Independent review: Round 1 `REQUEST_CHANGES` (half-up rounding arithmetic order in `card.ts` + multi-turn persistence assertion in `rpc-and-runtime.test.ts`); both findings accepted and resolved; Round 2 holistic re-review `APPROVE` with no remaining findings.
 - Knowledge closeout: Complete. Updated [Observing agents](/.agents/product/README.md#observing-agents), [Native Turn Usage Activity](/.agents/domains/provider-runtime.md#native-turn-usage-activity), and [unAgent External Provider](/.agents/domains/provider-runtime.md#unagent-external-provider).
 - Unchanged owners: `.agents/domains/channel.md`, config/state/maintenance references, directory `CLAUDE.md`, `.agents/glossary.md`, and `.agents/root.md` are N/A because no channel routing/redaction invariant, persisted config/state format, glossary term, or root routing changed.
