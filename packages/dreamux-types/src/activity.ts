@@ -160,9 +160,11 @@ export type RuntimeActivity =
       };
       /**
        * Session-cumulative output generation counters across requests with a
-       * measured positive decode window (`generationMs > 0`), keeping
-       * `outputTokens` paired with `generationMs` so untimed requests do not
-       * skew throughput. Omitted when the runtime reports no generation timing.
+       * positive native duration measurement (`generationMs > 0` — e.g. decode
+       * window in unAgent or monotonic request-to-response `durationMs` in Pi),
+       * keeping `outputTokens` paired with `generationMs` so untimed requests
+       * do not skew throughput. Omitted when the runtime reports no generation
+       * timing.
        */
       readonly speed?: {
         readonly outputTokens: number;

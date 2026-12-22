@@ -116,6 +116,8 @@ function parseModelUsage(value: unknown): ResultEnvelope['tokenUsage'] {
   if (!isObject(value) || Object.keys(value).length === 0) return undefined;
   let inputTokens = 0;
   let outputTokens = 0;
+  let cachedTokens = 0;
+  let cacheBaseTokens = 0;
   for (const model of Object.values(value)) {
     if (!isObject(model)) return undefined;
     const input = sumTokenCounts(
@@ -127,8 +129,19 @@ function parseModelUsage(value: unknown): ResultEnvelope['tokenUsage'] {
     if (input === undefined || output === undefined) return undefined;
     inputTokens += input;
     outputTokens += output;
+    const cacheRead = sumTokenCounts(model['cacheReadInputTokens']);
+    if (cacheRead !== undefined) {
+      cachedTokens += cacheRead;
+      cacheBaseTokens += input;
+    }
   }
-  return { inputTokens, outputTokens };
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cacheBaseTokens > 0
+      ? { cache: { cachedTokens, cacheBaseTokens } }
+      : {}),
+  };
 }
 
 function mainContextTokens(raw: JsonObject): number | null {

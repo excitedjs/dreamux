@@ -998,14 +998,20 @@ emit another usage activity.
   TurnManager replaces one latest snapshot, consumes it at the turn's
   terminal, and clears it both there and on a collector/thread change.
   Input/output come from `total.inputTokens` and `total.outputTokens`; cached
-  input and reasoning output are already included. Context is included only
+  input and reasoning output are already included. When `total.cachedInputTokens`
+  is present and `total.inputTokens > 0`, Codex also populates
+  `cache: {cachedTokens, cacheBaseTokens: total.inputTokens}` (and omits `speed`
+  because app-server reports no generation duration). Context is included only
   when `last.totalTokens` and a _positive_ `modelContextWindow` are both
   present; otherwise the activity carries `context: null` and a display layer
   renders `n/a` — the historical line — rather than a used count that would
   be indistinguishable from a runtime that structurally lacks a window.
 - Claude's stream parser sums the current result's `modelUsage` entries:
   input includes `inputTokens`, `cacheReadInputTokens` and
-  `cacheCreationInputTokens`; output is `outputTokens`. These are native
+  `cacheCreationInputTokens`; output is `outputTokens`. Models reporting
+  `cacheReadInputTokens` also populate paired `cache` counters against those
+  models' total input (omitting `speed`, which has no native decode duration).
+  These are native
   resident-query cumulative values, not per-turn `result.usage` and not totals
   guaranteed across process restarts. Context used is the latest main
   assistant's `message.usage` input plus cache-read/cache-creation input,
@@ -1392,9 +1398,17 @@ session-dir precedence (`--session-dir` > `PI_CODING_AGENT_SESSION_DIR` >
 writes serialize through admission ACK; `interrupt()` clears pending Pi queues
 first (settling removed Dreamux queued submissions as `stopped` from
 `clear_queue` confirmation) and then sends `abort` while gating new
-submissions. Live `token.usage` seeds from `get_session_stats` at startup and
-accumulates `message_end` (assistant and `toolResult`) plus `compaction_end`
-usage; cold `readRecentActivity` walks Pi's active v3 tree branch with bounded
+submissions. Live `token.usage` seeds from `get_session_stats` at startup (including
+`cacheRead`/`cacheWrite`, applied synchronously inside the RPC response
+callback before parsing trailing chunk lines) and accumulates `message_end`
+(assistant and `toolResult`), `compaction_end`, and standalone `entry_appended`
+(`usage`, `branch_summary`, and extension `compaction`; note Pi 1.11.0
+`navigateTree({ summarize: true })` `branch_summary` usage is restored via
+startup `get_session_stats` when not pushed over RPC) counters, emitting
+`cache` when cache activity is present and pairing assistant `usage.output` with
+positive native `AssistantMessage.durationMs` into `speed` (ignoring
+`ToolResultMessage.durationMs` and untimed seeded output); cold
+`readRecentActivity` walks Pi's active v3 tree branch with bounded
 tail windows and branch-anchored cursors.
 
 Source:

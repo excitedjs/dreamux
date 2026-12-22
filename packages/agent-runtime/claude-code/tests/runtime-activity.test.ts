@@ -558,6 +558,31 @@ describe('handleProtocolEvent token usage', () => {
     ]);
   });
 
+  it('forwards optional cache counters on token.usage when present', () => {
+    const h = makeHarness();
+    h.fire(
+      resultEvent(
+        outcome({
+          tokenUsage: {
+            inputTokens: 28_568,
+            outputTokens: 69,
+            cache: { cachedTokens: 22_000, cacheBaseTokens: 28_568 },
+          },
+          contextTokens: 14_500,
+        }),
+      ),
+    );
+    expect(h.activityEvents[0]).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'result-uuid',
+      inputTokens: 28_568,
+      outputTokens: 69,
+      context: { usedTokens: 14_500, windowTokens: null },
+      cache: { cachedTokens: 22_000, cacheBaseTokens: 28_568 },
+    });
+  });
+
   it('emits no usage event when the native result has no metrics', () => {
     const h = makeHarness();
     h.fire(resultEvent(outcome()));

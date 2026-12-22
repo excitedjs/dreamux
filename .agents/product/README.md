@@ -773,7 +773,10 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   `Context usage <value> | Token usage: total=<count> input=<count> output=<count>`,
   optionally appending `| <rate> tok/s` and `| Cache <percent>%` when the
   runtime supplies paired cumulative generation-speed (`speed`) or prompt-cache
-  (`cache`) counters (as unAgent does).
+  (`cache`) counters (unAgent supplies both `cache` and decode-window `speed`;
+  Pi supplies `cache` and `AssistantMessage.durationMs` `speed`; Codex and
+  Claude Code supply native `cache` and omit `speed`; Antigravity omits
+  `token.usage`).
   Codex shows context percentage when the app-server supplies a positive
   window; without one the field is absent and the line shows `n/a`. Claude
   Code structurally lacks a window, so it shows its latest main-model input

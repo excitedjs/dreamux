@@ -122,6 +122,10 @@ export interface ResultEnvelope {
   readonly tokenUsage?: {
     readonly inputTokens: number;
     readonly outputTokens: number;
+    readonly cache?: {
+      readonly cachedTokens: number;
+      readonly cacheBaseTokens: number;
+    };
   };
 }
 
@@ -144,6 +148,10 @@ export interface TurnOutcome {
   readonly tokenUsage?: {
     readonly inputTokens: number;
     readonly outputTokens: number;
+    readonly cache?: {
+      readonly cachedTokens: number;
+      readonly cacheBaseTokens: number;
+    };
   };
   readonly contextTokens?: number | null;
 }

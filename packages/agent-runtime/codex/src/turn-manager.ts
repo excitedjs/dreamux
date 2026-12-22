@@ -654,6 +654,8 @@ function tokenUsageActivity(
     isTokenCount(contextUsed) &&
     isTokenCount(contextWindow) &&
     contextWindow > 0;
+  const cachedInput = usage?.total?.cachedInputTokens;
+  const hasCache = isTokenCount(cachedInput) && input > 0;
   return {
     kind: 'token.usage',
     occurredAt: Date.now(),
@@ -663,6 +665,9 @@ function tokenUsageActivity(
     context: hasContext
       ? { usedTokens: contextUsed, windowTokens: contextWindow }
       : null,
+    ...(hasCache
+      ? { cache: { cachedTokens: cachedInput, cacheBaseTokens: input } }
+      : {}),
   };
 }
 

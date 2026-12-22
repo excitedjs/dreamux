@@ -825,7 +825,7 @@ describe('CodexRuntime token usage', () => {
       inputTokens,
       outputTokens,
       totalTokens: inputTokens + outputTokens,
-      cachedInputTokens: 10_000,
+      cachedInputTokens: Math.min(10_000, inputTokens),
       reasoningOutputTokens: 10,
     },
     last: { totalTokens: 14_500 },
@@ -865,6 +865,7 @@ describe('CodexRuntime token usage', () => {
       inputTokens: 28_568,
       outputTokens: 69,
       context: { usedTokens: 14_500, windowTokens: 29_000 },
+      cache: { cachedTokens: 10_000, cacheBaseTokens: 28_568 },
     });
     await expect(first.settled).resolves.toMatchObject({
       completion: { resultText: 'first answer' },
@@ -925,6 +926,7 @@ describe('CodexRuntime token usage', () => {
         inputTokens: 28_568,
         outputTokens: 69,
         context: { usedTokens: 14_500, windowTokens: 29_000 },
+        cache: { cachedTokens: 10_000, cacheBaseTokens: 28_568 },
       },
       {
         kind: 'turn.ended',
@@ -1005,6 +1007,78 @@ describe('CodexRuntime token usage', () => {
       inputTokens: 28_568,
       outputTokens: 69,
       context: null,
+      cache: { cachedTokens: 10_000, cacheBaseTokens: 28_568 },
+    });
+    await runtime.stop();
+  });
+
+  it('omits cache when cachedInputTokens is absent or inputTokens is zero, and preserves explicit zero cache hits', async () => {
+    const activity: RuntimeActivity[] = [];
+    const { deps, client } = makeDeps({
+      client: new FakeCodexRpcClient({ autoComplete: false }),
+      events: (fact) => {
+        if (
+          fact.kind === 'turn.result' ||
+          fact.kind === 'session.title.changed'
+        )
+          return;
+        activity.push(fact);
+      },
+    });
+    const runtime = new CodexRuntime(identity(null), deps);
+    await runtime.start();
+
+    // Missing cachedInputTokens -> cache omitted.
+    const sub1 = requireSubmitted(await runtime.submit({ text: 'work-1' }));
+    client.emitTokenUsage('fresh-thread-1', 'turn-1', {
+      total: { inputTokens: 1_000, outputTokens: 20 },
+      last: { totalTokens: 500 },
+      modelContextWindow: 10_000,
+    });
+    client.emitCompleted('fresh-thread-1', 'turn-1', 'answer-1');
+    await sub1.settled;
+    const token1 = activity.at(-2);
+    expect(token1).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'turn-1',
+      inputTokens: 1_000,
+      outputTokens: 20,
+      context: { usedTokens: 500, windowTokens: 10_000 },
+    });
+    expect(token1 !== undefined && 'cache' in token1).toBe(false);
+    expect(token1 !== undefined && 'speed' in token1).toBe(false);
+
+    // Zero inputTokens with cachedInputTokens: 0 -> cache omitted (denominator 0).
+    const sub2 = requireSubmitted(await runtime.submit({ text: 'work-2' }));
+    client.emitTokenUsage('fresh-thread-1', 'turn-2', {
+      total: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 },
+      last: { totalTokens: 0 },
+      modelContextWindow: 10_000,
+    });
+    client.emitCompleted('fresh-thread-1', 'turn-2', 'answer-2');
+    await sub2.settled;
+    const token2 = activity.at(-2);
+    expect(token2?.kind).toBe('token.usage');
+    expect(token2 !== undefined && 'cache' in token2).toBe(false);
+
+    // Positive inputTokens with cachedInputTokens: 0 -> explicit 0% cache hit retained.
+    const sub3 = requireSubmitted(await runtime.submit({ text: 'work-3' }));
+    client.emitTokenUsage('fresh-thread-1', 'turn-3', {
+      total: { inputTokens: 1_000, outputTokens: 20, cachedInputTokens: 0 },
+      last: { totalTokens: 500 },
+      modelContextWindow: 10_000,
+    });
+    client.emitCompleted('fresh-thread-1', 'turn-3', 'answer-3');
+    await sub3.settled;
+    expect(activity.at(-2)).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'turn-3',
+      inputTokens: 1_000,
+      outputTokens: 20,
+      context: { usedTokens: 500, windowTokens: 10_000 },
+      cache: { cachedTokens: 0, cacheBaseTokens: 1_000 },
     });
     await runtime.stop();
   });

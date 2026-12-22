@@ -141,6 +141,103 @@ describe('PiRpcClient and PiRuntime edge-case regressions (Round 2)', () => {
     rpc.closeForStop();
   });
 
+  it('seeds get_session_stats synchronously so a same-chunk entry_appended usage event is not overwritten', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const sent = collectJsonLines(stdin);
+    const events: AgentRuntimeEvent[] = [];
+    const rpc = new PiRpcClient(
+      stdin,
+      stdout,
+      (event) => events.push(event),
+      silentLogger,
+    );
+
+    const seedPromise = rpc.seedUsageFromStats(200_000);
+    await new Promise((r) => setTimeout(r, 10));
+    const statsCmd = sent[0]!;
+    expect(statsCmd['type']).toBe('get_session_stats');
+
+    // Deliver get_session_stats response AND a trailing entry_appended usage
+    // event in ONE stdout chunk, followed by a live turn.
+    stdout.write(
+      `${JSON.stringify({
+        id: statsCmd['id'],
+        type: 'response',
+        command: 'get_session_stats',
+        success: true,
+        data: {
+          tokens: {
+            input: 500,
+            output: 20,
+            cacheRead: 500,
+            cacheWrite: 0,
+            total: 1_020,
+          },
+          contextUsage: { tokens: 1_000, contextWindow: 200_000 },
+        },
+      })}\n${JSON.stringify({
+        type: 'entry_appended',
+        entry: {
+          type: 'usage',
+          usage: {
+            input: 0,
+            output: 100,
+            cacheRead: 8_000,
+            cacheWrite: 0,
+            totalTokens: 8_100,
+          },
+        },
+      })}\n`,
+    );
+    await seedPromise;
+
+    const submission = rpc.submit({ text: 'hello', trigger: 'user' });
+    await new Promise((r) => setTimeout(r, 10));
+    const promptCmd = sent[1]!;
+    expect(promptCmd['type']).toBe('prompt');
+    stdout.write(
+      `${JSON.stringify({
+        id: promptCmd['id'],
+        type: 'response',
+        command: 'prompt',
+        success: true,
+      })}\n${JSON.stringify({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'hi' }],
+          durationMs: 1_000,
+          usage: {
+            input: 1_000,
+            output: 25,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 1_025,
+          },
+        },
+      })}\n${JSON.stringify({ type: 'agent_settled', aborted: false })}\n`,
+    );
+    const adm = await submission;
+    expect(adm.status).toBe('submitted');
+    if (adm.status === 'submitted') {
+      await adm.submission.settled;
+    }
+
+    const usage = events.find((e) => e.kind === 'token.usage');
+    expect(usage).toEqual({
+      kind: 'token.usage',
+      occurredAt: expect.any(Number),
+      id: 'pi-turn-1',
+      inputTokens: 10_000,
+      outputTokens: 145,
+      context: { usedTokens: 1_025, windowTokens: 200_000 },
+      cache: { cachedTokens: 8_500, cacheBaseTokens: 10_000 },
+      speed: { outputTokens: 25, generationMs: 1_000 },
+    });
+    rpc.closeForStop();
+  });
+
   it('settles cleared queued inputs as stopped on clear_queue confirmation even if active run finishes naturally before abort arrives (R2-B1, R3-B1)', async () => {
     const stdin = new PassThrough();
     const stdout = new PassThrough();

@@ -111,6 +111,43 @@ describe('the published Core event catalog is exactly four kinds', () => {
       TypeError,
     );
   });
+
+  it('deep-freezes nested cache, speed, and context objects even when a provider shallow-froze the activity', () => {
+    const shallowFrozenActivity = Object.freeze({
+      kind: 'token.usage' as const,
+      occurredAt: 1_700_000_000_000,
+      id: 'turn-1',
+      inputTokens: 1_000,
+      outputTokens: 50,
+      context: { usedTokens: 500, windowTokens: 10_000 },
+      cache: { cachedTokens: 500, cacheBaseTokens: 1_000 },
+      speed: { outputTokens: 50, generationMs: 2_000 },
+    });
+    const base = catalogFixtures()['teammate.activity'];
+    if (base.kind !== 'teammate.activity') {
+      throw new Error('expected teammate.activity fixture');
+    }
+    const sealed = sealChannelCoreEvent({
+      ...base,
+      activity: shallowFrozenActivity,
+    });
+    if (
+      sealed.kind !== 'teammate.activity' ||
+      sealed.activity.kind !== 'token.usage'
+    ) {
+      throw new Error('expected token.usage activity');
+    }
+    const usage = sealed.activity;
+    expect(Object.isFrozen(usage.context)).toBe(true);
+    expect(Object.isFrozen(usage.cache)).toBe(true);
+    expect(Object.isFrozen(usage.speed)).toBe(true);
+    expect(() => Object.assign(usage.cache!, { cachedTokens: 0 })).toThrow(
+      TypeError,
+    );
+    expect(() => Object.assign(usage.speed!, { outputTokens: 0 })).toThrow(
+      TypeError,
+    );
+  });
 });
 
 describe('DispatcherCoreEventBus: live, best-effort delivery', () => {
