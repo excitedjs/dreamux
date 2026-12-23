@@ -519,6 +519,11 @@ describe('Workflow agent worktree options', () => {
         }
       })
       .toBe('gone');
+    // Wait for Team worktree cleanup record settlement so git.exe has exited
+    // before afterEach deletes `source-repo/.git` on Windows.
+    await expect
+      .poll(async () => (await service.status()).worktree_cleanup)
+      .toBe('deleted');
   });
 
   it('aborts hanging foreground worktree setup immediately on Team dissolve and proves child exit + rollback', async () => {
@@ -795,6 +800,11 @@ describe('Workflow agent worktree options', () => {
           }
         })
         .toBe('gone');
+      // Wait for Team worktree cleanup record settlement so git.exe has exited
+      // before afterEach deletes `source-repo/.git` on Windows.
+      await expect
+        .poll(async () => (await service.status()).worktree_cleanup)
+        .toBe('deleted');
     },
   );
 

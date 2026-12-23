@@ -2103,6 +2103,21 @@ describe('Team-scoped isolated member worktrees', () => {
             // already dead
           }
         }
+        await expect
+          .poll(() => {
+            try {
+              process.kill(setupPid, 0);
+              return 'alive';
+            } catch {
+              return 'dead';
+            }
+          })
+          .toBe('dead');
+        // Allow the Windows cmd.exe shell wrapper to exit and release its
+        // worktree cwd handle before afterEach removes the temp directory.
+        if (process.platform === 'win32') {
+          await new Promise((r) => setTimeout(r, 150));
+        }
       }
     }
   });
@@ -2501,17 +2516,27 @@ describe('Team-scoped isolated member worktrees', () => {
     const repo = join(fixture.host.cwd, 'source-repo');
     await initGitRepo(repo);
 
+    // Use `.cjs` script files rather than nested `node -e` quotes so Windows
+    // `cmd.exe` executes the script cleanly without quote-escaping issues.
     const descendantPidFile = join(fixture.host.cwd, 'pipe-desc.pid');
-    const descendantCode =
-      `require("node:fs").writeFileSync(${JSON.stringify(descendantPidFile)}, String(process.pid));` +
-      'setTimeout(() => {}, 5000);';
-    const parentCode =
-      'const fs = require("node:fs");' +
-      'const { spawn } = require("node:child_process");' +
-      `const d = spawn(process.execPath, ["-e", ${JSON.stringify(descendantCode)}], { detached: true, stdio: ["ignore", "inherit", "inherit"] });` +
-      'd.unref();' +
-      `const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(descendantPidFile)})) { clearInterval(timer); process.exit(1); } }, 5);`;
-    const script = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(parentCode)}`;
+    const descScriptPath = join(fixture.host.cwd, 'pipe-desc.cjs');
+    const parentScriptPath = join(fixture.host.cwd, 'pipe-parent.cjs');
+    await writeFile(
+      descScriptPath,
+      `require('node:fs').writeFileSync(${JSON.stringify(descendantPidFile)}, String(process.pid));\n` +
+        'setTimeout(() => {}, 5000);\n',
+      'utf8',
+    );
+    await writeFile(
+      parentScriptPath,
+      "const fs = require('node:fs');\n" +
+        "const { spawn } = require('node:child_process');\n" +
+        `const d = spawn(process.execPath, [${JSON.stringify(descScriptPath)}], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });\n` +
+        'd.unref();\n' +
+        `const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(descendantPidFile)})) { clearInterval(timer); process.exit(1); } }, 5);\n`,
+      'utf8',
+    );
+    const script = `${JSON.stringify(process.execPath)} ${JSON.stringify(parentScriptPath)}`;
 
     const { SupervisedChild } = await import('@excitedjs/dreamux-utils');
     const { runWorktreeSetup, WorktreeTerminationError } =
@@ -2564,6 +2589,16 @@ describe('Team-scoped isolated member worktrees', () => {
         } catch {
           // already dead
         }
+        await expect
+          .poll(() => {
+            try {
+              process.kill(descPid, 0);
+              return 'alive';
+            } catch {
+              return 'dead';
+            }
+          })
+          .toBe('dead');
       }
     }
   });
