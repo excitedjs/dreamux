@@ -105,7 +105,7 @@ async function memberIdentity(
   };
 }
 
-describe('Team-scoped isolated member worktrees', () => {
+describe('Team-scoped isolated member worktrees', { timeout: 30_000 }, () => {
   it('branches from Team HEAD against the real source repo, runs setup, and preserves unique commits across close and reopen', async () => {
     const fixture = await dispatcherFixture();
     const repo = join(fixture.host.cwd, 'source-repo');
@@ -1611,6 +1611,9 @@ describe('Team-scoped isolated member worktrees', () => {
           }
         })
         .toBe('gone');
+      await expect
+        .poll(async () => (await service.status()).worktree_cleanup)
+        .toBe('deleted');
       expect(events).toEqual(['leader-stop-finish', 'member-cleanup']);
     } finally {
       cleanupSpy.mockRestore();

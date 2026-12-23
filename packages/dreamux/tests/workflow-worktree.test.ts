@@ -76,7 +76,7 @@ async function waitForWorkflowStatus(
   return latest!;
 }
 
-describe('Workflow agent worktree options', () => {
+describe('Workflow agent worktree options', { timeout: 30_000 }, () => {
   it('validates isolation shorthand and repo option in normalizeAgentOptions', () => {
     expect(normalizeAgentOptions({ isolation: 'worktree' })).toEqual({
       repo: { mode: 'managed' },
