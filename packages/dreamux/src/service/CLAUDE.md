@@ -300,15 +300,15 @@ the Team.
   disabled dispatcher still fails before a child can run without a recipient. `channel-submission.ts` (the
   Channel-facing submission reader) sits in this tier because it needs
   `submission.ts`, not the store or collection tier. The collection tier
-  (`index.ts`, `commands.ts`, `mcp.ts`, `system-prompt.ts`, `errors.ts`) is
-  `TeammateCollection`: it
-  constructs, subscribes to, caches, resolves, and reads ordinary-TeamMate
-  entities only — never the dispatcher agent or a Team's leader — and owns
-  the Team-scoped bulk member shutdown a dissolve needs, one scope-neutral
-  `stop()` shared with a host stop plus a Team-only `destroy(note)` that
-  closes every held member through the Agent's own close and marks every
-  never-built member closed through the factory's construction handle, both declared
-  directly in `index.ts` (no separate bulk-close file); it
+  (`index.ts`, `commands.ts`, `mcp.ts`, `system-prompt.ts`, `errors.ts`,
+  `worktree-cleanup.ts`) is `TeammateCollection` plus its member-worktree
+  helper module: it constructs, subscribes to, caches, resolves, and reads
+  ordinary-TeamMate entities only — never the dispatcher agent or a Team's
+  leader — and owns the Team-scoped bulk member shutdown a dissolve needs, one
+  scope-neutral `stop()` shared with a host stop plus a Team-only
+  `destroy(note)` that closes every held member through the Agent's own close
+  and delegates cold-member close and post-stop worktree reclamation through
+  `worktree-cleanup.ts` and the factory's construction handle; it
   does not own an entity's close state machine. `identity.json` keeps its
   schema and field meanings. `completion-router/` keeps no Turn registry or
   terminal cache; it reads the dispatcher fence before queueing delivery and
@@ -491,14 +491,28 @@ the Team.
   every step is attempted, a failure is only logged, and none of it is rolled
   back, because a `closed` Team is never rebuilt. A member that dirties the
   worktree after the precheck no longer refuses the dissolve; a non-forced
-  cleanup then only keeps the directory. `worktree.cleanup_state`
-  plus `worktree_cleanup_force` is the only restart-recovery authority; there
-  is no persisted dissolve state machine.
+  cleanup then only keeps the directory. Non-forced precheck and
+  `git worktree remove` ignore gitignored files, so removing a tracked-clean
+  managed `delete-on-close` worktree deletes gitignored local files (such as
+  `.env` or build artifacts) as disposable/regenerable (see
+  `/.agents/product/README.md` and
+  `/.agents/domains/dispatcher-orchestration.md`). On restart,
+  `worktree.cleanup_state` plus `worktree_cleanup_force` on the Team's
+  `record.json` is the only restart-recovery authority; there is no persisted
+  dissolve state machine, and member `retained-error` or unreached member
+  cleanup under an already-`closed` Team is logged rather than retried on
+  restart.
 - **A Team lends its directory, never its checkout.** The Team record is the
-  single owner of the managed checkout and of what happened to it. A member
-  that runs in that directory records a plain reuse-cwd workspace, so it can
-  neither clean the Team's checkout nor hold a drifting copy of its state. The
-  attempt that created a checkout is the only one that may discard it.
+  single owner of the Team's managed checkout and of what happened to it. A
+  member that inherits that directory (omitting `repo`) records a plain
+  `reuse-cwd` workspace, so it can neither clean the Team's checkout nor hold a
+  drifting copy of its state; a member that explicitly opts into its own
+  managed worktree via `repo` owns that checkout on its own identity record.
+  Before durable identity or Team record ownership is committed, only the
+  creating attempt may roll back an unclaimed checkout (proven by Git's
+  `dreamux-preparing:<uuid>` lock); once the durable record lands, that
+  record's close and Team dissolve lifecycles own reclamation under its
+  recorded `cleanup` policy.
 - **A settled turn is reported unless its owner ended it.** Completion
   delivery folds on the provider's own completion token when there is one,
   delivers an independently failed or stopped turn without inventing one, and

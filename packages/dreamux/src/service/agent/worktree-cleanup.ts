@@ -10,10 +10,11 @@ import type { DreamuxLogger } from '@excitedjs/dreamux-types';
 import type { DreamuxConfig } from '../../config/config.js';
 import { ServerShuttingDownError } from '../../platform/errors.js';
 import { collectShutdownFailure } from '../../platform/shutdown-errors.js';
-import type {
-  WorktreeCleanupBlockedReason,
-  WorktreeManager,
-} from '../worktree/manager.js';
+import type { WorktreeManager } from '../worktree/manager.js';
+import {
+  hasPendingManagedCleanup,
+  type BlockedMemberWorktree,
+} from '../worktree/types.js';
 import {
   assertManagedWorktreeAvailable,
   resolveSpawnWorkspace,
@@ -27,28 +28,6 @@ import type {
   TeamWorkspaceLoan,
 } from './types.js';
 
-/** One Team member whose managed `delete-on-close` worktree blocks dissolve. */
-export interface BlockedMemberWorktree {
-  readonly name: string;
-  readonly reason: WorktreeCleanupBlockedReason;
-}
-
-/** True when a member owns a managed `delete-on-close` worktree policy. */
-function isManagedDeleteOnClose(identity: AgentEntityIdentity): boolean {
-  return (
-    identity.worktree.mode === 'managed' &&
-    identity.worktree.cleanup === 'delete-on-close'
-  );
-}
-
-/** True when a member still owns an undeleted managed `delete-on-close` checkout. */
-function hasPendingManagedCleanup(identity: AgentEntityIdentity): boolean {
-  return (
-    isManagedDeleteOnClose(identity) &&
-    identity.worktree.cleanup_state !== 'deleted'
-  );
-}
-
 /**
  * Assess every member's non-terminal managed `delete-on-close` worktree
  * without materializing cold or closed entities.
@@ -59,7 +38,7 @@ export async function assessMemberWorktrees(input: {
 }): Promise<BlockedMemberWorktree[]> {
   const blocked: BlockedMemberWorktree[] = [];
   for (const identity of input.identities) {
-    if (!hasPendingManagedCleanup(identity)) continue;
+    if (!hasPendingManagedCleanup(identity.worktree)) continue;
     const assessment = await input.worktrees.assessCleanup(identity);
     if (assessment.status === 'blocked') {
       blocked.push({ name: identity.name, reason: assessment.reason });
@@ -141,7 +120,10 @@ export async function cleanupClosedMemberWorktrees(input: {
       ) {
         continue;
       }
-      if (identity.status !== 'closed' || !hasPendingManagedCleanup(identity)) {
+      if (
+        identity.status !== 'closed' ||
+        !hasPendingManagedCleanup(identity.worktree)
+      ) {
         continue;
       }
       const updated = await unbuilt.cleanupWorktree(cleanupOptions);

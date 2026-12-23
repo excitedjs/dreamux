@@ -169,7 +169,6 @@ export class TeamService implements Team {
    * best-effort cleanup of a Team that is already over.
    */
   private dissolveTask: Promise<void> | null = null;
-  private tearingDownWorktrees = false;
   /**
    * Everyone holding this Team learns it is durably over by awaiting this:
    * resolved once, after this Team's record is durably `closed` and the
@@ -210,7 +209,8 @@ export class TeamService implements Team {
       teamScope: {
         id: teamId,
         workspace: init.workspace,
-        deferWorktreeCleanup: () => this.tearingDownWorktrees,
+        deferWorktreeCleanup: () =>
+          this.deps.record.current?.status === 'closed',
       },
       config: deps.config,
       agentRuntimeProviders: deps.agentRuntimeProviders,
@@ -423,7 +423,6 @@ export class TeamService implements Team {
         worktree,
       });
       closed = true;
-      this.tearingDownWorktrees = true;
     });
     await collectShutdownFailure(failures, () => this.destroyChildren(note));
     // Only the durable record can ask for the reclaim, and only after it says
@@ -660,7 +659,6 @@ export class TeamService implements Team {
           force: input.force,
         }),
       );
-      this.tearingDownWorktrees = true;
     } catch (error) {
       this.dissolveTask = null;
       this.deps.log.error(

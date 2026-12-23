@@ -772,7 +772,7 @@ describe('Workflow agent worktree options', { timeout: 30_000 }, () => {
         .poll(async () => (await service.status()).status)
         .toBe('closed');
 
-      // Release agent stop; workflow finalize must observe tearingDownWorktrees and skip deletion.
+      // Release agent stop; workflow finalize must observe the committed closed Team record and skip deletion.
       agentStop.resolve();
       if (stopPromise !== null) await stopPromise;
       await leaderRuntime.stopStarted.promise;

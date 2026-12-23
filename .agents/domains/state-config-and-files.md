@@ -386,15 +386,20 @@ member's `identity.json` still open, a cron store file still present) —
 inert residue nothing revisits, since a closed Team is never rebuilt.
 
 Team `status` is `starting | running | closed`. The one thing a close can leave
-behind is physical: a managed `delete-on-close` checkout that could not be
-reclaimed is committed on the closed record as `cleanup_state:
-"cleanup-pending"` together with the caller's `worktree_cleanup_force`
-authorization. That pair is the entire recovery input — a later start reclaims
-it from the record alone, without materializing a Team, and a failure writes no
-second fact, so the same pending state stands for the next start instead of a
-retry ledger. The authorization is cleared with the work it authorized, and the
-Agents that ran inside the directory hold no copy of the fact, so nothing
-downstream is notified.
+behind for startup recovery is physical on the Team record: a managed
+`delete-on-close` Team checkout that could not be reclaimed is committed on the
+closed Team record as `cleanup_state: "cleanup-pending"` together with the
+caller's `worktree_cleanup_force` authorization. That pair is the entire
+recovery input — a later start reclaims the Team checkout from the record
+alone, without materializing a Team, and a failure writes no second fact, so
+the same pending state stands for the next start instead of a retry ledger. The
+authorization is cleared with the work it authorized, and the Agents that ran
+inside the directory hold no copy of the fact, so nothing downstream is
+notified. Member managed worktrees that end in `retained-error` during dissolve
+(or were not reached before the process exited after the Team committed
+`closed`) are logged and are **not** retried on restart: a closed Team is never
+rebuilt, and startup recovery reads only Team `record.json` `cleanup-pending`
+entries.
 
 Source:
 

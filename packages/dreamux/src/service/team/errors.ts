@@ -1,6 +1,8 @@
 import { DreamuxError, StatedFailure } from '../../platform/errors.js';
-import type { BlockedMemberWorktree } from '../agent/worktree-cleanup.js';
-import type { WorktreeCleanupBlockedReason } from '../worktree/manager.js';
+import type {
+  BlockedMemberWorktree,
+  WorktreeCleanupBlockedReason,
+} from '../worktree/types.js';
 
 /**
  * The Team does not exist.

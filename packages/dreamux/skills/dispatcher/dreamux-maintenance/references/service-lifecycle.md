@@ -339,8 +339,13 @@ status: submitted }`) proves only that the request was accepted; writing the
   recovery never constructs a closed Team. A cleanup error leaves the pending
   record unchanged. That state, plus `worktree_cleanup_force`, is the whole
   recovery input: dispatcher startup finishes the pending reclamation from the
-  record alone, without materializing the closed Team. Do not delete the Team
-  record or the managed worktree to clear the visible state.
+  record alone, without materializing the closed Team. Startup recovery covers
+  only the closed Team's own `cleanup-pending` checkout: a member worktree that
+  ended in `retained-error` (or was not reached because the process exited
+  after the Team committed `closed`) is logged rather than retried on restart,
+  so inspect `teammate.status` or logs and clean up any leftover member
+  checkout manually if needed. Do not delete the Team record or the managed
+  worktree to clear the visible state.
 - Only the precheck that runs before the closed record is written can refuse a
   dirty or unmerged worktree and leave the Team open and running; a non-forced
   dissolve always assesses both the Team's own managed `delete-on-close`
@@ -365,6 +370,11 @@ status: submitted }`) proves only that the request was accepted; writing the
   `delete-on-close` worktree, Dreamux runs `git worktree remove <path>`, forced
   only under that authorization: it does not use ref reachability as an
   eligibility check, and neither form deletes the managed branch or its commits.
+  Non-forced precheck and removal inspect tracked edits, non-ignored untracked
+  files, and unmerged paths only — a tracked-clean checkout does not preserve
+  gitignored local files (such as `.env` or build artifacts); removing a managed
+  `delete-on-close` worktree deletes ignored files as disposable/regenerable
+  (use `cleanup: keep` when ignored local state must survive).
 - A Team's cron store file is deleted while its resources close, _after_ the
   closed record is committed — not before — alongside every other child
   resource (Workflows, members, the leader). Once the closed record lands the

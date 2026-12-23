@@ -64,12 +64,12 @@ import type {
   TeamWorkspaceLoan,
   TeammateOps,
 } from './types.js';
+import type { BlockedMemberWorktree } from '../worktree/types.js';
 import {
   assessMemberWorktrees,
   cleanupClosedMemberWorktrees,
   closeColdMembersForDissolve,
   createMemberWithPreparedWorkspace,
-  type BlockedMemberWorktree,
 } from './worktree-cleanup.js';
 
 export interface TeammateCollectionOptions {

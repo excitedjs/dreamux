@@ -1584,7 +1584,7 @@ describe('Team-scoped isolated member worktrees', { timeout: 30_000 }, () => {
       await normalClose;
       await leaderRuntime.stopStarted.promise;
 
-      // Normal close must have observed tearingDownWorktrees and skipped immediate cleanup.
+      // Normal close must have observed the committed closed Team record and skipped immediate cleanup.
       expect(events).toEqual([]);
       await expect(access(member.teammate.repo.path)).resolves.toBeUndefined();
 
@@ -1947,8 +1947,8 @@ describe('Team-scoped isolated member worktrees', { timeout: 30_000 }, () => {
       expect(receipt.status).toBe('submitted');
       await commitEntered.promise;
 
-      // While dissolve commit has not succeeded, `tearingDownWorktrees` stays
-      // false so normal close never skips cleanup even if dissolve commit fails.
+      // While dissolve commit has not succeeded, the Team record is not yet
+      // closed so normal close never skips cleanup even if dissolve commit fails.
       memberStop.resolve();
       const closeResult = await normalClose;
       expect(cleanupSpy).toHaveBeenCalledTimes(1);

@@ -311,7 +311,7 @@ function teammateToolRecords(scope: OwnerMcpScope): McpToolRecord[] {
     {
       descriptor: tool(
         'close',
-        "Close a named TeamMate agent and retain its history; send reopens it later. Under cleanup: delete-on-close, closing cleans up that TeamMate's managed worktree (removing it when clean; branches and commits are never deleted), so only call close once you are sure that TeamMate is no longer needed. note is required: it records why a recoverable session was stopped.",
+        "Close a named TeamMate agent and retain its history; send reopens it later. Under cleanup: delete-on-close, closing cleans up that TeamMate's managed worktree (removing it when tracked-clean, which also deletes gitignored local files such as .env or build outputs as disposable; branches and commits are never deleted), so only call close once you are sure that TeamMate is no longer needed. note is required: it records why a recoverable session was stopped.",
         {
           name: {
             type: 'string',

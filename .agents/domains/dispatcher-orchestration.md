@@ -438,21 +438,31 @@ which asks the leader to check a `delete-on-close` worktree before dissolving
 `worktree_cleanup` reads `managed-active` for every open managed worktree and
 so cannot say whether a dissolve removes anything. Managed `delete-on-close`
 cleanup calls `git worktree remove <path>`,
-non-forced by default so Git's own refusal is the final authority. `force: true`
+non-forced by default so Git's own refusal is the final authority. Non-forced
+precheck and `git worktree remove` inspect tracked edits, non-ignored untracked
+files, and unmerged paths only: a tracked-clean checkout does **not** preserve
+gitignored local files (such as `.env` or build artifacts), which are removed
+with the worktree as disposable/regenerable (see
+[product behavior](/.agents/product/README.md) and
+`service-lifecycle.md`). `force: true`
 is that user decision, not a bypass of it: it authorizes
 `git worktree remove --force` and discards the uncommitted, untracked, or
 unmerged work the refusal was protecting. Neither form deletes the managed
 branch, its commits, a reused directory, or the source repository, and
 branch/ref deletion is outside Team dissolve entirely.
 
-Only the physical reclaim outlives the process. A managed `delete-on-close`
-checkout that could not be reclaimed is committed as `cleanup-pending` together
-with the caller's `worktree_cleanup_force` authorization; that pair on the
-closed record is the only restart-recovery authority, and there is no persisted
-dissolve state machine. Startup scans closed records for it and finishes each
-one from the record alone: no Team is materialized, each reclaim is launched
-rather than awaited so a slow Git cannot hold up dispatcher start, and a failure
-leaves the same pending fact for the next start rather than a retry ledger.
+Only the physical reclaim of the Team's own checkout outlives the process. A
+managed `delete-on-close` Team checkout that could not be reclaimed is
+committed as `cleanup-pending` together with the caller's
+`worktree_cleanup_force` authorization; that pair on the closed Team record is
+the only restart-recovery authority, and there is no persisted dissolve state
+machine. Startup scans closed Team records for it and finishes each one from
+the record alone: no Team is materialized, each reclaim is launched rather than
+awaited so a slow Git cannot hold up dispatcher start, and a failure leaves the
+same pending fact for the next start rather than a retry ledger. Member
+`retained-error` outcomes (or member worktrees not yet reached if the process
+exits after the Team commits `closed`) are logged during dissolve and are not
+retried on restart, since a closed Team is never rebuilt.
 
 A host shutdown is not a dissolve. It gives back the runtime authority this
 process took — Workflows, then materialized members, then the leader — and
@@ -693,10 +703,16 @@ Source:
   construction: a read that arrives mid-create joins it rather than building a
   second owner of the same Team.
 - **A Team lends its directory, never its checkout.** The Team record is the
-  single owner of the managed checkout and of what happened to it. A member that
-  runs in that directory records a plain `reuse-cwd` workspace, so it can
-  neither clean the Team's checkout nor hold a drifting copy of its state. The
-  attempt that created a checkout is the only one that may discard it.
+  single owner of the Team's managed checkout and of what happened to it. A
+  member that inherits that directory (omitting `repo`) records a plain
+  `reuse-cwd` workspace, so it can neither clean the Team's checkout nor hold a
+  drifting copy of its state; a member that explicitly opts into its own
+  managed worktree via `repo` owns that checkout on its own identity record.
+  Before durable identity or Team record ownership is committed, only the
+  creating attempt may roll back an unclaimed checkout (proven by Git's
+  `dreamux-preparing:<uuid>` lock); once the durable record lands, that
+  record's close and Team dissolve lifecycles own reclamation under its
+  recorded `cleanup` policy.
 - **A settled turn is reported unless its owner ended it.** Completion
   delivery folds on the provider's own completion token when there is one,
   delivers an independently failed or stopped turn without inventing one, and

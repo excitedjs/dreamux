@@ -107,10 +107,11 @@ Use another member when the work calls for a different standing role or an
 independent perspective; keep implementation and independent review separate.
 For members running in an isolated managed worktree, land or integrate their
 committed branch before closing, and call `close` only once you are sure that
-member is no longer needed — closing removes a clean `delete-on-close` worktree
-(while preserving its git branch and commits). Any remaining `delete-on-close`
-member worktree — including one retained from an earlier dirty `close` — is
-still checked and cleaned when the Team dissolves.
+member is no longer needed — closing removes a tracked-clean `delete-on-close`
+worktree (deleting any gitignored local files such as `.env` or build outputs
+as disposable, while preserving its git branch and commits). Any remaining
+`delete-on-close` member worktree — including one retained from an earlier
+dirty `close` — is still checked and cleaned when the Team dissolves.
 
 When a report is surprising or blocked, read its evidence and ask what led to
 it before redirecting the work. A contradiction in the brief may require a

@@ -393,7 +393,15 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   never rolls the dissolve back. Automatic cleanup removes only the worktree
   itself: it **never deletes the managed branch, its commits, a reused
   directory, or the source repository** — a user's committed work survives
-  every dissolve. A managed worktree requested without `cleanup` is
+  every dissolve. Non-forced precheck and `git worktree remove` inspect tracked
+  edits, non-ignored untracked files, and unmerged paths only: a tracked-clean
+  checkout does **not** preserve gitignored local files (such as `.env`,
+  caches, or build artifacts); removing a managed `delete-on-close` worktree
+  deletes ignored files with the directory as disposable/regenerable (pass
+  `cleanup: keep` when ignored local state must survive; see
+  [dispatcher-orchestration](/.agents/domains/dispatcher-orchestration.md) and
+  [team-member-isolated-worktree](/.agents/tasks/workspace/team-member-isolated-worktree/requirement.md)).
+  A managed worktree requested without `cleanup` is
   `delete-on-close` (operator ruling R31 in the refine-model-facing-surfaces
   record, 2026-09-06: kept worktrees piled up); pass `cleanup: keep` to retain
   one.

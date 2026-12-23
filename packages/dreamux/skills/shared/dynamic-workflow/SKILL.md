@@ -125,10 +125,11 @@ Options are:
   `{ mode: 'managed' | 'reuse-cwd', path?, base_ref?, branch?, cleanup? }`.
   Omitting `path` defaults to the Team workspace inside a Team or the Dispatcher
   workspace at Dispatcher root; explicit `path` can target another repository.
-  When the workflow ends or stops, each workflow agent closes normally: clean
-  `delete-on-close` worktrees are removed, while dirty or unmerged worktrees are
-  retained so no edits or commits are lost (`cleanup: 'keep'` and `reuse-cwd`
-  are always preserved). Read `workflow_status({ run_id, phase })` for each
+  When the workflow ends or stops, each workflow agent closes normally:
+  tracked-clean `delete-on-close` worktrees are removed (which also deletes
+  gitignored local files such as `.env` or build outputs as disposable), while
+  dirty or unmerged worktrees are retained so no tracked/untracked edits or
+  commits are lost (`cleanup: 'keep'` and `reuse-cwd` are always preserved). Read `workflow_status({ run_id, phase })` for each
   agent's `name`, then call `status({ name })` to inspect its worktree path,
   branch, and `cleanup_state` (or `send({ name, prompt })` to continue in it). Inside a
   Team, any retained `delete-on-close` workflow agent worktrees participate in

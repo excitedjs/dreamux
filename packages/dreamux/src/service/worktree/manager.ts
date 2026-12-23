@@ -53,13 +53,14 @@ import type {
   AgentEntityWorktreeIdentity,
 } from '../agent/identity.js';
 import type { TeamMateSharedWorkspace } from '../agent/types.js';
-import type { TeamMateWorktreeRequest } from './types.js';
+import type {
+  TeamMateWorktreeRequest,
+  WorktreeCleanupBlockedReason,
+} from './types.js';
 
 export interface WorktreeManagerOptions {
   log?: DreamuxLogger;
 }
-
-export type WorktreeCleanupBlockedReason = 'dirty' | 'unmerged';
 
 export type WorktreeCleanupAssessment =
   | {

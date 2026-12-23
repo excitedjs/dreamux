@@ -68,8 +68,10 @@ export const REPO_REQUEST_SCHEMA: JsonSchema = objectSchema(
       ...enumOf(['keep', 'delete-on-close']),
       description:
         'managed: delete-on-close (the default) removes the worktree when ' +
-        'the agent closes or its Team dissolves and the tree is clean; keep ' +
-        'leaves it in place.',
+        'the agent closes or its Team dissolves and the tracked tree is ' +
+        'clean — gitignored local files (such as .env or build outputs) are ' +
+        'treated as disposable and deleted with the worktree; keep leaves it ' +
+        'in place.',
     },
   },
   ['mode'],

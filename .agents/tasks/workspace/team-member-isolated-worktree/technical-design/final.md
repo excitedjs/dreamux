@@ -12,6 +12,12 @@ native Git preparing-lock creation ownership.
 
 ### 1. Repository request validation and workspace resolution
 
+- `packages/dreamux/src/service/worktree/types.ts`: neutral `service-primitives`
+  home for `TeamMateWorktreeRequest`, `WorktreeCleanupBlockedReason`,
+  `BlockedMemberWorktree`, and the shared `hasPendingManagedCleanup()` predicate
+  consumed by `AgentService`, `agent/worktree-cleanup.ts`, and `team/errors.ts`
+  (eliminating cross-tier DTO imports from `agent/worktree-cleanup.ts` and
+  `worktree/manager.ts`).
 - `packages/dreamux/src/service/worktree/repo-request.ts`: rejects explicit
   whitespace-only `path`, `base_ref`, and `branch` uniformly across Dispatcher
   `teammate.spawn`, Team `teammate.spawn`, `team.create`, and Workflow `agent()`.
@@ -79,7 +85,9 @@ native Git preparing-lock creation ownership.
 
 ### 3. Team member lifecycle and joint Team dissolve
 
-- `packages/dreamux/src/service/agent/worktree-cleanup.ts`: cohesive owner for
+- `packages/dreamux/src/service/agent/worktree-cleanup.ts` (classified under
+  `service-agent-collection` in `packages/dreamux/.dependency-cruiser.cjs` and
+  its R7 `namedEdgeRules`): cohesive owner for
   member worktree dissolve assessment (`assessMemberWorktrees`), cold member
   closing (`closeColdMembersForDissolve`), post-stop per-member best-effort
   cleanup (`cleanupClosedMemberWorktrees` with explicit `retained-error`
@@ -89,13 +97,16 @@ native Git preparing-lock creation ownership.
 - `packages/dreamux/src/service/agent/index.ts`, `service.ts`, `service-types.ts`,
   `runtime-generation.ts`, `factory.ts`:
   - `TeammateCollection` owns one `preparationAbort: AbortController` aborted on
-    `stop()` / `destroy()` / `abortPendingPreparations()`, and passes
-    `shouldDeferWorktreeCleanup: () => this.tearingDownWorktrees` in Team scope.
+    `stop()` / `destroy()` / `abortPendingPreparations()`, and receives
+    `deferWorktreeCleanup: () => this.deps.record.current?.status === 'closed'`
+    in Team scope (reading the committed `TeamRecordHandle` directly with no
+    duplicate boolean mirror).
   - `RuntimeGeneration` holds per-attempt `startAbort` aborted in `stopRuntime()`
     so a hanging reopen setup cannot block dissolve or host stop.
   - `AgentService.transitionToClosed()` checks `shouldDeferWorktreeCleanup()`
-    after `convergeRuntimeWork()` and preserves original `closed_at` and
-    `close_note` if a cancelled reopen left the durable identity `closed`.
+    after `convergeRuntimeWork()`, shares `hasPendingManagedCleanup()`, and
+    preserves original `closed_at` and `close_note` if a cancelled reopen left
+    the durable identity `closed`.
   - `UnbuiltAgent.cleanupWorktree()` updates `{ worktree }` only without
     materializing closed entities or altering close history.
 - `packages/dreamux/src/service/team/worktree-cleanup.ts`, `service.ts`,
@@ -104,12 +115,16 @@ native Git preparing-lock creation ownership.
     non-terminal managed `delete-on-close` member worktrees (live, cold, and
     previously closed residual `cleanup_state !== 'deleted'`), throwing
     `TEAM_DISSOLVE_BLOCKED` naming every blocked target and reason.
-  - After committing `closed` and setting `tearingDownWorktrees = true`,
-    `destroyChildren()` aborts pending preparations and stops Workflows,
-    scheduler, members, and TeamLeader in order; only afterward does
-    `reclaimDissolvedTeamWorktrees()` clean closed member worktrees (honoring
-    `force`) and then the Team's own checkout. `abandonCreated()` performs the
-    same non-forced member cleanup after closing children.
+  - Once `updateRecord(...)` commits `status: 'closed'` on the Team record,
+    `deferWorktreeCleanup` immediately reads `true`, `destroyChildren()` aborts
+    pending preparations and stops Workflows, scheduler, members, and TeamLeader
+    in order; only afterward does `reclaimDissolvedTeamWorktrees()` clean closed
+    member worktrees (honoring `force`) and then the Team's own checkout.
+    `abandonCreated()` performs the same non-forced member cleanup after closing
+    children. Startup recovery continues to settle only the closed Team's own
+    `cleanup-pending` checkout from `record.json`; member `retained-error` or
+    interrupted member cleanup under a closed Team is logged rather than retried
+    on restart.
 
 ### 4. Workflow `agent()` worktree options and model-facing surfaces
 
@@ -119,16 +134,19 @@ native Git preparing-lock creation ownership.
   validated against `REPO_REQUEST_SCHEMA` + `repoRequest()`. `WorkflowRun`
   aborts `stopAbort` in `closeOnTerminalIntent()` for all terminal intents
   (including runner-reported `failed`), and delegates closed-agent cleanup to
-  ordinary `handle.close()` (deferring to Team dissolve when
-  `tearingDownWorktrees` is true).
+  ordinary `handle.close()` (deferring to Team dissolve once the Team's
+  committed record status is `closed`).
 - `packages/dreamux/src/service/agent/mcp.ts`, `team/leader-mcp.ts`,
-  `team/mcp.ts`, `team/leader.ts`, `skills/team-leader/teamwork/SKILL.md`, and
+  `team/mcp.ts`, `team/leader.ts`, `worktree/repo-request.ts`,
+  `skills/team-leader/teamwork/SKILL.md`, and
   `skills/shared/dynamic-workflow/{SKILL.md,references/ultracode.md}`: expose
   `repo` on TeamLeader `teammate.spawn`, echo `repo: { path, branch }` only when
-  explicit, document per-worktree cleanup policies on dissolve, document
-  Workflow `isolation: 'worktree'` / `repo`, and explicitly warn TeamLeaders
-  that `teammate.close` removes a member's managed `delete-on-close` worktree
-  and should only be called once sure the TeamMate is no longer needed.
+  explicit, document per-worktree cleanup policies on dissolve (including that
+  removing a tracked-clean `delete-on-close` worktree deletes gitignored local
+  files such as `.env` or build outputs as disposable), document Workflow
+  `isolation: 'worktree'` / `repo`, and explicitly warn TeamLeaders that
+  `teammate.close` removes a member's managed `delete-on-close` worktree and
+  should only be called once sure the TeamMate is no longer needed.
 
 ## Verification plan
 

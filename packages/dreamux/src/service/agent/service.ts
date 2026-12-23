@@ -32,6 +32,7 @@ import {
   COMPLETION_SOURCE,
   triggerForSource,
 } from '../submission-sources.js';
+import { hasPendingManagedCleanup } from '../worktree/types.js';
 import type { AgentEntityLedgerKey } from './admission.js';
 import {
   asCompletionDeliveryResult,
@@ -800,10 +801,7 @@ export class AgentService {
       // overwriting closed history.
       if (identity.status === 'closed' && identity.closed_at !== null) {
         const shouldCleanupExisting =
-          !deferCleanup &&
-          identity.worktree.mode === 'managed' &&
-          identity.worktree.cleanup === 'delete-on-close' &&
-          identity.worktree.cleanup_state !== 'deleted';
+          !deferCleanup && hasPendingManagedCleanup(identity.worktree);
         if (shouldCleanupExisting) {
           const worktree = await this.deps.worktrees.cleanup(identity);
           await this.state.update({ worktree });
@@ -817,9 +815,7 @@ export class AgentService {
         return { teammate: this.status() };
       }
       const shouldCleanup =
-        !deferCleanup &&
-        identity.worktree.mode === 'managed' &&
-        identity.worktree.cleanup === 'delete-on-close';
+        !deferCleanup && hasPendingManagedCleanup(identity.worktree);
       const worktree = shouldCleanup
         ? await this.deps.worktrees.cleanup(identity)
         : identity.worktree;

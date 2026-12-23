@@ -1,7 +1,7 @@
 import { errorMessage } from '@excitedjs/dreamux-utils';
 import type { DreamuxLogger } from '@excitedjs/dreamux-types';
 import { errorInfo } from '@excitedjs/dreamux-utils';
-import type { BlockedMemberWorktree } from '../agent/worktree-cleanup.js';
+import type { BlockedMemberWorktree } from '../worktree/types.js';
 import type {
   WorktreeCleanupAssessment,
   WorktreeManager,
