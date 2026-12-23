@@ -371,26 +371,37 @@ Behind the receipt the order is fixed, uniformly for every caller, including a
 TeamLeader dissolving itself (R62, reaffirmed by R67 — there is no longer a
 caller-specific early-stop variant). A non-forced dissolve calls the
 non-destructive `WorktreeManager.assessCleanup()` first, while nothing has
-stopped, so a refusal costs the Team nothing; `force` overrides the refusal,
-never the question. Once that precheck passes (or `force` skips it), the Team
-writes its record `status: "closed"`, `closed_at`, the close note, and a
-worktree fact from one more `assessCleanup()` read — this write is the commit
-boundary, and the only step the operation can still take back: a write that
-fails clears the fence and leaves the Team exactly as `dissolve` found it.
-Nothing after this write may take it back. Only then does the Team destroy
-every child service it holds, one after another, trying each and aggregating
-failures rather than stopping at the first: Workflows (`stopAll()`, releasing
-held members' locks and keeping history), the scheduler's own `destroy()`
-(stop, then delete its own cron store file), the member collection's
-`destroy()` (closes every held member through the Agent's own close, marks
-every never-built member closed at rest), and the leader's `close()`. A
+stopped, on every checkout the dissolve would reclaim: the Team's own managed
+checkout and every member checkout (live, cold, or closed members whose managed
+checkout is not `deleted`; `assertTeamWorktreesCleanForDissolve` in
+`team/worktree-cleanup.ts` with `TeammateCollection.assessWorktrees()`). A
+refusal costs the Team nothing and is one `TEAM_DISSOLVE_BLOCKED` answer naming
+the Team checkout and each blocked member with its reason; `force` overrides
+the refusal, never the question. Once that precheck passes (or `force` skips
+it), the Team writes its record `status: "closed"`, `closed_at`, the close
+note, and its worktree fact (`closedTeamRecordPatch`: a managed checkout the
+record does not already say is `deleted` becomes `cleanup-pending` with the
+dissolve's `force`; abandoned creation commits through the same function).
+This write is the commit boundary, and the only step the operation can still
+take back: a write that fails clears the fence and leaves the Team exactly as
+`dissolve` found it. Nothing after this write may take it back. Only then does
+the Team destroy every child service it holds, one after another, trying each
+and aggregating failures rather than stopping at the first: Workflows
+(`stopAll()`, releasing held members' locks and keeping history), the
+scheduler's own `destroy()` (stop, then delete its own cron store file), the
+member collection's `destroy(note, { force })` (closes every held member
+through the Agent's own close, marks every never-built member closed at rest,
+then reclaims every closed member's remaining managed checkout with the
+dissolve's `force`), and the leader's `close()`. Closing a member whose
+checkout is still being created aborts that creation (see Workspaces). A
 failure destroying any of them is logged, never retried, and never reopens the
-Team — there is nothing left to roll back to. Only the worktree reclaim that
-follows (`WorktreeManager.cleanup()`, via `settleTeamWorktreeCleanup` in `team/service.ts`) re-assesses
-the checkout fresh, after every child has actually stopped, and that read is
-what a destructive reclaim acts on; a member that dirties the worktree after
-the precheck no longer refuses the dissolve — the Team still closes, and a
-non-forced cleanup then only keeps the directory instead of removing it.
+Team: there is nothing left to roll back to. Every reclaim after the commit
+(`WorktreeManager.cleanup()`; the Team's own through `settleTeamWorktreeCleanup`
+in `team/worktree-cleanup.ts`) re-assesses its checkout fresh, after the
+runtimes working in it have stopped, and that read is what a destructive
+reclaim acts on; a member that dirties a checkout after the precheck no longer
+refuses the dissolve: the Team still closes, and a non-forced reclaim then
+only keeps the directory instead of removing it.
 
 Assessment checks only dirty and unmerged state; it enumerates no refs and walks
 no repository history. `cleanup: keep` and non-managed workspaces are terminally
@@ -412,14 +423,18 @@ unmerged work the refusal was protecting. Neither form deletes the managed
 branch, its commits, a reused directory, or the source repository, and
 branch/ref deletion is outside Team dissolve entirely.
 
-Only the physical reclaim outlives the process. A managed `delete-on-close`
-checkout that could not be reclaimed is committed as `cleanup-pending` together
-with the caller's `worktree_cleanup_force` authorization; that pair on the
-closed record is the only restart-recovery authority, and there is no persisted
-dissolve state machine. Startup scans closed records for it and finishes each
-one from the record alone: no Team is materialized, each reclaim is launched
-rather than awaited so a slow Git cannot hold up dispatcher start, and a failure
-leaves the same pending fact for the next start rather than a retry ledger.
+Only the physical reclaim of the Team's own checkout outlives the process. A
+managed `delete-on-close` Team checkout that could not be reclaimed is
+committed as `cleanup-pending` together with the caller's
+`worktree_cleanup_force` authorization; that pair on the closed Team record is
+the only restart-recovery authority, and there is no persisted dissolve state
+machine. Startup scans closed Team records for it and finishes each one from
+the record alone: no Team is materialized, each reclaim is launched rather than
+awaited so a slow Git cannot hold up dispatcher start, and a failure leaves the
+same pending fact for the next start rather than a retry ledger. A member
+checkout the process did not reach before it exited stays recorded on that
+member's identity under the closed Team, which is never rebuilt; no member
+recovery runs at startup.
 
 A host shutdown is not a dissolve. It gives back the runtime authority this
 process took — Workflows, then materialized members, then the leader — and
@@ -442,6 +457,8 @@ Source:
 - `/packages/dreamux/src/service/team/service.ts`
 - `/packages/dreamux/src/service/team/index.ts`
 - `/packages/dreamux/src/service/team/mcp.ts`
+- `/packages/dreamux/src/service/team/worktree-cleanup.ts`
+- `/packages/dreamux/src/service/agent/index.ts`
 - `/packages/dreamux/src/service/worktree/manager.ts`
 
 ### Completion Routing
@@ -537,34 +554,71 @@ worktree; no git command runs, so the dispatcher cwd need not be a
 git repository. Managed worktrees are created only when the request explicitly
 asks for managed repo work. `.workspace/` self-ignores with `*`.
 
-When `WorktreeManager.prepare` creates a new managed checkout
-(`createdCheckout: true` — covering `team.create`, Dispatcher-root
-`teammate.spawn`, and reopening a closed managed TeamMate whose worktree was
-deleted), `worktree/setup.ts` reads and strictly validates
-`<sourceRepo>/.dreamux-worktree.json` before creating `.workspace/` directories
-or running `git worktree add`. Absent files, omitted/empty scripts, reused
-existing checkouts, `reuse-cwd`, and default workspaces are no-ops. Resolved
-`setup.script` (with optional `darwin`/`linux`/`win32` overrides and
-`background` defaulting to `false`) executes via the OS default shell in
-`runtimeCwd` under the Dreamux host user (not inside an agent sandbox) with
-`DREAMUX_SOURCE_REPO` and `DREAMUX_WORKTREE_PATH` in `env` and bounded output
-tail capture (`setEncoding('utf8')`). Foreground execution settles on direct
-child `exit` (with a brief pipe-flush window on non-zero/signal exit so
-open-pipe descendants do not block launch), blocks agent launch and first
-prompt until exit `0`, and rolls back the newly created checkout via
-`WorktreeManager`'s shared `removeRegisteredWorktree` helper on failure without
-deleting Git branches (on Windows, a failing script that leaves a descendant
-holding a `cwd` inside the checkout may cause immediate rollback removal to log
-an `EBUSY` warning while still surfacing the original setup failure). Background execution fails loud if triggering itself
-throws, otherwise returns immediately and logs asynchronous settlement; piped
-stdio preserves failure output tails and may terminate on daemon restart.
-Managed-service installations should account for non-interactive `PATH`.
+The same `repo` request is accepted by Dispatcher-scoped and Team-scoped
+`teammate.spawn`, `team.create`, and Workflow `agent(prompt, { repo })`
+(where `isolation: "worktree"` is shorthand for `repo: { mode: "managed" }`
+and is mutually exclusive with `repo`). A Team member that omits `repo` runs
+in the Team directory as a `reuse-cwd` loan. A Team member's `managed` request
+without `path` takes the Team record's `source_repo` (the main repository even
+when the Team directory is itself a linked managed worktree) and defaults
+`base_ref` to the Team directory's `HEAD` commit resolved at spawn time; a Team
+directory outside any Git repository refuses with an explicit error
+(`worktree/workspaces.ts`).
+
+The entity record owns a managed checkout from before it exists.
+`WorktreeManager.prepare` only computes and validates the managed spec
+(Dreamux-home guard, repository root, slug, branch, base ref, path, `.workspace`
+boundary) and returns it with `cleanup_state: "deleted"`, meaning "managed, no
+checkout yet"; the Team record or member identity is written with that fact.
+`WorktreeManager.materialize` then creates the checkout before the runtime that
+works in it starts: `TeamService.startCreated` for a Team, and
+`RuntimeGeneration.startFromRecord` for a member's first start and for the
+reopen of a member whose checkout was reclaimed. Its owner writes the returned
+`managed-active` fact only after it returns. Creation and reopen share this one
+path.
+
+`materialize` refuses an existing path: the path derives from a
+dispatcher-global entity name, so anything already there is a crash leftover or
+another owner's checkout, and the record neither adopts nor deletes it. It
+reads and strictly validates `<sourceRepo>/.dreamux-worktree.json`
+(`worktree/setup.ts`) before creating directories or running
+`git worktree add`; absent files and omitted/empty scripts run nothing, and
+`reuse-cwd` and default workspaces never reach it. `git worktree add` and the
+foreground setup script each run as one cancellable process tree
+(`worktree/process-tree.ts`): POSIX starts the root in its own process group
+and kills the group; Windows runs `taskkill /pid <pid> /T /F` against the
+still-running root. A normal exit kills nothing, so descendants a successful
+setup daemonized keep running. Resolved `setup.script` (with optional
+`darwin`/`linux`/`win32` overrides and `background` defaulting to `false`)
+executes via the OS default shell in the new worktree under the Dreamux host
+user (not inside an agent sandbox) with `DREAMUX_SOURCE_REPO` and
+`DREAMUX_WORKTREE_PATH` in `env` and a bounded output tail. Foreground
+execution settles on the root's `exit` (with a brief pipe-flush window on a
+non-zero exit), and the runtime does not start until it exits `0`.
+
+The owner's own stop is what cancels creation: member close, Team dissolve
+(which closes members), `workflow_stop` (which closes its locked handles), and
+host shutdown abort an in-flight `materialize` through the stop paths they
+already take. A cancelled add, or a failed or cancelled setup, kills the tree,
+waits for it to end, then removes what this call created (`rm -rf` of the path,
+then `git worktree remove --force --force` when Git still lists it, which also
+clears the lock a killed add leaves) and rethrows, so the record still says
+`deleted`. A `git worktree add` that fails on its own is left to Git, because
+that failure can be a collision with another owner's checkout. Rollback never
+deletes the branch, even under `cleanup: keep`. A failed creation keeps its
+record: a member's surfaces as a failed first submission and the member closes,
+and a Team's is abandoned as a closed record. Background setup is not part of
+checkout creation: once spawned it is neither tracked nor cancelled, and it logs
+its own settlement. Managed-service installations should account for
+non-interactive `PATH`.
 
 Source:
 
 - `/packages/dreamux/src/service/dispatcher-workspace.ts`
 - `/packages/dreamux/src/service/worktree/`
 - `/packages/dreamux/src/service/worktree/setup.ts`
+- `/packages/dreamux/src/service/worktree/process-tree.ts`
+- `/packages/dreamux/src/service/agent/runtime-generation.ts`
 - `/packages/dreamux/src/config/config.ts`
 
 ### Regression Trap: management ancestry is not conversational reporting
@@ -659,11 +713,15 @@ Source:
   its object graph is finished, so create and rebuild share one keyed
   construction: a read that arrives mid-create joins it rather than building a
   second owner of the same Team.
-- **A Team lends its directory, never its checkout.** The Team record is the
-  single owner of the managed checkout and of what happened to it. A member that
-  runs in that directory records a plain `reuse-cwd` workspace, so it can
-  neither clean the Team's checkout nor hold a drifting copy of its state. The
-  attempt that created a checkout is the only one that may discard it.
+- **Every managed checkout has exactly one owning record, written first.** The
+  Team record owns the Team's checkout; a member's identity owns the member's
+  own checkout. A member that omits `repo` borrows the Team directory as a
+  plain `reuse-cwd` workspace, so it can neither clean the Team's checkout nor
+  hold a drifting copy of its state: a Team lends its directory, never its
+  checkout. Because the record exists before the checkout, nothing needs a
+  claim, lock, occupancy query, or "unclaimed checkout" discard: one
+  `materialize` creates what the record describes and one `cleanup` reclaims
+  it.
 - **A settled turn is reported unless its owner ended it.** Completion
   delivery folds on the provider's own completion token when there is one,
   delivers an independently failed or stopped turn without inventing one, and

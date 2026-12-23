@@ -375,20 +375,6 @@ export class AgentEntityCollectionStore {
     return listCollectionNames(this.opts.root);
   }
 
-  /** Query current sibling identities, never a construction-time snapshot. */
-  async findManagedWorktreeOwner(
-    path: string,
-    excludingName: string,
-  ): Promise<string | null> {
-    const collision = (await this.list()).find(
-      (identity) =>
-        identity.name !== excludingName &&
-        identity.worktree.mode === 'managed' &&
-        identity.worktree.path === path,
-    );
-    return collision?.name ?? null;
-  }
-
   /** Every readable identity in this collection, skipping unreadable entries. */
   async list(): Promise<AgentEntityIdentity[]> {
     const identities: AgentEntityIdentity[] = [];

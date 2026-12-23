@@ -14,7 +14,6 @@ import {
   assertUniqueMcpServerNames,
   mcpServerDescriptor,
 } from '../../mcp/launch.js';
-import { reprepareDeletedManagedWorktree } from '../worktree/workspaces.js';
 import type {
   AgentRuntimeGenerationLease,
   AgentRuntimeStateStore,
@@ -65,6 +64,11 @@ export class RuntimeGeneration {
    * after teardown has started (which would deadlock `stopRuntime()`).
    */
   private stopGeneration = 0;
+  /**
+   * The checkout creation a start is waiting on, if any. A stop aborts it, which
+   * ends the `git worktree add` or setup process tree instead of waiting for it.
+   */
+  private materializing: AbortController | null = null;
   /**
    * The MCP lease tokens the current generation's servers were minted with.
    *
@@ -193,6 +197,11 @@ export class RuntimeGeneration {
    */
   async stopRuntime(): Promise<void> {
     this.stopGeneration += 1;
+    this.materializing?.abort(
+      new Error(
+        `${agentRoleNoun(this.options.role, this.state.current().name)} stopped while its worktree was being created`,
+      ),
+    );
     const failures: unknown[] = [];
     const attempted = new Set<AgentRuntime>();
     try {
@@ -248,26 +257,35 @@ export class RuntimeGeneration {
     if (this.live?.runtime === runtime) this.live = null;
   }
 
-  /** Starting a closed Agent reopens it: that is what starting one means. */
+  /**
+   * Starting a closed Agent reopens it: that is what starting one means.
+   *
+   * A managed record with no checkout gets one first: a new member's first
+   * start and the reopen of a member whose checkout was reclaimed both land
+   * here, before anything else changes, so a creation that fails or is stopped
+   * leaves the record exactly as it was.
+   */
   private async startFromRecord(stopGen: number): Promise<void> {
     let identity = this.state.current();
-    if (identity.status === 'closed') {
-      if (
-        identity.worktree.mode === 'managed' &&
-        identity.worktree.cleanup_state === 'deleted'
-      ) {
-        identity = await this.state.update((current) =>
-          reprepareDeletedManagedWorktree({
-            config: this.deps.config.current(),
-            // Asked fresh, not a snapshot taken at construction: a sibling's
-            // managed worktree occupancy can change between construction
-            // and this reopen.
-            siblings: this.deps.siblings,
-            worktrees: this.deps.worktrees,
-            identity: current,
-          }),
+    if (
+      identity.worktree.mode === 'managed' &&
+      identity.worktree.cleanup_state === 'deleted'
+    ) {
+      if (stopGen !== this.stopGeneration) return;
+      const creation = new AbortController();
+      this.materializing = creation;
+      let worktree;
+      try {
+        worktree = await this.deps.worktrees.materialize(
+          identity,
+          creation.signal,
         );
+      } finally {
+        this.materializing = null;
       }
+      identity = await this.state.update({ worktree });
+    }
+    if (identity.status === 'closed') {
       identity = await this.state.update({
         status: 'starting',
         closedAt: null,

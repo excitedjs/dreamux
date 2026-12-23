@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { DREAMUX_MCP_LEASE_ENV } from '../src/mcp/launch.js';
 import { createTeamMcpDelegate } from '../src/service/team/mcp.js';
-import { WorktreeManager } from '../src/service/worktree/manager.js';
+import { TeamStore } from '../src/service/team/store.js';
 import {
   deferred,
   type ControlledRuntime,
@@ -120,7 +120,7 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
     });
   });
 
-  it('rejects leader status, member list and send after dissolve admission while the second worktree assessment delays the closed write', async () => {
+  it('rejects leader status, member list and send after dissolve admission while the closed write is delayed', async () => {
     const fixture = await dispatcherFixture();
     const created = await fixture.teams.createFromRequest(
       teamRequest('dissolve-assessment-status', 'Lead the work'),
@@ -140,16 +140,23 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
     const entered = deferred<void>();
     const release = deferred<void>();
     fixture.releases.push(() => release.resolve());
-    const assess = WorktreeManager.prototype.assessCleanup;
-    let assessments = 0;
-    const assessment = vi
-      .spyOn(WorktreeManager.prototype, 'assessCleanup')
-      .mockImplementation(async function (this: WorktreeManager, input) {
-        if (++assessments === 2) {
+    // Hold the dissolve's closed write itself: admission has happened, the
+    // record still says running, and every reader must already be refused.
+    const recordStore = TeamStore.prototype as unknown as {
+      mergeRecord: (...args: unknown[]) => Promise<unknown>;
+    };
+    const merge = recordStore.mergeRecord;
+    let closedWrites = 0;
+    const closedWrite = vi
+      .spyOn(recordStore, 'mergeRecord')
+      .mockImplementation(async function (this: unknown, ...args: unknown[]) {
+        const patch = args[2] as { status?: string };
+        if (patch.status === 'closed') {
+          closedWrites += 1;
           entered.resolve();
           await release.promise;
         }
-        return assess.call(this, input);
+        return merge.apply(this, args);
       });
     const dispatcher = createTeamMcpDelegate({ teams: fixture.teams });
     const readStatus = () =>
@@ -179,7 +186,7 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
       });
       // A repeated dissolve still joins the admitted operation before its closed write.
       expect(await fixture.mcpLeases.invoke(token, dissolve)).toEqual(receipt);
-      expect(assessment).toHaveBeenCalledTimes(2);
+      expect(closedWrites).toBe(1);
       for (const [lease, call] of [
         [membersToken, { name: 'list', arguments: {} }],
         [
@@ -201,7 +208,7 @@ describe('TeamLeader bound status through its runtime MCP lease', () => {
     } finally {
       release.resolve();
       await team.closed;
-      assessment.mockRestore();
+      closedWrite.mockRestore();
     }
     expect(await readStatus()).toMatchObject({
       ok: true,

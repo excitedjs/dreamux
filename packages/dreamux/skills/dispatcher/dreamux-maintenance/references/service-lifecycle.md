@@ -233,6 +233,32 @@ check for leftover runtime processes after such an exit.
 - `identity.json` is fully server-owned. Do not edit, copy over, synthesize, or
   delete it as an operational repair.
 
+## Managed Worktree Creation
+
+- A Team record or Agent identity with a managed worktree is written before its
+  checkout exists. Its `worktree.cleanup_state` reads `deleted` ("managed, no
+  checkout for this record") until `git worktree add` and the foreground
+  `.dreamux-worktree.json` setup script have both finished; only then does it
+  read `managed-active`. A Team creates its checkout during `team.create`; a
+  member or Workflow agent creates its own on its first runtime start, and a
+  reopened member whose checkout was reclaimed creates it again the same way.
+- Closing the member, dissolving its Team, `workflow_stop`, and host shutdown
+  stop a creation still in progress: the whole process tree of the running
+  `git worktree add` or foreground setup script is killed and the partial
+  checkout is removed, without deleting the branch. A failed or stopped
+  creation leaves the entity as a closed record whose worktree still reads
+  `deleted`; that is the expected outcome, not damage to repair. A
+  `background: true` setup script is not part of creation and is never
+  cancelled.
+- Creation refuses a path that already exists and names it in the error. That
+  directory is a leftover from a process that died mid-creation, or another
+  owner's checkout; Dreamux neither adopts nor deletes it. With explicit
+  operator authorization for that path, inspect it, then remove it from the
+  source repository (`git worktree remove --force <path>`, or delete the
+  directory and run `git worktree prune`) before retrying. A setup process
+  orphaned by a daemon crash is not tracked; check for one before removing the
+  directory.
+
 ## Workflow Run State
 
 - Dispatcher-scoped Workflow state lives under
@@ -316,8 +342,8 @@ check for leftover runtime processes after such an exit.
   by startup, history, or replay; direct requests using an invalid Team ID fail.
 - Dissolve is a submission. The caller's receipt (`{ accepted, team_name,
 status: submitted }`) proves only that the request was accepted; writing the
-  record closed, destroying every child resource, and reclaiming the worktree
-  all run behind that receipt and are never reported back to that caller. Read
+  record closed, destroying every child resource, and reclaiming member and Team
+  worktrees all run behind that receipt and are never reported back to that caller. Read
   the Team's status afterward to learn what actually happened.
 - The record's `status` and its `worktree.cleanup_state` are the only durable
   dissolve facts. There is no persisted dissolve operation, phase, retry
@@ -339,19 +365,29 @@ status: submitted }`) proves only that the request was accepted; writing the
   recovery never constructs a closed Team. A cleanup error leaves the pending
   record unchanged. That state, plus `worktree_cleanup_force`, is the whole
   recovery input: dispatcher startup finishes the pending reclamation from the
-  record alone, without materializing the closed Team. Do not delete the Team
-  record or the managed worktree to clear the visible state.
+  record alone, without materializing the closed Team. Startup recovery covers
+  only the Team's own checkout: a member worktree the dissolve did not reach
+  before the process exited, or one it could not remove, stays recorded on
+  that member's `team/<team>/teammate/<name>/identity.json` and is not
+  retried; inspect it there and in the logs. Do not delete the Team record or
+  the managed worktree to clear the visible state.
 - Only the precheck that runs before the closed record is written can refuse a
   dirty or unmerged worktree and leave the Team open and running; a non-forced
   dissolve always calls it first, and a refusal there means nothing else about
-  the dissolve ran. Once that precheck passes (or `force` skips it) and the
-  closed record lands, the Team closes regardless of what the worktree looks
-  like afterward: a member that dirties the worktree in the gap between the
+  the dissolve ran. It checks the Team's own managed worktree and every
+  member's own managed worktree (live, cold, or closed with a checkout still
+  in place), and its `TEAM_DISSOLVE_BLOCKED` error names the Team worktree and
+  each blocked member with its reason. Once that precheck passes (or `force`
+  skips it) and the closed record lands, the Team closes regardless of what
+  any worktree looks like afterward: a checkout dirtied in the gap between the
   precheck and the actual reclaim no longer blocks the dissolve, and a
   non-forced reclaim then only keeps the directory instead of removing it.
-  `force: true` on the dissolve authorizes `git worktree remove --force` and
-  discards the uncommitted, untracked, or unmerged work in the managed
-  checkout, whenever the reclaim itself runs. `cleanup: keep` and non-managed
+  Members are closed first and their remaining worktrees reclaimed, then the
+  Team's own. `force: true` on the dissolve authorizes
+  `git worktree remove --force` for the Team's and every member's managed
+  checkout and discards the uncommitted, untracked, or unmerged work in them,
+  whenever the reclaim itself runs. Neither form preserves ignored files such
+  as `.env` or build output inside a removed checkout. `cleanup: keep` and non-managed
   workspaces are terminally retained. The record's `worktree.cleanup` is
   written once at creation from the caller's `repo` request: a managed
   worktree requested without `cleanup` records `delete-on-close`; a reused

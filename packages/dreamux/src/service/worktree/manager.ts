@@ -3,6 +3,7 @@ import {
   mkdir,
   readFile,
   realpath,
+  rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
@@ -24,6 +25,7 @@ import {
   managedWorkspaceGitignorePath,
   managedWorktreePath,
 } from './paths.js';
+import { runProcessTree } from './process-tree.js';
 import { readWorktreeSetup, runWorktreeSetup } from './setup.js';
 import type {
   AgentEntityWorktreeCleanupState,
@@ -37,6 +39,12 @@ export interface WorktreeManagerOptions {
 }
 
 export type WorktreeCleanupBlockedReason = 'dirty' | 'unmerged';
+
+/** One Team member whose managed checkout refuses a non-forced dissolve. */
+export interface BlockedMemberWorktree {
+  readonly name: string;
+  readonly reason: WorktreeCleanupBlockedReason;
+}
 
 export type WorktreeCleanupAssessment =
   | {
@@ -115,8 +123,6 @@ export class WorktreeManager {
         sourceRepo: await this.tryRepoRoot(sourceCwd),
         runtimeCwd: sourceCwd,
         worktree: reuseCwdWorktree(sourceCwd, input.request?.cleanup ?? 'keep'),
-        // Borrowed, never created: the directory had to exist to be used.
-        createdCheckout: false,
       };
     }
 
@@ -154,49 +160,11 @@ export class WorktreeManager {
       canonicalRepoRoot,
       slug,
     });
-    const exists = await pathExists(path);
-    if (!exists) {
-      const setup = await readWorktreeSetup(sourceRepo);
-      await this.ensureWorkspaceBoundary(dispatcherWorkspace);
-      await mkdir(dirname(path), { recursive: true });
-      const branchExists = await gitOk(sourceRepo, [
-        'rev-parse',
-        '--verify',
-        `refs/heads/${branch}`,
-      ]);
-      await git(sourceRepo, [
-        'worktree',
-        'add',
-        ...(branchExists ? [] : ['-b', branch]),
-        path,
-        branchExists ? branch : baseRef,
-      ]);
-      if (setup !== null) {
-        try {
-          await runWorktreeSetup({
-            setup,
-            sourceRepo,
-            worktreePath: path,
-            log: this.log,
-          });
-        } catch (error) {
-          await this.rollbackCreatedWorktree(sourceRepo, path);
-          throw error;
-        }
-      }
-    } else {
-      await this.ensureWorkspaceBoundary(dispatcherWorkspace);
-      await assertRegisteredWorktree({
-        repo: sourceRepo,
-        path,
-        branch,
-      });
-    }
+    await this.ensureWorkspaceBoundary(dispatcherWorkspace);
     return {
       sourceCwd,
       sourceRepo,
       runtimeCwd: path,
-      createdCheckout: !exists,
       worktree: {
         mode: 'managed',
         slug,
@@ -204,7 +172,9 @@ export class WorktreeManager {
         branch,
         base_ref: baseRef,
         cleanup: input.request?.cleanup ?? 'delete-on-close',
-        cleanup_state: 'managed-active',
+        // No checkout yet: the record is written first, and `materialize`
+        // creates the checkout that record then owns.
+        cleanup_state: 'deleted',
         cleanup_error: null,
       },
     };
@@ -243,8 +213,88 @@ export class WorktreeManager {
       sourceRepo: null,
       runtimeCwd: path,
       worktree: reuseCwdWorktree(path),
-      // A plain work directory, not a checkout: there is nothing to reclaim.
-      createdCheckout: false,
+    };
+  }
+
+  /**
+   * Create the checkout a record's managed worktree fact describes.
+   *
+   * The record already exists and says `deleted` (no checkout); the caller
+   * writes the returned `managed-active` fact after this returns. An existing
+   * path is refused rather than adopted or removed: the path derives from a
+   * dispatcher-global name, so anything there is a crash leftover or another
+   * owner's checkout, and neither is this record's.
+   *
+   * `signal` ends the whole process tree of `git worktree add` and of the
+   * foreground setup script. A cancelled add, and a failed or cancelled setup,
+   * remove what this call created before the error propagates, so the record's
+   * `deleted` fact stays true. An add that fails on its own is left to Git,
+   * which cleans up its own failed add; that failure may also be a collision
+   * with a checkout someone else created after the existence check.
+   */
+  async materialize(
+    owner: {
+      source_repo: string | null;
+      worktree: AgentEntityWorktreeIdentity;
+    },
+    signal: AbortSignal,
+  ): Promise<AgentEntityWorktreeIdentity> {
+    const { worktree } = owner;
+    const sourceRepo = owner.source_repo;
+    const { branch, base_ref: baseRef } = worktree;
+    if (
+      worktree.mode !== 'managed' ||
+      sourceRepo === null ||
+      branch === null ||
+      baseRef === null
+    ) {
+      throw new Error(`not a managed worktree record: ${worktree.path}`);
+    }
+    if (await pathExists(worktree.path)) {
+      throw new Error(
+        `managed worktree path already exists and is not this record's checkout: ${worktree.path}`,
+      );
+    }
+    const setup = await readWorktreeSetup(sourceRepo);
+    await mkdir(dirname(worktree.path), { recursive: true });
+    const branchExists = await gitOk(sourceRepo, [
+      'rev-parse',
+      '--verify',
+      `refs/heads/${branch}`,
+    ]);
+    let added = false;
+    try {
+      await gitTree(
+        sourceRepo,
+        [
+          'worktree',
+          'add',
+          ...(branchExists ? [] : ['-b', branch]),
+          worktree.path,
+          branchExists ? branch : baseRef,
+        ],
+        signal,
+      );
+      added = true;
+      if (setup !== null) {
+        await runWorktreeSetup({
+          setup,
+          sourceRepo,
+          worktreePath: worktree.path,
+          signal,
+          log: this.log,
+        });
+      }
+    } catch (error) {
+      if (added || signal.aborted) {
+        await this.removeCreatedCheckout(sourceRepo, worktree.path);
+      }
+      throw error;
+    }
+    return {
+      ...worktree,
+      cleanup_state: 'managed-active',
+      cleanup_error: null,
     };
   }
 
@@ -350,16 +400,30 @@ export class WorktreeManager {
   }
 
   /**
-   * Remove a checkout just created by this `prepare()` call when its setup
-   * failed. Always removes the newly created checkout regardless of requested
-   * `cleanup` policy, and never touches the source repo or deletes Git branches.
+   * Remove a checkout `materialize` itself just started creating, regardless of
+   * the requested `cleanup` policy. The directory goes first, then Git's
+   * registration (`--force --force` also clears the `initializing` lock a
+   * killed `git worktree add` leaves). The branch is never deleted.
    */
-  private async rollbackCreatedWorktree(
+  private async removeCreatedCheckout(
     sourceRepo: string,
     path: string,
   ): Promise<void> {
     try {
-      await this.removeRegisteredWorktree(sourceRepo, path, true);
+      await rm(path, { recursive: true, force: true });
+      const target = resolve(path);
+      const registered = (await listWorktrees(sourceRepo)).some(
+        (entry) => entry.path === target,
+      );
+      if (registered) {
+        await git(await commonGitDir(sourceRepo), [
+          'worktree',
+          'remove',
+          '--force',
+          '--force',
+          path,
+        ]);
+      }
     } catch (rollbackError) {
       this.log?.warn(
         {
@@ -367,7 +431,7 @@ export class WorktreeManager {
           worktree_path: path,
           err: errorInfo(rollbackError),
         },
-        'failed to remove newly created worktree after setup failure',
+        'failed to remove a worktree whose creation did not finish',
       );
     }
   }
@@ -383,17 +447,18 @@ export class WorktreeManager {
     force: boolean,
   ): Promise<void> {
     if (force) await assertRemovableWorktree({ repo, path });
-    const commonDir = await git(repo, [
-      'rev-parse',
-      '--path-format=absolute',
-      '--git-common-dir',
-    ]);
-    await git(commonDir.stdout.trim(), [
+    await git(await commonGitDir(repo), [
       'worktree',
       'remove',
       ...(force ? ['--force'] : []),
       path,
     ]);
+  }
+
+  /** The commit `HEAD` names in `cwd`, so a later checkout starts from it. */
+  async headCommit(cwd: string): Promise<string> {
+    const result = await git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    return result.stdout.trim();
   }
 
   private async repoRoot(cwd: string): Promise<string> {
@@ -409,6 +474,8 @@ export class WorktreeManager {
     }
   }
 }
+
+const GIT_OUTPUT_TAIL_LIMIT = 4096;
 
 const BOUNDARY_GITIGNORE_CONTENT =
   '# Dreamux-managed worktrees — never repo content.\n*\n';
@@ -500,28 +567,6 @@ async function assertRemovableWorktree(input: {
   }
 }
 
-async function assertRegisteredWorktree(input: {
-  repo: string;
-  path: string;
-  branch: string;
-}): Promise<void> {
-  const entries = await listWorktrees(input.repo);
-  const expectedPath = await realpath(input.path);
-  const matched = entries.find((entry) => entry.path === expectedPath);
-  if (matched === undefined) {
-    throw new Error(
-      `managed worktree path already exists but is not registered for source repo: ${input.path}`,
-    );
-  }
-  const expectedBranch = `refs/heads/${input.branch}`;
-  if (matched.branch !== expectedBranch) {
-    throw new Error(
-      `managed worktree path already exists with unexpected branch: ` +
-        `${input.path} has ${matched.branch ?? 'detached HEAD'}, expected ${expectedBranch}`,
-    );
-  }
-}
-
 async function listWorktrees(
   repo: string,
 ): Promise<Array<{ path: string; branch: string | null }>> {
@@ -549,6 +594,42 @@ async function listWorktrees(
 
 async function git(cwd: string, args: string[]): Promise<{ stdout: string }> {
   return execa('git', args, { cwd });
+}
+
+async function commonGitDir(repo: string): Promise<string> {
+  const result = await git(repo, [
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-common-dir',
+  ]);
+  return result.stdout.trim();
+}
+
+/** One Git command whose process tree `signal` can end. */
+async function gitTree(
+  cwd: string,
+  args: string[],
+  signal: AbortSignal,
+): Promise<void> {
+  const outcome = await runProcessTree({
+    command: 'git',
+    args,
+    cwd,
+    signal,
+    outputLimit: GIT_OUTPUT_TAIL_LIMIT,
+  });
+  if (outcome.kind === 'error') throw outcome.error;
+  if (outcome.code !== 0) {
+    const detail =
+      outcome.code !== null
+        ? `exit code ${outcome.code}`
+        : `signal ${outcome.signal ?? 'unknown'}`;
+    const tail = outcome.output.trim();
+    throw new Error(
+      `git ${args.join(' ')} failed (${detail})` +
+        (tail !== '' ? `: ${tail}` : ''),
+    );
+  }
 }
 
 async function gitOk(cwd: string, args: string[]): Promise<boolean> {

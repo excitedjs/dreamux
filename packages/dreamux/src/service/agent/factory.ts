@@ -19,32 +19,35 @@ export interface AgentEntityLocation {
   expectedName: string | null;
 }
 
-type FactoryDeps = Omit<
-  TeammateServiceDeps,
-  'admissions' | 'identities' | 'siblings'
-> & {
+type FactoryDeps = Omit<TeammateServiceDeps, 'admissions' | 'identities'> & {
   coreEvents: DispatcherCoreEventPublisher;
 };
 
 /** An already-read or committed identity, before role options and launch hooks. */
 export class UnbuiltAgent {
   constructor(
-    private readonly deps: Omit<TeammateServiceDeps, 'siblings'>,
+    private readonly deps: TeammateServiceDeps,
     private readonly dispatcherId: string,
     private readonly role: TeammateRole,
     readonly identity: AgentEntityIdentity,
   ) {}
 
-  build(
-    options: Omit<TeammateServiceOptions, 'role'>,
-    siblings: TeammateServiceDeps['siblings'] = null,
-  ): AgentService {
-    return new AgentService(
-      { ...this.deps, siblings },
-      this.dispatcherId,
-      this.identity,
-      { ...options, role: this.role },
-    );
+  build(options: Omit<TeammateServiceOptions, 'role'>): AgentService {
+    return new AgentService(this.deps, this.dispatcherId, this.identity, {
+      ...options,
+      role: this.role,
+    });
+  }
+
+  /**
+   * Reclaim this closed member's remaining managed checkout and record the
+   * outcome. `force` discards uncommitted and unmerged work, never the branch.
+   */
+  async reclaimWorktree(force: boolean): Promise<AgentEntityIdentity> {
+    const worktree = await this.deps.worktrees.cleanup(this.identity, {
+      force,
+    });
+    return this.deps.identities.update({ worktree });
   }
 
   /** Close a never-materialized member without launch hooks or a runtime. */

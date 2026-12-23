@@ -19,6 +19,7 @@ import type {
 } from '@excitedjs/dreamux-types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { TeamMateSharedWorkspace } from '../src/service/agent/types.js';
 import { teamCreatePayloadHash } from '../src/service/team/create-request.js';
 import { WorktreeManager } from '../src/service/worktree/manager.js';
 import {
@@ -28,6 +29,19 @@ import {
 import { dispatcherFixture } from './helpers/real-dispatcher.js';
 
 const execFileAsync = promisify(execFile);
+
+/** Prepare a managed spec and create its checkout, as a record owner does. */
+async function createCheckout(
+  manager: WorktreeManager,
+  input: Parameters<WorktreeManager['prepare']>[0],
+): Promise<TeamMateSharedWorkspace> {
+  const spec = await manager.prepare(input);
+  const worktree = await manager.materialize(
+    { source_repo: spec.sourceRepo, worktree: spec.worktree },
+    new AbortController().signal,
+  );
+  return { ...spec, worktree };
+}
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync('git', args, { cwd });
@@ -284,18 +298,16 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
     const manager = new WorktreeManager({ log });
 
     let resolved = false;
-    const preparing = manager
-      .prepare({
-        dispatcherId: 'flow',
-        teammateName: 'fg-worker',
-        cwd: repo,
-        dispatcherWorkspace: workspace,
-        request: { mode: 'managed' },
-      })
-      .then((res) => {
-        resolved = true;
-        return res;
-      });
+    const preparing = createCheckout(manager, {
+      dispatcherId: 'flow',
+      teammateName: 'fg-worker',
+      cwd: repo,
+      dispatcherWorkspace: workspace,
+      request: { mode: 'managed' },
+    }).then((res) => {
+      resolved = true;
+      return res;
+    });
 
     // Wait until the setup script is actively running, then confirm prepare() is still blocked.
     await waitForFile(startedPath);
@@ -306,7 +318,7 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
     await writeFile(gatePath, 'go');
     const result = await preparing;
     expect(resolved).toBe(true);
-    expect(result.createdCheckout).toBe(true);
+    expect(result.worktree.cleanup_state).toBe('managed-active');
 
     const observed = JSON.parse(await readFile(donePath, 'utf8')) as {
       cwd: string;
@@ -336,7 +348,7 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
 
     const manager = new WorktreeManager();
     await expect(
-      manager.prepare({
+      createCheckout(manager, {
         dispatcherId: 'flow',
         teammateName: 'invalid-cfg',
         cwd: repo,
@@ -349,7 +361,9 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
       /invalid-cfg/,
     );
     expect(await git(repo, ['branch', '--list'])).not.toMatch(/invalid-cfg/);
-    expect(await pathIsDirectory(join(workspace, '.workspace'))).toBe(false);
+    expect(
+      await pathIsDirectory(join(workspace, '.workspace', 'worktree')),
+    ).toBe(false);
   });
 
   it('fails loud, preserves multi-byte UTF-8 stderr and branch, and rolls back even when cleanup is keep', async () => {
@@ -378,7 +392,7 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
     const manager = new WorktreeManager({ log });
 
     await expect(
-      manager.prepare({
+      createCheckout(manager, {
         dispatcherId: 'flow',
         teammateName: 'failing-fg',
         cwd: repo,
@@ -451,7 +465,7 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
     const startedAt = Date.now();
     let descendantPid: number | null = null;
     try {
-      const result = await manager.prepare({
+      const result = await createCheckout(manager, {
         dispatcherId: 'flow',
         teammateName: 'exit-with-descendant',
         cwd: repo,
@@ -459,7 +473,7 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
         request: { mode: 'managed' },
       });
       const elapsedMs = Date.now() - startedAt;
-      expect(result.createdCheckout).toBe(true);
+      expect(result.worktree.cleanup_state).toBe('managed-active');
       // Direct shell exited immediately; prepare() must not wait 15s for the descendant's pipes.
       expect(elapsedMs).toBeLessThan(5_000);
       descendantPid = Number((await readFile(childPidPath, 'utf8')).trim());
@@ -495,7 +509,7 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
     const { log, entries } = spyLogger();
     const manager = new WorktreeManager({ log });
 
-    const result = await manager.prepare({
+    const result = await createCheckout(manager, {
       dispatcherId: 'flow',
       teammateName: 'bg-worker',
       cwd: repo,
@@ -547,14 +561,14 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
     const { log, entries } = spyLogger();
     const manager = new WorktreeManager({ log });
 
-    const result = await manager.prepare({
+    const result = await createCheckout(manager, {
       dispatcherId: 'flow',
       teammateName: 'bg-fail',
       cwd: repo,
       dispatcherWorkspace: workspace,
       request: { mode: 'managed' },
     });
-    expect(result.createdCheckout).toBe(true);
+    expect(result.worktree.cleanup_state).toBe('managed-active');
 
     await waitForFile(startedPath);
     await writeFile(gatePath, 'go');
@@ -587,7 +601,7 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
 
     const manager = new WorktreeManager();
     await expect(
-      manager.prepare({
+      createCheckout(manager, {
         dispatcherId: 'flow',
         teammateName: 'bg-sync-spawn-fail',
         cwd: repo,
@@ -607,7 +621,7 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
     expect(await pathIsDirectory(repo)).toBe(true);
   });
 
-  it('does not run setup on existing worktree reuse, reuse-cwd, or default workspaces', async () => {
+  it('runs setup only when creating a checkout, never on an existing path, reuse-cwd, or default workspaces', async () => {
     const repo = await initRepo(root);
     const workspace = join(root, 'workspace');
     await mkdir(workspace, { recursive: true });
@@ -641,20 +655,21 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
     });
     await expect(access(countPath)).rejects.toThrow();
 
-    // 3. First managed prepare runs setup once.
-    const first = await manager.prepare({
+    // 3. Creating the managed checkout runs setup once.
+    const first = await createCheckout(manager, {
       dispatcherId: 'flow',
       teammateName: 'once',
       cwd: repo,
       dispatcherWorkspace: workspace,
       request: { mode: 'managed' },
     });
-    expect(first.createdCheckout).toBe(true);
+    expect(first.worktree.cleanup_state).toBe('managed-active');
     expect((await readFile(countPath, 'utf8')).trim().split('\n')).toHaveLength(
       1,
     );
 
-    // 4. Second managed prepare on the same already-existing worktree does NOT re-run setup.
+    // 4. A path that already exists is never adopted: a record that says it
+    // has no checkout refuses to materialize over one, and setup does not run.
     const second = await manager.prepare({
       dispatcherId: 'flow',
       teammateName: 'once',
@@ -662,10 +677,16 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
       dispatcherWorkspace: workspace,
       request: { mode: 'managed' },
     });
-    expect(second.createdCheckout).toBe(false);
+    await expect(
+      manager.materialize(
+        { source_repo: second.sourceRepo, worktree: second.worktree },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/already exists/);
     expect((await readFile(countPath, 'utf8')).trim().split('\n')).toHaveLength(
       1,
     );
+    expect(await pathIsDirectory(first.runtimeCwd)).toBe(true);
   });
 });
 
@@ -776,7 +797,7 @@ describe('Team and TeamMate creation ordering with worktree setup scripts', () =
     await waitForFile(donePath);
   });
 
-  it('foreground setup failure aborts team.create without launching TeamLeader or leaving a worktree', async () => {
+  it('foreground setup failure aborts team.create without launching TeamLeader or leaving a worktree, keeping a closed record', async () => {
     const f = await dispatcherFixture();
     const repo = await initRepo(root);
     await writeSetupConfig(repo, {
@@ -803,7 +824,14 @@ describe('Team and TeamMate creation ordering with worktree setup scripts', () =
       .split('\n')
       .filter((line) => line.startsWith('worktree '));
     expect(listed).toHaveLength(1);
-    expect(await f.teams.list()).toEqual([]);
+    // Failed creation keeps its record (operator decision); the record says
+    // the checkout it never got does not exist.
+    expect(await f.teams.list()).toEqual([
+      expect.objectContaining({
+        status: 'closed',
+        worktree_cleanup: 'deleted',
+      }),
+    ]);
   });
 
   it('runs setup on Dispatcher-root managed teammate.spawn and gates runtime launch on reopen after deleted worktree', async () => {

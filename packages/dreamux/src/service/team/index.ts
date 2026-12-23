@@ -624,10 +624,9 @@ export class TeamCollection implements TeamsPort {
    * Prepare the workspace, publish the record, and take ownership of the
    * result — the whole of what creating a Team means here.
    *
-   * It is one operation because it has one side effect to answer for. The
-   * checkout is prepared before any record exists, so an ending that never
-   * publishes one has to undo it; after publication the record owns the
-   * checkout, and undoing it here would reach into a Team that exists.
+   * Preparing a managed workspace only decides where its checkout goes; the
+   * checkout itself is created after the record exists, by the Team that owns
+   * it (`startCreated`), so nothing here ever has a checkout to undo.
    */
   private async createTeam(
     input: TeamCreateAtNameInput,
@@ -654,20 +653,11 @@ export class TeamCollection implements TeamsPort {
         skillSources: input.skillSources,
         workspace,
       };
-      let created: TeamService | null;
-      try {
-        created = await TeamService.createNew(
-          this.depsBase(teamId, record),
-          serviceInput,
-        );
-      } catch (error) {
-        await this.discardUnclaimedCheckout(teamId, workspace);
-        throw error;
-      }
-      if (created === null) {
-        await this.discardUnclaimedCheckout(teamId, workspace);
-        return null;
-      }
+      const created = await TeamService.createNew(
+        this.depsBase(teamId, record),
+        serviceInput,
+      );
+      if (created === null) return null;
       this.starting.set(created.id, created);
       try {
         this.refuseIfClosing(created);
@@ -707,63 +697,6 @@ export class TeamCollection implements TeamsPort {
           dispatcherWorkspace: workspaceRoot,
           request: input.worktree,
         });
-  }
-
-  /**
-   * Undo the checkout this failed attempt made, while it is still nobody's.
-   *
-   * A Team record is the only owner a managed checkout can have, so its absence
-   * is the proof that this preparation is unclaimed. Once a record exists — the
-   * closed one an abandoned creation leaves, or the Team that took the name —
-   * that record carries the cleanup and this must not touch the directory.
-   * Removal honors the requested policy, so a `keep` checkout is kept exactly
-   * as a dissolve would keep it, and a reused directory is never reached at all.
-   *
-   * Nothing here can be retried later: without a record there is no owner to
-   * carry a pending reclaim, so a removal that reports a refusal rather than
-   * raising one is stated here or nowhere.
-   */
-  private async discardUnclaimedCheckout(
-    teamId: string,
-    workspace: TeamMateSharedWorkspace,
-  ): Promise<void> {
-    if (!workspace.createdCheckout) return;
-    try {
-      if ((await this.store.get(teamId)) !== null) return;
-      const cleaned = await this.worktrees.cleanup({
-        source_cwd: workspace.sourceCwd,
-        source_repo: workspace.sourceRepo,
-        worktree: workspace.worktree,
-      });
-      // Removed or deliberately kept is the end of it. Anything else is a
-      // directory this attempt made and nobody now owns, so it is reported the
-      // same way a raised failure is — once, with where it is and why it stayed.
-      if (
-        cleaned.cleanup_state !== 'deleted' &&
-        cleaned.cleanup_state !== 'kept'
-      ) {
-        this.opts.log.warn(
-          {
-            dispatcher_id: this.dispatcherId,
-            team_id: teamId,
-            path: cleaned.path,
-            cleanup_state: cleaned.cleanup_state,
-            cleanup_error: cleaned.cleanup_error,
-          },
-          'prepared Team worktree was left behind',
-        );
-      }
-    } catch (error) {
-      this.opts.log.warn(
-        {
-          dispatcher_id: this.dispatcherId,
-          team_id: teamId,
-          path: workspace.worktree.path,
-          err: teamErrorInfo(error),
-        },
-        'prepared Team worktree was left behind',
-      );
-    }
   }
 
   /**

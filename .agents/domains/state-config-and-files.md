@@ -284,6 +284,19 @@ restart preserves authorized extra skill roots. `team_id`, `source_repo`,
 `intent`, `identity_prompt`, `last_error`, `closed_at`, and `close_note` are
 read leniently: a non-string (or missing) value reads as `null`.
 
+`worktree` is the record's own checkout fact, and the record is written before
+any managed checkout exists. A managed record starts with `cleanup_state:
+"deleted"`, which means "managed, and no checkout exists for this record"
+however that came about: not created yet, reclaimed, or a creation that failed
+or was cancelled. It becomes `managed-active` only after `git worktree add` and
+the foreground setup script both finished, and a reclaimed checkout settles back
+to `deleted`. The value set and the field shape are unchanged. A process that
+dies mid-creation leaves `deleted` with possibly a partial directory at
+`worktree.path`; the next start refuses that existing path loudly instead of
+adopting or deleting it, and the operator removes it by hand before retrying.
+A `reuse-cwd` record (including a Team member borrowing the Team directory)
+owns no checkout.
+
 Legacy identity records that point at old under-state worktree paths are read
 verbatim; ordinary startup neither rewrites nor deletes them.
 
@@ -306,7 +319,7 @@ Source:
 
 A Team's `record.json` is fully server-owned: identity, the TeamLeader creation
 inputs, the workspace, `status`, `closed_at` / `close_note`, the accepted
-`team.create` request identity and payload hash, the one shared worktree
+`team.create` request identity and payload hash, the Team's own worktree
 identity, and `worktree_cleanup_force`. Do not edit or manufacture it by hand.
 
 Its `intent` starts with the creation topic and is replaced when the Team's
@@ -376,30 +389,37 @@ generation, no handoff ids, no attempt count, no retry time. A dissolve is an
 ordinary submission answered `{ accepted, team_name, status: "submitted" }`,
 before anything has stopped, and the single record write that sets `closed`
 is the durable commit point (R62): a non-forced worktree precheck is the one
-refusal left, and everything after the `closed` write — destroying every
-child service, reclaiming the worktree — is best-effort and never rolled
-back. A process that dies before that write lands leaves the Team exactly as
+refusal left, and everything after the `closed` write (destroying every
+child service, reclaiming member and Team checkouts) is best-effort and never
+rolled back. A process that dies before that write lands leaves the Team exactly as
 `dissolve` found it, untouched, so the dissolve can simply be asked again. One
 that dies after the write lands leaves the Team durably closed, with whatever
 children the destroy pass had not yet reached exactly as they were (a
 member's `identity.json` still open, a cron store file still present) —
 inert residue nothing revisits, since a closed Team is never rebuilt.
 
-Team `status` is `starting | running | closed`. The one thing a close can leave
-behind is physical: a managed `delete-on-close` checkout that could not be
-reclaimed is committed on the closed record as `cleanup_state:
+Team `status` is `starting | running | closed`. A managed Team record is
+published with `cleanup_state: "deleted"` and becomes `managed-active` once
+`TeamService.startCreated` has created the checkout, before the leader runtime
+starts. The one thing a close can leave behind for startup recovery is
+physical: when the record does not already say `deleted`, the closed write
+(dissolve and abandoned creation alike) commits `cleanup_state:
 "cleanup-pending"` together with the caller's `worktree_cleanup_force`
-authorization. That pair is the entire recovery input — a later start reclaims
-it from the record alone, without materializing a Team, and a failure writes no
-second fact, so the same pending state stands for the next start instead of a
-retry ledger. The authorization is cleared with the work it authorized, and the
-Agents that ran inside the directory hold no copy of the fact, so nothing
-downstream is notified.
+authorization. That pair is the entire recovery input: a later start reclaims
+the Team checkout from the record alone, without materializing a Team, and a
+failure writes no second fact, so the same pending state stands for the next
+start instead of a retry ledger. The authorization is cleared with the work it
+authorized, and members that borrowed the directory hold no copy of the fact,
+so nothing downstream is notified. A member's own checkout is recorded on that
+member's identity; one the dissolve did not reach before the process exited
+stays there under the closed Team, which is never rebuilt, and startup does not
+revisit it.
 
 Source:
 
 - `/packages/dreamux/src/service/team/store.ts`
 - `/packages/dreamux/src/service/team/index.ts`
+- `/packages/dreamux/src/service/team/worktree-cleanup.ts`
 
 ### Channel-Owned State
 

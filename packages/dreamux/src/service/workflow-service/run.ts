@@ -32,6 +32,7 @@ import { MAX_AGENTS } from './limits.js';
 import {
   isWorkflowRunnerChildMessage,
   normalizeAgentOptions,
+  workflowAgentSpawnInput,
   type WorkflowAgentOptions,
   type WorkflowAgentStartMessage,
   type WorkflowRunnerChildMessage,
@@ -56,12 +57,6 @@ export const WORKFLOW_AGENT_SYSTEM_PROMPT =
   'progress message. Return only the requested value. When an output schema is ' +
   "provided, use the runtime's structured-output mechanism and satisfy the " +
   'schema exactly.';
-
-/** `value` when it is a non-empty (after trimming) string, otherwise `null`. */
-function nonEmpty(value: string | undefined): string | null {
-  if (value === undefined || value.trim() === '') return null;
-  return value;
-}
 
 export interface WorkflowRunDeps {
   record: WorkflowRunRecord;
@@ -485,17 +480,12 @@ export class WorkflowRun {
       }
 
       const materialization = this.deps.teammates.createLocked(
-        {
-          name:
-            nonEmpty(call.options.label) ??
-            `workflow-${this.record.run_id}-${call.record.index + 1}`,
+        workflowAgentSpawnInput({
+          runId: this.record.run_id,
+          index: call.record.index,
           prompt,
-          intent:
-            call.options.intent ??
-            `Workflow ${this.record.run_id} agent ${call.record.index + 1}`,
-          agentRuntime: call.options.agentType,
-          identity: call.options.identity,
-        },
+          options: call.options,
+        }),
         {
           systemPromptAppend: [WORKFLOW_AGENT_SYSTEM_PROMPT],
           outputSchema: call.options.schema,

@@ -10,9 +10,13 @@ investigations, repeated work over a list, or multiple stages that should run in
 the background and return one combined result. Use ordinary `spawn` and `send`
 when the next instruction depends on an interactive review of the previous turn.
 
-Within a Team, workflow agents share the Team workspace. Keep concurrent prompts
-read-only, or assign clearly independent edit paths. Use one agent at a time for
-overlapping writes.
+Without `repo` or `isolation`, workflow agents inside a Team share the Team
+workspace, and at Dispatcher root they follow the Dispatcher's default
+workspace policy. Keep concurrent prompts in a shared directory read-only or on
+clearly independent edit paths, use one agent at a time for overlapping writes,
+or give each parallel writer its own git worktree with `isolation: 'worktree'`.
+A worktree costs a checkout and its setup script per agent, so reserve it for
+parallel edits or explicit repository targeting.
 
 ## Run Tools
 
@@ -113,7 +117,24 @@ Options are:
 - `label` and `phase` for readable progress;
 - `agentType` for an agent-runtime id from `get_capabilities`;
 - `intent` and `identity` for the TeamMate's task and persona;
-- `schema` for a JSON Schema object handled by the selected runtime.
+- `schema` for a JSON Schema object handled by the selected runtime;
+- `repo` for the agent's working directory, the same request `teammate.spawn`
+  accepts: `{ mode: 'managed' | 'reuse-cwd', path?, base_ref?, branch?,
+  cleanup? }`. A `managed` request without `path` branches from the Team
+  directory's current `HEAD` inside a Team, or uses the Dispatcher workspace
+  at Dispatcher root; `path` targets another repository or directory;
+- `isolation: 'worktree'` as shorthand for `repo: { mode: 'managed' }`; it
+  cannot be combined with `repo`.
+
+A managed agent's worktree, and its setup script, are created before its
+runtime starts; `workflow_stop` also ends a creation still in progress. When
+the run ends or stops, each agent closes like any member: a clean
+`delete-on-close` worktree is removed (ignored files such as `.env` or build
+output go with it; the branch and its commits stay), and a dirty or unmerged one
+is kept. Read an agent's `name` from `workflow_status`, then use
+`status({ name })` to find its worktree path and branch, or
+`send({ name, prompt })` to continue in it. Inside a Team, a kept worktree is
+still checked and reclaimed by `team.dissolve`.
 
 Without `schema`, `agent()` returns final text or `null` when the turn fails.
 With `schema`, Dreamux passes the schema through the runtime's native

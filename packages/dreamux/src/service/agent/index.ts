@@ -23,15 +23,15 @@ import {
   AGENT_TASK_SOURCE,
   taskReminderForCaller,
 } from '../submission-sources.js';
-import { reuseCwdWorktree, type WorktreeManager } from '../worktree/manager.js';
-import {
-  assertManagedWorktreeAvailable,
-  resolveSpawnWorkspace,
-} from '../worktree/workspaces.js';
+import type {
+  BlockedMemberWorktree,
+  WorktreeManager,
+} from '../worktree/manager.js';
+import { resolveSpawnWorkspace } from '../worktree/workspaces.js';
 import { readAgentActivity } from './activity.js';
 import { toSubmissionResult } from './admission.js';
 import { teamMateNotFound } from './errors.js';
-import type { AgentServiceFactory } from './factory.js';
+import type { AgentServiceFactory, UnbuiltAgent } from './factory.js';
 import { createTeamMateMcpDelegate } from './mcp.js';
 import type { TeamMateMessagingOwner } from './member-mcp.js';
 import {
@@ -528,7 +528,7 @@ export class TeammateCollection implements TeammateOps {
    * the status they ended up with, so a member whose close failed surfaces as
    * that failure instead of being declared closed with a runtime still live.
    */
-  async destroy(note: string): Promise<void> {
+  async destroy(note: string, options: { force: boolean }): Promise<void> {
     const teamId = this.mustTeamScope();
     const failures: unknown[] = [];
     const held = await this.heldMembers();
@@ -543,23 +543,55 @@ export class TeammateCollection implements TeammateOps {
         continue;
       }
       await collectShutdownFailure(failures, async () => {
-        const unbuilt = await this.opts.agentServiceFactory.open({
-          location: {
-            dir: this.store.entityDir(identity.name),
-            expectedName: identity.name,
-          },
-          role: 'teammate',
-        });
-        if (unbuilt === null) throw teamMateNotFound(identity.name);
+        const unbuilt = await this.openUnbuilt(identity.name);
         const closed = await unbuilt.close(note);
         if (closed.status !== unbuilt.identity.status)
           this.events.emit('state', closed);
+      });
+    }
+    // Every member is closed now, or its close failure is already collected.
+    // What a closed member still holds is a checkout its own non-forced close
+    // retained, or one retained by an earlier close: the dissolve's own `force`
+    // decides those, so a member that dirtied its checkout after the precheck
+    // is reclaimed exactly as the dissolve authorized.
+    for (const identity of await this.rosterList()) {
+      if (identity.status !== 'closed' || !holdsCheckout(identity)) continue;
+      await collectShutdownFailure(failures, async () => {
+        await (
+          await this.openUnbuilt(identity.name)
+        ).reclaimWorktree(options.force);
       });
     }
     throwShutdownFailures(
       failures,
       `Team ${JSON.stringify(teamId)} members did not close for dissolve`,
     );
+  }
+
+  /**
+   * Ask every member checkout a dissolve would reclaim whether it may go:
+   * live, cold, and closed members alike, since a closed member can still hold
+   * a checkout its own close retained. Reads records only.
+   */
+  async assessWorktrees(): Promise<BlockedMemberWorktree[]> {
+    const blocked: BlockedMemberWorktree[] = [];
+    for (const identity of await this.rosterList()) {
+      if (!holdsCheckout(identity)) continue;
+      const assessment = await this.worktrees.assessCleanup(identity);
+      if (assessment.status === 'blocked') {
+        blocked.push({ name: identity.name, reason: assessment.reason });
+      }
+    }
+    return blocked;
+  }
+
+  private async openUnbuilt(name: string): Promise<UnbuiltAgent> {
+    const unbuilt = await this.opts.agentServiceFactory.open({
+      location: { dir: this.store.entityDir(name), expectedName: name },
+      role: 'teammate',
+    });
+    if (unbuilt === null) throw teamMateNotFound(name);
+    return unbuilt;
   }
 
   /**
@@ -661,27 +693,14 @@ export class TeammateCollection implements TeammateOps {
       );
     }
     return this.trackMaterialization(name, async () => {
-      const scope = this.opts.teamScope;
-      const workspace =
-        scope === null
-          ? await resolveSpawnWorkspace({
-              config: this.opts.config.current(),
-              worktrees: this.worktrees,
-              dispatcherId: this.dispatcherId,
-              name,
-              request: input,
-            })
-          : {
-              ...scope.workspace,
-              worktree: reuseCwdWorktree(scope.workspace.runtimeCwd),
-            };
-      if (scope === null) {
-        await assertManagedWorktreeAvailable({
-          siblings: this.store,
-          name,
-          worktree: workspace.worktree,
-        });
-      }
+      const workspace = await resolveSpawnWorkspace({
+        config: this.opts.config.current(),
+        worktrees: this.worktrees,
+        dispatcherId: this.dispatcherId,
+        name,
+        request: input,
+        team: this.opts.teamScope?.workspace ?? null,
+      });
       const unbuilt = await this.opts.agentServiceFactory.create({
         location: { dir: this.store.entityDir(name), expectedName: name },
         creation: {
@@ -703,7 +722,6 @@ export class TeammateCollection implements TeammateOps {
       this.events.emit('state', unbuilt.identity);
       const entity = unbuilt.build(
         await this.teammateOptions(unbuilt.identity, ordinary, options),
-        this.store,
       );
       this.subscribeState(entity);
       let undo: (() => void) | undefined;
@@ -775,7 +793,6 @@ export class TeammateCollection implements TeammateOps {
     if (unbuilt === null) return null;
     const entity = unbuilt.build(
       await this.teammateOptions(unbuilt.identity, true, {}),
-      this.store,
     );
     this.subscribeState(entity);
     return entity;
@@ -983,4 +1000,14 @@ export class TeammateCollection implements TeammateOps {
       );
     }
   }
+}
+
+/** A managed `delete-on-close` checkout this record may still have to reclaim. */
+function holdsCheckout(identity: AgentEntityIdentity): boolean {
+  const { worktree } = identity;
+  return (
+    worktree.mode === 'managed' &&
+    worktree.cleanup === 'delete-on-close' &&
+    worktree.cleanup_state !== 'deleted'
+  );
 }

@@ -65,7 +65,7 @@ describe('Team member destruction through the current collection owner', () => {
     expect(held).toHaveLength(1);
     const close = vi.spyOn(held[0]!, 'close');
     const stop = vi.spyOn(f.provider.runtimes[0]!.runtime, 'stop');
-    await f.members.destroy('Team dissolved');
+    await f.members.destroy('Team dissolved', { force: false });
     expect(close).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledWith({ note: 'Team dissolved' });
     expect(stop).toHaveBeenCalledOnce();
@@ -79,7 +79,7 @@ describe('Team member destruction through the current collection owner', () => {
     await f.seed('cold-two', 'degraded');
     const launch = vi.fn();
     f.host.hooks.teammateLaunch.tap('observe-unbuilt', launch);
-    await f.members.destroy('Team dissolved');
+    await f.members.destroy('Team dissolved', { force: false });
     for (const name of ['cold-one', 'cold-two']) {
       expect(await f.read(name)).toMatchObject({
         status: 'closed',
@@ -96,7 +96,9 @@ describe('Team member destruction through the current collection owner', () => {
     const f = await membersFixture();
     await f.seed('already-closed', 'closed');
     const before = await readFile(f.identityPath('already-closed'), 'utf8');
-    await f.members.destroy('New note must not replace old note');
+    await f.members.destroy('New note must not replace old note', {
+      force: false,
+    });
     expect(await readFile(f.identityPath('already-closed'), 'utf8')).toBe(
       before,
     );
@@ -112,9 +114,9 @@ describe('Team member destruction through the current collection owner', () => {
       intent: 'Stop failure ownership',
     });
     await f.seed('cold-survivor');
-    await expect(f.members.destroy('Team dissolved')).rejects.toThrow(
-      'runtime stop failed',
-    );
+    await expect(
+      f.members.destroy('Team dissolved', { force: false }),
+    ).rejects.toThrow('runtime stop failed');
     expect((await f.read(held.teammate.name)).status).not.toBe('closed');
     expect((await f.read('cold-survivor')).status).toBe('closed');
   });
@@ -124,9 +126,9 @@ describe('Team member destruction through the current collection owner', () => {
     const members = f.host.teammates;
     if (!(members instanceof TeammateCollection))
       throw new Error('expected concrete dispatcher members');
-    await expect(members.destroy('Forbidden bulk close')).rejects.toThrow(
-      'bulk member dissolve is a Team capability',
-    );
+    await expect(
+      members.destroy('Forbidden bulk close', { force: false }),
+    ).rejects.toThrow('bulk member dissolve is a Team capability');
     expect(f.provider.runtimes).toHaveLength(0);
   });
 
