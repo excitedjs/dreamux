@@ -343,38 +343,29 @@ status: submitted }`) proves only that the request was accepted; writing the
   only the closed Team's own `cleanup-pending` checkout: a member worktree that
   ended in `retained-error` (or was not reached because the process exited
   after the Team committed `closed`) is logged rather than retried on restart,
-  so inspect `teammate.status` or logs and clean up any leftover member
-  checkout manually if needed. Do not delete the Team record or the managed
-  worktree to clear the visible state.
+  so inspect logs or that member's `team/<team>/teammate/<name>/identity.json`
+  and clean up any leftover checkout manually if needed. Do not delete the Team
+  record or the managed worktree to clear the visible state.
 - Only the precheck that runs before the closed record is written can refuse a
   dirty or unmerged worktree and leave the Team open and running; a non-forced
-  dissolve always assesses both the Team's own managed `delete-on-close`
-  worktree and every Team member's non-terminal managed `delete-on-close`
-  worktree (live, cold, and previously closed with `cleanup_state !== "deleted"`)
-  first, and a refusal (`TEAM_DISSOLVE_BLOCKED`) leaves the Team open and
-  untouched. Once that precheck passes (or `force` skips it) and the closed
-  record lands, the Team closes regardless of what any worktree looks like
-  afterward: a member that dirties a worktree in the gap between the precheck
-  and the post-stop reclaim no longer blocks the dissolve, and a non-forced
-  reclaim keeps that directory instead of removing it. After all Workflows,
-  scheduler jobs, members, and the TeamLeader stop, Dreamux reclaims closed
-  members' eligible/forced managed `delete-on-close` worktrees (patching only
-  `worktree` fields on already-closed member identities) and then reclaims the
-  Team's own managed checkout. `force: true` on the dissolve authorizes
-  `git worktree remove --force` across the Team and all such member checkouts,
-  discarding uncommitted, untracked, or unmerged work in those managed
-  checkouts. `cleanup: keep` and non-managed workspaces (`reuse-cwd`) are
-  terminally retained. Each worktree's `cleanup` is written once at creation
-  from its `repo` request: a managed worktree requested without `cleanup`
-  records `delete-on-close`; a reused directory records `keep`. For a managed
-  `delete-on-close` worktree, Dreamux runs `git worktree remove <path>`, forced
-  only under that authorization: it does not use ref reachability as an
-  eligibility check, and neither form deletes the managed branch or its commits.
-  Non-forced precheck and removal inspect tracked edits, non-ignored untracked
-  files, and unmerged paths only — a tracked-clean checkout does not preserve
-  gitignored local files (such as `.env` or build artifacts); removing a managed
-  `delete-on-close` worktree deletes ignored files as disposable/regenerable
-  (use `cleanup: keep` when ignored local state must survive).
+  dissolve jointly assesses the Team's own managed `delete-on-close` worktree
+  and every member's non-terminal managed `delete-on-close` worktree (live,
+  cold, and previously closed with `cleanup_state !== "deleted"`), and a
+  refusal (`TEAM_DISSOLVE_BLOCKED`) leaves the Team open and untouched. Once
+  that precheck passes (or `force` skips it) and the closed record lands, the
+  Team closes regardless of what any worktree looks like afterward: a checkout
+  dirtied in the gap no longer blocks the dissolve, and a non-forced reclaim
+  keeps that directory instead of removing it. After all child runtimes and the
+  TeamLeader stop, Dreamux reclaims closed members' eligible/forced managed
+  `delete-on-close` worktrees and then the Team's own checkout. `force: true`
+  authorizes `git worktree remove --force` across the Team and all such member
+  checkouts, discarding uncommitted, untracked, or unmerged work; `cleanup:
+  keep` and `reuse-cwd` workspaces are terminally retained. Non-forced precheck
+  and `git worktree remove` inspect tracked edits, non-ignored untracked files,
+  and unmerged paths only — a tracked-clean checkout does not preserve
+  gitignored local files (such as `.env` or build artifacts), which are removed
+  as disposable. Neither forced nor non-forced removal uses ref reachability or
+  deletes the managed branch or its commits.
 - A Team's cron store file is deleted while its resources close, _after_ the
   closed record is committed — not before — alongside every other child
   resource (Workflows, members, the leader). Once the closed record lands the
