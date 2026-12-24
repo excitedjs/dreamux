@@ -25,5 +25,5 @@
 
 ## Delivery
 
-- Pull request: Not opened.
+- Pull request: https://github.com/excitedjs/dreamux/pull/527
 - Knowledge closeout: Complete ([provider-runtime.md](/.agents/domains/provider-runtime.md), [product/README.md](/.agents/product/README.md), [claude-code/README.md](/packages/agent-runtime/claude-code/README.md), [verification.md](/.agents/tasks/architecture/remove-runtime-turn-inactivity-timeouts/verification.md)).
