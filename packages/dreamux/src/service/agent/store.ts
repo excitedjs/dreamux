@@ -21,6 +21,7 @@ import {
 } from '../name-allocator.js';
 import {
   TEAMMATE_NAME_PATTERN,
+  isWorktreeCleanupState,
   validateAgentEntityName,
   type AgentEntityIdentity,
   type AgentEntityIdentityStatus,
@@ -188,10 +189,8 @@ export class AgentIdentityStore {
 
   /**
    * Merge `patch` onto the store's true committed value and publish the
-   * result. `patch` may be a function so a caller that needs to read the
-   * current value to decide what to write (a lease re-check, a recovered
-   * worktree) can do so from inside the store's own serialized `change` —
-   * never against a snapshot it held before calling. Two overlapping callers
+   * result. The leased runtime writer supplies a function so it can re-check
+   * its lease inside the store's serialized `change`. Two overlapping callers
    * merging against the same stale base would silently lose whichever write
    * settled first; running the merge inside `change` is what prevents that.
    *
@@ -200,22 +199,17 @@ export class AgentIdentityStore {
    * unconditionally, `update` does not.
    */
   async update(
-    patch:
-      | AgentIdentityUpdateInput
-      | ((
-          current: AgentEntityIdentity,
-        ) => AgentIdentityUpdateInput | Promise<AgentIdentityUpdateInput>),
+    patch: AgentIdentityUpdateInput | (() => AgentIdentityUpdateInput),
   ): Promise<AgentEntityIdentity> {
     let next!: AgentEntityIdentity;
     await this.store.update(
-      async (current) => {
+      (current) => {
         if (current === null) {
           throw new Error(
             `agent identity at ${this.path} has no identity to update`,
           );
         }
-        const input =
-          typeof patch === 'function' ? await patch(current) : patch;
+        const input = typeof patch === 'function' ? patch() : patch;
         next = mergeIdentity(current, input);
         return next;
       },
@@ -603,14 +597,12 @@ function readWorktreeIdentity(
     typeof value === 'object' && value !== null && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : null;
-  const cleanupState =
-    record === null ? null : readWorktreeCleanupState(record['cleanup_state']);
   if (
     record === null ||
     (record['mode'] !== 'managed' && record['mode'] !== 'reuse-cwd') ||
     typeof record['path'] !== 'string' ||
     (record['cleanup'] !== 'keep' && record['cleanup'] !== 'delete-on-close') ||
-    cleanupState === null
+    !isWorktreeCleanupState(record['cleanup_state'])
   ) {
     throw new Error(
       `invalid agent identity ${JSON.stringify(storedName)} worktree`,
@@ -624,37 +616,12 @@ function readWorktreeIdentity(
     base_ref:
       typeof record['base_ref'] === 'string' ? record['base_ref'] : null,
     cleanup: record['cleanup'],
-    cleanup_state: cleanupState,
+    cleanup_state: record['cleanup_state'],
     cleanup_error:
       typeof record['cleanup_error'] === 'string'
         ? record['cleanup_error']
         : null,
   };
-}
-
-const WORKTREE_CLEANUP_STATES = new Set<
-  AgentEntityWorktreeIdentity['cleanup_state']
->([
-  'not-managed',
-  'managed-active',
-  'cleanup-pending',
-  'kept',
-  'deleted',
-  'retained-dirty',
-  'retained-unmerged',
-  'retained-unique-commits',
-  'retained-error',
-]);
-
-function readWorktreeCleanupState(
-  value: unknown,
-): AgentEntityWorktreeIdentity['cleanup_state'] | null {
-  return typeof value === 'string' &&
-    WORKTREE_CLEANUP_STATES.has(
-      value as AgentEntityWorktreeIdentity['cleanup_state'],
-    )
-    ? (value as AgentEntityWorktreeIdentity['cleanup_state'])
-    : null;
 }
 
 /**

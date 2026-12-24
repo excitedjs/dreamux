@@ -235,29 +235,43 @@ check for leftover runtime processes after such an exit.
 
 ## Managed Worktree Creation
 
-- A Team record or Agent identity with a managed worktree is written before its
-  checkout exists. Its `worktree.cleanup_state` reads `deleted` ("managed, no
-  checkout for this record") until `git worktree add` and the foreground
-  `.dreamux-worktree.json` setup script have both finished; only then does it
-  read `managed-active`. A Team creates its checkout during `team.create`; a
-  member or Workflow agent creates its own on its first runtime start, and a
-  reopened member whose checkout was reclaimed creates it again the same way.
-- Closing the member, dissolving its Team, `workflow_stop`, and host shutdown
-  stop a creation still in progress: the whole process tree of the running
-  `git worktree add` or foreground setup script is killed and the partial
-  checkout is removed, without deleting the branch. A failed or stopped
-  creation leaves the entity as a closed record whose worktree still reads
-  `deleted`; that is the expected outcome, not damage to repair. A
-  `background: true` setup script is not part of creation and is never
-  cancelled.
-- Creation refuses a path that already exists and names it in the error. That
-  directory is a leftover from a process that died mid-creation, or another
-  owner's checkout; Dreamux neither adopts nor deletes it. With explicit
-  operator authorization for that path, inspect it, then remove it from the
-  source repository (`git worktree remove --force <path>`, or delete the
-  directory and run `git worktree prune`) before retrying. A setup process
-  orphaned by a daemon crash is not tracked; check for one before removing the
-  directory.
+The Team's `record.json` owns its checkout. Each member's `identity.json`
+owns that member's checkout, including Workflow agents. Both files and all
+their worktree fields are fully server-owned. Never edit them to fix a path
+or change a cleanup decision.
+
+| `worktree.cleanup_state` | What to expect |
+| --- | --- |
+| `deleted` | This managed record owns no checkout. This is normal before creation and after removal. Dreamux leaves anything at the path alone. |
+| `preparing` | The path was free and creation may have begun. No runtime has used this checkout. After interruption Dreamux removes the Git registration and checkout at that path, even if Git was still initializing it and had not set the branch. It then records `deleted`. This also applies to unfinished `keep` requests. |
+| `managed-active` | Git added the checkout and any foreground setup succeeded. The record's `worktree.cleanup` controls removal. |
+
+Creation validates `<source_repo>/.dreamux-worktree.json` before adding a
+checkout. An existing path, even a dangling symlink, or an existing Git
+registration at a missing path blocks creation. Inspect the named path and
+`git -C "<source_repo>" worktree list --porcelain` to identify the owner.
+Leave conflicting directories and registrations intact.
+
+A new Team creates its checkout during `team.create`. A member creates its
+own on first start. After a host interruption the next Team input or member
+`send` finishes any `preparing` cleanup and creates the checkout if needed.
+Member reopen uses the current Dispatcher workspace. Closing an open member
+or dissolving its Team can also reclaim an interrupted checkout. Closing an
+already closed member only reads its record. If a reopen was interrupted,
+the next `send` or Team dissolve reclaims the unfinished checkout.
+
+Member close, Team dissolve, `workflow_stop` and host shutdown cancel a
+running `git worktree add` or foreground setup. Dreamux waits for the process
+tree to stop before cleanup. A failed or cancelled creation keeps its closed
+record and never deletes the branch. An empty `dreamux/<name>` branch with
+no new commits can remain as expected residue. If termination cannot be
+confirmed, creation itself skips removal and leaves `preparing`; the next
+cleanup, which can be the failure close that immediately follows, then
+removes the checkout even if a stuck process is still alive. If that process
+later writes into the path, the next creation of that name refuses the
+occupied path; inspect and remove that directory by hand. Background setup
+runs independently. Dreamux does not track setup processes orphaned by a
+daemon crash.
 
 ## Workflow Run State
 
@@ -340,61 +354,36 @@ check for leftover runtime processes after such an exit.
 - Collection inventory ignores non-Team directory names under the existing ID
   and reserved-name rules. Such entries are not read as Team records or removed
   by startup, history, or replay; direct requests using an invalid Team ID fail.
-- Dissolve is a submission. The caller's receipt (`{ accepted, team_name,
-status: submitted }`) proves only that the request was accepted; writing the
-  record closed, destroying every child resource, and reclaiming member and Team
-  worktrees all run behind that receipt and are never reported back to that caller. Read
-  the Team's status afterward to learn what actually happened.
-- The record's `status` and its `worktree.cleanup_state` are the only durable
-  dissolve facts. There is no persisted dissolve operation, phase, retry
-  counter, or generation. Writing `status: closed` is the dissolve's one commit
-  point: once it lands, the dissolve cannot fail in a way that reopens the
-  Team. A dissolve interrupted _before_ that write simply did not happen — the
-  Team is still open and can be asked again. One interrupted _after_ that write
-  leaves the Team durably closed, with whatever child resources (cron jobs,
-  members, the leader's runtime) had not yet been destroyed left exactly as
-  they were — nothing revisits a closed Team to finish that cleanup, so a
-  cron store file still present, or a member's `identity.json` still not
-  marked closed, under a `closed` Team record is inert residue from an
-  interrupted destroy pass, not a bug to chase. None of it can fire: a closed
-  Team is never rebuilt, so its `SchedulerService` is never constructed and no
-  timer is ever armed from that leftover file.
-- A Team can be durably `closed` while `worktree.cleanup_state` is still
-  `cleanup-pending`. The Team module owns the same record-only settlement
-  operation for live dissolve, failed creation, and background startup recovery;
-  recovery never constructs a closed Team. A cleanup error leaves the pending
-  record unchanged. That state, plus `worktree_cleanup_force`, is the whole
-  recovery input: dispatcher startup finishes the pending reclamation from the
-  record alone, without materializing the closed Team. Startup recovery covers
-  only the Team's own checkout: a member worktree the dissolve did not reach
-  before the process exited, or one it could not remove, stays recorded on
-  that member's `team/<team>/teammate/<name>/identity.json` and is not
-  retried; inspect it there and in the logs. Do not delete the Team record or
-  the managed worktree to clear the visible state.
-- Only the precheck that runs before the closed record is written can refuse a
-  dirty or unmerged worktree and leave the Team open and running; a non-forced
-  dissolve always calls it first, and a refusal there means nothing else about
-  the dissolve ran. It checks the Team's own managed worktree and every
-  member's own managed worktree (live, cold, or closed with a checkout still
-  in place), and its `TEAM_DISSOLVE_BLOCKED` error names the Team worktree and
-  each blocked member with its reason. Once that precheck passes (or `force`
-  skips it) and the closed record lands, the Team closes regardless of what
-  any worktree looks like afterward: a checkout dirtied in the gap between the
-  precheck and the actual reclaim no longer blocks the dissolve, and a
-  non-forced reclaim then only keeps the directory instead of removing it.
-  Members are closed first and their remaining worktrees reclaimed, then the
-  Team's own. `force: true` on the dissolve authorizes
-  `git worktree remove --force` for the Team's and every member's managed
-  checkout and discards the uncommitted, untracked, or unmerged work in them,
-  whenever the reclaim itself runs. Neither form preserves ignored files such
-  as `.env` or build output inside a removed checkout. `cleanup: keep` and non-managed
-  workspaces are terminally retained. The record's `worktree.cleanup` is
-  written once at creation from the caller's `repo` request: a managed
-  worktree requested without `cleanup` records `delete-on-close`; a reused
-  directory records `keep`. For a managed `delete-on-close` worktree, Dreamux
-  runs `git worktree remove <path>`, forced only under that authorization: it
-  does not use ref reachability as an eligibility check, and neither form
-  deletes the managed branch or its commits.
+- Dissolve is a submission. A `submitted` receipt confirms acceptance only.
+  Read the Team's status afterward to see whether it closed and inspect
+  `worktree_cleanup` for the Team checkout's current state.
+- A dissolve cancels any in-progress Team checkout creation before it writes
+  `status: closed`. If that write fails the Team remains open and the next
+  input can create the checkout again. Once closed, a Team stays closed.
+  A crash can leave an open member identity or a cron file under the closed
+  Team. Those records are inert because the Team is never rebuilt.
+- Dispatcher startup finishes only the closed Team's own outstanding checkout
+  cleanup, directly from its record. `cleanup-pending` pairs with
+  `worktree_cleanup_force` for a previously active checkout. `preparing`
+  requires only a Git registration at the recorded path. A cleanup failure
+  leaves the record available for the next start. Do not delete the Team
+  record or its worktree to clear the visible state.
+- A non-forced dissolve checks the Team's and all members' managed
+  `delete-on-close` checkouts, including those retained after member close.
+  `TEAM_DISSOLVE_BLOCKED` identifies each dirty or unmerged target and leaves
+  the Team open. If a concurrent dissolve already succeeded in submitting,
+  the caller receives that receipt. Local changes made after the check can
+  cause cleanup to retain a checkout without reopening the Team.
+- Dreamux stops Workflows, the scheduler, members and the TeamLeader in order.
+  An ordinary member close can already remove its clean checkout. The
+  remaining member checkouts are reclaimed after the leader stops, followed
+  by the Team checkout. `force: true` on the dissolve authorizes
+  `git worktree remove --force` for managed `delete-on-close` checkouts
+  and discards the uncommitted, untracked, or unmerged work in them,
+  whenever cleanup runs. Even ordinary `git worktree remove <path>` discards
+  ignored files such as `.env` or build output. Neither form deletes the
+  branch or its commits. Active `cleanup: keep` checkouts and reused
+  directories stay intact. A managed request defaults to `delete-on-close`.
 - A Team's cron store file is deleted while its resources close, _after_ the
   closed record is committed — not before — alongside every other child
   resource (Workflows, members, the leader). Once the closed record lands the
@@ -407,6 +396,24 @@ status: submitted }`) proves only that the request was accepted; writing the
   own explicit design and authorization; Team dissolve never performs it.
 - Where a Team is reachable from the outside is Channel state, not Team state.
   A dissolved Team's routes are invalidated by the Channel that owns them.
+
+### Member Checkouts Left Under a Closed Team
+
+Startup never scans a closed Team's members. If a crash or error interrupted
+cleanup, inspect the logs and
+`~/.dreamux/state/<dispatcher-id>/team/<team-id>/teammate/<name>/identity.json`.
+After confirming that cleanup has stopped and no runtime or setup process is
+using the checkout, match its managed `worktree.path` against
+`git -C "<source_repo>" worktree list --porcelain`. For an activated checkout
+also verify `worktree.branch`. A `preparing` checkout may still be detached
+and locked for initialization. Leave reused directories, `deleted` records,
+active `keep` checkouts and unknown owners alone.
+
+For a confirmed residual member checkout, inspect
+`git -C "<path>" status --short --ignored` and preserve needed files, including
+ignored files. With explicit authorization for that path, remove a clean
+checkout using `git -C "<source_repo>" worktree remove "<path>"`. If Git
+refuses, report the reason. Leave the branch, commits and server records intact.
 
 ## Bundled-Skill Injection
 

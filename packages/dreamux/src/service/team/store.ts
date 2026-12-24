@@ -11,6 +11,7 @@ import { TransactionalStore } from '@excitedjs/dreamux-utils';
 
 import {
   RESERVED_AGENT_NAME_SEGMENTS,
+  isWorktreeCleanupState,
   type AgentEntityWorktreeIdentity,
 } from '../agent/identity.js';
 
@@ -23,7 +24,12 @@ import {
   isTeamCreateRequestId,
 } from './create-request.js';
 import type { TeamStatus } from '@excitedjs/dreamux-types';
-import { TEAM_ID_PATTERN, validateTeamId, type TeamRecord } from './types.js';
+import {
+  TEAM_ID_PATTERN,
+  owesTeamWorktreeCleanup,
+  validateTeamId,
+  type TeamRecord,
+} from './types.js';
 
 /** The merge {@link TeamRecordHandle.update} accepts. */
 export interface TeamRecordUpdate {
@@ -127,8 +133,7 @@ export class TeamStore {
         if (
           entry.holders === 0 &&
           (record === null ||
-            (record.status === 'closed' &&
-              record.worktree.cleanup_state !== 'cleanup-pending')) &&
+            (record.status === 'closed' && !owesTeamWorktreeCleanup(record))) &&
           this.stores.get(id) === entry
         ) {
           this.stores.delete(id);
@@ -401,9 +406,7 @@ function readWorktree(
     branch: record['branch'] as string | null,
     base_ref: record['base_ref'] as string | null,
     cleanup: record['cleanup'],
-    cleanup_state: record[
-      'cleanup_state'
-    ] as AgentEntityWorktreeIdentity['cleanup_state'],
+    cleanup_state: record['cleanup_state'],
     cleanup_error: record['cleanup_error'] as string | null,
   };
 }
@@ -418,20 +421,6 @@ function isNullableFilledString(value: unknown): boolean {
 
 function isTeamStatus(value: unknown): boolean {
   return value === 'starting' || value === 'running' || value === 'closed';
-}
-
-function isWorktreeCleanupState(value: unknown): boolean {
-  return (
-    value === 'not-managed' ||
-    value === 'managed-active' ||
-    value === 'cleanup-pending' ||
-    value === 'kept' ||
-    value === 'deleted' ||
-    value === 'retained-dirty' ||
-    value === 'retained-unmerged' ||
-    value === 'retained-unique-commits' ||
-    value === 'retained-error'
-  );
 }
 
 /**

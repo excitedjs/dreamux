@@ -442,7 +442,7 @@ function teamToolRecords(teams: TeamsPort): McpToolRecord[] {
     {
       descriptor: tool(
         'status',
-        "Read one Team's full current detail by its team_name, including leader state, workspace policy, lifecycle, and cleanup outcomes.",
+        "Read one Team's full current detail by its team_name, including leader state, workspace policy, lifecycle, and worktree_cleanup. A preparing checkout has yet to finish creation.",
         {
           team_name: {
             type: 'string',
@@ -503,7 +503,7 @@ function teamToolRecords(teams: TeamsPort): McpToolRecord[] {
     {
       descriptor: tool(
         'history',
-        'Search Teams for recovery (closed included) by team_name, status, repo, intent text, and time range. A compact recovery list, not a raw event timeline. Returns { items, next_cursor }.',
+        'Search Teams for recovery (closed included) by team_name, status, repo, intent text, and time range. Rows include worktree_cleanup, which reads preparing during unfinished creation. Returns { items, next_cursor }.',
         {
           team_name: {
             type: 'string',
@@ -572,7 +572,7 @@ function teamToolRecords(teams: TeamsPort): McpToolRecord[] {
     {
       descriptor: tool(
         'dissolve',
-        "Submit a dissolve of one Team (by team_name) and its agents. It returns a receipt as soon as the request is accepted ({ status: submitted }); the Team is stopped and closed behind that receipt, so this call never reports the outcome. note is required: it records why a recoverable Team was stopped. team.status reports the Team's worktree_mode and worktree_cleanup_mode; only managed delete-on-close worktrees (the Team's own and any remaining members' delete-on-close worktrees) are removed. A non-forced request checks all such worktrees before it accepts: uncommitted, untracked, or unmerged work is refused with the blocking targets and reasons, and the Team stays open and running. A tracked-clean delete-on-close checkout does not preserve gitignored local files (such as .env or build outputs): removing the worktree deletes ignored files as disposable. force: true only overrides delete-on-close removals blocked by uncommitted, untracked, or unmerged work, by discarding that work; under cleanup: keep the checkout and its changes are retained; never the branch, its commits, a reused directory, or the source repository; deleting them is a separate decision that is the user's.",
+        "Submit a dissolve of one Team (by team_name) and its agents. It returns a receipt as soon as the request is accepted ({ status: submitted }); the Team is stopped and closed behind that receipt, so this call never reports the outcome. note is required: it records why a recoverable Team was stopped. team.status reports the Team's worktree_mode and worktree_cleanup_mode; unfinished checkouts are discarded, and among active checkouts only managed delete-on-close worktrees (the Team's own and any remaining members' delete-on-close worktrees) are removed. A non-forced request checks all such worktrees before it accepts: uncommitted, untracked, or unmerged work is refused with the blocking targets and reasons, and the Team stays open and running. A tracked-clean delete-on-close checkout does not preserve gitignored local files (such as .env or build outputs): removing the worktree deletes ignored files as disposable. force: true only overrides delete-on-close removals blocked by uncommitted, untracked, or unmerged work, by discarding that work; under cleanup: keep the checkout and its changes are retained; never the branch, its commits, a reused directory, or the source repository; deleting them is a separate decision that is the user's.",
         {
           team_name: {
             type: 'string',

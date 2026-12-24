@@ -75,8 +75,8 @@ export function defaultWorkspaceWorkPath(input: {
  * of the canonical source-repo root. Two distinct repos that share a basename
  * map to distinct directories; the same repo always maps to the same directory
  * across every Team and TeamMate worktree, so collisions inside a repo are
- * carried entirely by the inner slug (and caught by the existing
- * managed-worktree-availability check).
+ * carried entirely by the inner slug. Materialization checks that path
+ * against both the filesystem and Git before starting a checkout.
  */
 export function repoDisambiguatedSlug(canonicalRepoRoot: string): string {
   const base = teamMateNameSegment(basename(canonicalRepoRoot)) || 'repo';

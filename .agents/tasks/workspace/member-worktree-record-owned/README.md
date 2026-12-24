@@ -3,13 +3,17 @@
 ## Current state
 
 - Goal: Let Team members (and Workflow `agent()` calls in both scopes) opt into isolated managed worktrees, and make the owning entity record the single owner of every managed checkout: record first, one materialize path, one settle path, cancellable checkout creation.
-- State: `blocked`
+- State: `done`
 - Requirement: [Current requirement](/.agents/tasks/workspace/member-worktree-record-owned/requirement.md)
 - Final solution: [Final technical solution](/.agents/tasks/workspace/member-worktree-record-owned/technical-design/final.md)
 - Verification: [Verification record](/.agents/tasks/workspace/member-worktree-record-owned/verification.md)
 - Supersedes: PR #523 (`team-member-isolated-worktree`), re-implemented from `next`.
-- Blockers: Independent review reported blocking findings in checkout rollback, process-tree exit proof, and dissolve ordering; see the verification record.
-- Next action: Resolve the review findings on the open PR, then rerun the gates.
+- Pull request: https://github.com/excitedjs/dreamux/pull/524
+- Lineage: this revision restarts from the first record-owned commit of PR #524 and drops its later hardening commit (operator decision below); the solution addresses the findings of independent review of both commits.
+- Blockers: None.
+- Implementation boundary: the approved final solution (linked above), on top of the first record-owned commit of PR #524.
+- Knowledge closeout: done — `service/CLAUDE.md`, `.agents/domains` (dispatcher-orchestration, state-config-and-files, service-topology), `.agents/product/README.md`, the `teamwork`, `dynamic-workflow` and `dreamux-maintenance` skills, and change files for `@excitedjs/dreamux`, `@excitedjs/dreamux-utils` and `@excitedjs/dreamux-types`.
+- Next action: Force-push the revision over PR #524, wait for required CI, then request operator merge authorization.
 
 ## Operator decisions
 
@@ -24,3 +28,10 @@
 - 2026-12-23 — No crash hardening for stale setup processes: "ok 先不加固。目前都没发生过崩溃问题。"
 - 2026-12-23 — Cancellation scope: "setup 是指 worktree 脚本嘛？其实不止 worktree 脚本，如果我从 Chromium 仓库创建 worktree，也会跑很久很久，我理解这里还是尽量做到不等那么久。" Outcome: dissolve, close, `workflow_stop`, and shutdown terminate the process tree of both `git worktree add` and the `.dreamux-worktree.json` setup script, then reclaim normally.
 - The 2026-12-23 #523 "Option 1" rollback-queue ruling is superseded by the record-owned design above.
+- 2026-12-23 (interactive card) — Process-tree cancellation mechanism: "复用 SupervisedChild+Job (Recommended)".
+- 2026-12-24 (interactive card) — Interrupted `starting` Team recovery: "随 submitInput 惰性补建 (Recommended)".
+- 2026-12-24 (interactive card) — `team.create` vs `team.dissolve`: "保持现状" (keep the existing `constructing` semantics).
+- 2026-12-24 — Take over PR #524 from its first record-owned commit: "你可以接手。不过我还是推荐你从 d803 那个 commit 开始。丢掉后面的包袱，直接强推覆盖上去。" Review-fix approvals given for the dropped hardening commit are re-adjudicated in the final solution.
+- 2026-12-24 (interactive card) — Crash window: "采用 preparing，团队和成员同构 (Recommended)" — a persisted `preparing` worktree state shared by Team records and Agent identities; no startup scan of closed Teams' members.
+- 2026-12-24 (interactive card) — Final solution approval and development authorization: the operator answered the approval card with "开发换成 gpt-astra", approving the recorded solution and assigning development to a `gpt-astra` TeamMate.
+- 2026-12-24 (interactive card, review finding) — Unproven setup termination followed by an immediate close that reclaims `preparing`: "接受现状，只改文档 (Recommended)".

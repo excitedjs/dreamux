@@ -32,6 +32,12 @@ export type SupervisedChildLaunch =
 export interface SupervisedChildOptions {
   stopTimeoutMs?: number;
   pollIntervalMs?: number;
+  /**
+   * Windows only: set `false` when intentionally daemonized descendants should
+   * survive a clean `detach()` instead of terminating on Job handle close.
+   * Defaults to `true`. `stop()` still terminates the entire Job.
+   */
+  killOnClose?: boolean;
 }
 
 type ExitHandler = (exit: SupervisedChildExit) => void;
@@ -91,7 +97,7 @@ export class SupervisedChild {
     let child: ChildProcess;
     if (process.platform === 'win32') {
       const { launchWindowsChild } = await import('./windows-child.js');
-      const launched = await launchWindowsChild(this.launch);
+      const launched = await launchWindowsChild(this.launch, this.options);
       child = launched.child;
       this.windowsJob = launched.job;
     } else {
@@ -118,6 +124,21 @@ export class SupervisedChild {
     return child;
   }
 
+  /**
+   * Release supervision after a clean exit. On Windows, launch with
+   * `killOnClose: false` to leave surviving descendants running.
+   */
+  detach(): void {
+    if (!this.stopping) this.release();
+  }
+
+  private release(): void {
+    this.windowsJob?.close();
+    this.windowsJob = null;
+    this.child_ = null;
+    this.pid_ = null;
+  }
+
   stop(): Promise<void> {
     if (this.stopPromise !== null) return this.stopPromise;
     const attempt = this.doStop();
@@ -133,10 +154,7 @@ export class SupervisedChild {
     await this.startPromise?.catch(() => undefined);
     if (process.platform === 'win32') {
       await this.windowsJob?.terminate();
-      this.windowsJob?.close();
-      this.windowsJob = null;
-      this.child_ = null;
-      this.pid_ = null;
+      this.release();
       return;
     }
     const pid = this.pid_;
@@ -163,8 +181,7 @@ export class SupervisedChild {
         );
       }
     }
-    this.child_ = null;
-    this.pid_ = null;
+    this.release();
   }
 
   private notifyExit(exit: SupervisedChildExit): void {

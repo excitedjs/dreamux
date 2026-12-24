@@ -11,11 +11,14 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { quoteModelValue } from '@excitedjs/dreamux-utils';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import type { AgentEntityIdentity } from '../src/service/agent/identity.js';
 import { createTeamMateMcpDelegate } from '../src/service/agent/mcp.js';
+import { AgentNameRegistry } from '../src/service/agent/store.js';
 import { teamCreatePayloadHash } from '../src/service/team/create-request.js';
 import type { TeamService } from '../src/service/team/service.js';
+import { managedWorktreePath } from '../src/service/worktree/paths.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 
 type Fixture = Awaited<ReturnType<typeof dispatcherFixture>>;
@@ -57,31 +60,35 @@ async function managedTeam(fixture: Fixture, repo: string, prompt?: string) {
   };
 }
 
+function memberIdentityPath(
+  fixture: Fixture,
+  teamName: string,
+  memberName: string,
+) {
+  return join(
+    fixture.teamRoot,
+    teamName,
+    'teammate',
+    memberName,
+    'identity.json',
+  );
+}
+
 async function memberIdentity(
   fixture: Fixture,
   teamName: string,
   memberName: string,
 ) {
   return JSON.parse(
-    await readFile(
-      join(fixture.teamRoot, teamName, 'teammate', memberName, 'identity.json'),
-      'utf8',
-    ),
-  ) as {
-    status: string;
-    source_repo: string | null;
-    worktree: {
-      mode: string;
-      path: string;
-      branch: string | null;
-      base_ref: string | null;
-      cleanup: string;
-      cleanup_state: string;
-    };
-  };
+    await readFile(memberIdentityPath(fixture, teamName, memberName), 'utf8'),
+  ) as AgentEntityIdentity;
 }
 
-async function spawnManaged(service: TeamService, prefix: string) {
+async function spawnManaged(
+  service: TeamService,
+  prefix: string,
+  repo: { branch?: string; base_ref?: string; cleanup?: 'keep' } = {},
+) {
   const delegate = createTeamMateMcpDelegate({
     kind: 'team_leader',
     team: service,
@@ -93,7 +100,7 @@ async function spawnManaged(service: TeamService, prefix: string) {
       agent_runtime: 'controlled',
       prompt: 'Work',
       intent: 'Isolated work',
-      repo: { mode: 'managed' },
+      repo: { mode: 'managed', ...repo },
     },
   });
   if (!spawned.ok) throw new Error(spawned.message);
@@ -254,6 +261,64 @@ describe('Team-scoped isolated member worktrees', { timeout: 30_000 }, () => {
     ).toBe('managed-active');
   });
 
+  it('resolves explicit HEAD~1 in the Team checkout and ignores base_ref for an existing branch', async () => {
+    const fixture = await dispatcherFixture();
+    const repo = join(fixture.host.cwd, 'source-repo');
+    await initGitRepo(repo);
+    const { created, service } = await managedTeam(fixture, repo);
+    await git(created.runtime_cwd, ['commit', '--allow-empty', '-m', 'one']);
+    const first = (
+      await git(created.runtime_cwd, ['rev-parse', 'HEAD'])
+    ).trim();
+    await git(created.runtime_cwd, ['commit', '--allow-empty', '-m', 'two']);
+    const member = await spawnManaged(service, 'from-parent', {
+      base_ref: 'HEAD~1',
+    });
+    expect((await git(member.repo.path, ['rev-parse', 'HEAD'])).trim()).toBe(
+      first,
+    );
+    expect(
+      (await memberIdentity(fixture, created.team_name, member.name)).worktree
+        .base_ref,
+    ).toBe(first);
+
+    await git(repo, ['branch', 'existing', first]);
+    const existing = await spawnManaged(service, 'on-existing', {
+      branch: 'existing',
+      base_ref: 'missing-base',
+    });
+    expect((await git(existing.repo.path, ['rev-parse', 'HEAD'])).trim()).toBe(
+      first,
+    );
+    expect(existing.repo.branch).toBe('existing');
+  });
+
+  it.each([false, true])(
+    'uses the Git repository containing a default Team workspace (workspace.enabled = %s)',
+    async (enabled) => {
+      const fixture = await dispatcherFixture();
+      await initGitRepo(fixture.host.cwd);
+      fixture.config.dispatchers[0]!.workspace.enabled = enabled;
+      const created = await fixture.teams.createFromRequest(
+        teamRequest('default-in-git'),
+      );
+      expect(created.source_repo).toBeNull();
+      const service = await fixture.teams.open(created.team_name);
+      const member = await spawnManaged(service, 'default-worker');
+      expect(
+        await readFile(join(member.repo.path, 'tracked.txt'), 'utf8'),
+      ).toBe('initial\n');
+      const identity = await memberIdentity(
+        fixture,
+        created.team_name,
+        member.name,
+      );
+      expect(await realpath(identity.source_repo!)).toBe(
+        await realpath(fixture.host.cwd),
+      );
+    },
+  );
+
   it('keeps the shared directory without echoing repo when repo is omitted, and refuses managed in a non-Git Team', async () => {
     const fixture = await dispatcherFixture();
     const repo = join(fixture.host.cwd, 'source-repo');
@@ -294,6 +359,192 @@ describe('Team-scoped isolated member worktrees', { timeout: 30_000 }, () => {
     ).rejects.toThrow(/needs a Git repository/);
   });
 
+  it('never adopts or removes a colliding checkout on failed fresh spawn or forced dissolve', async () => {
+    const fixture = await dispatcherFixture();
+    const repo = join(fixture.host.cwd, 'source-repo');
+    await initGitRepo(repo);
+    const { created, service } = await managedTeam(fixture, repo);
+    const name = 'tm-collision-1234';
+    const path = managedWorktreePath({
+      dispatcherWorkspace: await realpath(fixture.host.cwd),
+      canonicalRepoRoot: await realpath(repo),
+      slug: name,
+    });
+    const branch = `dreamux/${name}`;
+    // Match both path and branch, and keep it clean so an erroneous ordinary
+    // cleanup would actually delete it. Pin only the randomized name.
+    await git(repo, ['worktree', 'add', '-b', branch, path]);
+    const allocate = vi
+      .spyOn(AgentNameRegistry.prototype, 'allocate')
+      .mockResolvedValueOnce(name);
+    try {
+      await expect(
+        service.teammates.spawn({
+          name: 'collision',
+          prompt: 'Must fail',
+          intent: 'Collision',
+          worktree: { mode: 'managed' },
+        }),
+      ).rejects.toThrow(path);
+    } finally {
+      allocate.mockRestore();
+    }
+    expect(
+      await memberIdentity(fixture, created.team_name, name),
+    ).toMatchObject({
+      status: 'closed',
+      worktree: { path, cleanup_state: 'deleted' },
+    });
+    expect((await git(path, ['branch', '--show-current'])).trim()).toBe(branch);
+    expect(fixture.provider.runtimes).toHaveLength(0);
+
+    await service.dissolve({ note: 'Finish', force: true });
+    await service.closed;
+    await waitFor(
+      async () =>
+        (await fixture.teams.summary(created.team_name)).worktree_cleanup ===
+        'deleted',
+      'Team checkout reclaim',
+    );
+    expect((await git(path, ['branch', '--show-current'])).trim()).toBe(branch);
+    expect(await readFile(join(path, 'tracked.txt'), 'utf8')).toBe('initial\n');
+  });
+
+  it('reopens under the current dispatcher workspace and repairs its ignore boundary', async () => {
+    const fixture = await dispatcherFixture();
+    const repo = join(fixture.host.cwd, 'source-repo');
+    await initGitRepo(repo);
+    const { created, service } = await managedTeam(fixture, repo);
+    const member = await spawnManaged(service, 'moving', {
+      branch: 'my-branch',
+    });
+    const name = member.name;
+    await service.teammates.close({ name, note: 'Paused' });
+    // The same workspace guard applies on reopen as on first creation.
+    const moved = join(fixture.host.cwd, 'moved');
+    fixture.config.dispatchers[0]!.cwd = fixture.teamRoot;
+    await expect(
+      service.teammates.send({ name, prompt: 'Resume' }),
+    ).rejects.toThrow(/must not be created under the Dreamux home/);
+    expect(await exists(member.repo.path)).toBe(false);
+    await fixture.host.close();
+
+    fixture.config.dispatchers[0]!.cwd = moved;
+    await initGitRepo(moved);
+    await mkdir(join(moved, '.workspace'), { recursive: true });
+    const boundary = join(moved, '.workspace', '.gitignore');
+    await writeFile(boundary, '*\n!worktree/\n!worktree/**\n');
+    const rebuilt = await fixture.build().teams.open(created.team_name);
+    const reopened = await rebuilt.teammates.send({ name, prompt: 'Continue' });
+    const path = managedWorktreePath({
+      dispatcherWorkspace: await realpath(moved),
+      canonicalRepoRoot: await realpath(repo),
+      slug: name,
+    });
+    expect(reopened.status).toBe('submitted');
+    expect(fixture.provider.runtimes.at(-1)!.context.cwd).toBe(path);
+    expect(
+      await memberIdentity(fixture, created.team_name, name),
+    ).toMatchObject({
+      cwd: path,
+      runtime_cwd: path,
+      worktree: { path, branch: 'my-branch', cleanup_state: 'managed-active' },
+    });
+    expect((await git(path, ['branch', '--show-current'])).trim()).toBe(
+      'my-branch',
+    );
+    expect(await exists(member.repo.path)).toBe(false);
+    await git(moved, ['check-ignore', '-q', path]);
+  });
+
+  it.each([
+    ['send', 'reopen'],
+    ['dissolve', 'reopen'],
+    ['close', 'first start'],
+  ])(
+    '%s reclaims a preparing checkout interrupted during %s',
+    async (operation, start) => {
+      const fixture = await dispatcherFixture();
+      const repo = join(fixture.host.cwd, 'source-repo');
+      await initGitRepo(repo);
+      const { created, service } = await managedTeam(fixture, repo);
+      const member = await spawnManaged(
+        service,
+        'interrupted',
+        start === 'reopen' ? {} : { cleanup: 'keep' },
+      );
+      const {
+        name,
+        repo: { path, branch },
+      } = member;
+      if (start === 'reopen') {
+        await service.teammates.close({ name, note: 'Paused' });
+        await git(repo, ['worktree', 'add', path, branch]);
+      }
+      await fixture.host.close();
+      // Simulate a crash after Git registered the checkout and setup wrote a
+      // file, before activation. An interrupted reopen is still closed.
+      const identity = await memberIdentity(fixture, created.team_name, name);
+      identity.worktree.cleanup_state = 'preparing';
+      await writeFile(
+        memberIdentityPath(fixture, created.team_name, name),
+        JSON.stringify(identity),
+      );
+      const residue = join(path, 'unfinished-setup');
+      await writeFile(residue, 'partial');
+
+      const { teams } = fixture.build();
+      const rebuilt = await teams.open(created.team_name);
+      expect(await exists(residue)).toBe(true);
+      if (operation === 'send') {
+        // Both calls resolve the same cold closed record. Only the send may
+        // reclaim it, or a late close can remove the new running checkout.
+        const [closed, result] = await Promise.all([
+          rebuilt.teammates.close({ name, note: 'Already closed' }),
+          rebuilt.teammates.send({ name, prompt: 'Try again' }),
+        ]);
+        expect(closed.teammate.status).toBe('closed');
+        expect(closed.teammate.repo.cleanup_state).toBe('preparing');
+        expect(result.status).toBe('submitted');
+        expect(result.teammate.repo.cleanup_state).toBe('managed-active');
+        expect(await exists(residue)).toBe(false);
+        expect((await git(path, ['branch', '--show-current'])).trim()).toBe(
+          branch,
+        );
+      } else {
+        const result = await rebuilt.teammates.close({ name, note: 'Finish' });
+        expect(result.teammate.status).toBe('closed');
+        if (operation === 'dissolve') {
+          expect(result.teammate.repo.cleanup_state).toBe('preparing');
+          expect(
+            await memberIdentity(fixture, created.team_name, name),
+          ).toEqual(identity);
+          expect(await readFile(residue, 'utf8')).toBe('partial');
+          await rebuilt.dissolve({ note: 'Done', force: false });
+          await waitFor(
+            async () =>
+              (await teams.summary(created.team_name)).worktree_cleanup ===
+              'deleted',
+            'Team checkout reclaim',
+          );
+          expect(
+            (await memberIdentity(fixture, created.team_name, name)).worktree
+              .cleanup_state,
+          ).toBe('deleted');
+        } else {
+          expect(result.teammate.repo.cleanup_state).toBe('deleted');
+        }
+        expect(await exists(path)).toBe(false);
+        expect(
+          await git(repo, ['worktree', 'list', '--porcelain']),
+        ).not.toContain(branch);
+        expect((await git(repo, ['branch', '--list', branch])).trim()).toBe(
+          branch,
+        );
+      }
+    },
+  );
+
   it('refuses a non-forced dissolve naming every blocked member, and a forced dissolve reclaims live and closed member checkouts', async () => {
     const fixture = await dispatcherFixture();
     const repo = join(fixture.host.cwd, 'source-repo');
@@ -324,6 +575,15 @@ describe('Team-scoped isolated member worktrees', { timeout: 30_000 }, () => {
 
     await service.dissolve({ note: 'Discard scratch work', force: true });
     await service.closed;
+    // Physical reclaim continues after closed resolves. The Team checkout
+    // settles last, including the Git registration and the record write.
+    await waitFor(
+      async () =>
+        (await fixture.teams.summary(created.team_name)).worktree_cleanup ===
+        'deleted',
+      'Team checkout reclaim',
+    );
+    expect(await exists(created.runtime_cwd)).toBe(false);
     for (const member of [live, closed]) {
       expect(await exists(member.repo.path)).toBe(false);
       const identity = await memberIdentity(
@@ -338,11 +598,6 @@ describe('Team-scoped isolated member worktrees', { timeout: 30_000 }, () => {
         (await git(repo, ['branch', '--list', member.repo.branch])).trim(),
       ).not.toBe('');
     }
-    // The Team's own checkout settles after `closed` resolves.
-    await waitFor(
-      async () => !(await exists(created.runtime_cwd)),
-      'Team checkout removal',
-    );
   });
 
   it('a close during member setup ends the setup process tree and leaves no checkout', async () => {
@@ -377,7 +632,20 @@ describe('Team-scoped isolated member worktrees', { timeout: 30_000 }, () => {
       created.team_name,
       member!.name,
     );
-    expect(identity.worktree.cleanup_state).toBe('deleted');
+    expect(identity.worktree.cleanup_state).toBe('preparing');
+    const delegate = createTeamMateMcpDelegate({
+      kind: 'team_leader',
+      team: service,
+    });
+    expect(
+      await delegate.call({
+        name: 'status',
+        arguments: { name: member!.name },
+      }),
+    ).toMatchObject({
+      ok: true,
+      structured: { teammate: { repo: { cleanup_state: 'preparing' } } },
+    });
 
     await service.teammates.close({ name: member!.name, note: 'Not needed' });
     const outcome = await spawning;

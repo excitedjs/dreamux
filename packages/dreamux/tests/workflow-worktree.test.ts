@@ -143,6 +143,42 @@ describe('Workflow agent worktree options', { timeout: 30_000 }, () => {
     ).toThrow(/non-empty string/);
   });
 
+  it('isolates a Dispatcher Workflow agent from the dispatcher checkout and removes its worktree on completion', async () => {
+    const { host, provider } = await dispatcherFixture();
+    await initGitRepo(host.cwd);
+    await host.start();
+    const run = await host.workflows.run({
+      script: `
+        export const meta = { name: 'isolated', description: 'Dispatcher worktree' };
+        return await agent('work alone', { label: 'wf-dispatch', isolation: 'worktree' });
+      `,
+    });
+    await expect
+      .poll(() => provider.runtimes[0]?.submissions.length, { timeout: 10_000 })
+      .toBe(1);
+    const agent = provider.runtimes[0]!;
+    const checkout = agent.context.cwd;
+    expect(checkout).not.toBe(host.cwd);
+    const branch = (await git(checkout, ['branch', '--show-current'])).trim();
+    expect(branch).toMatch(/^dreamux\/.*wf-dispatch/);
+    const head = await git(host.cwd, ['rev-parse', 'HEAD']);
+    expect(await git(checkout, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(host.cwd, ['worktree', 'list', '--porcelain'])).toContain(
+      `branch refs/heads/${branch}`,
+    );
+
+    agent.submissions[0]!.complete('done');
+    await expect
+      .poll(
+        async () =>
+          (await host.workflows.status({ run_id: run.run_id })).status,
+        { timeout: 10_000 },
+      )
+      .toBe('completed');
+    expect(await exists(checkout)).toBe(false);
+    expect(await git(host.cwd, ['rev-parse', branch])).toBe(head);
+  });
+
   it('isolation: "worktree" runs the agent in its own checkout, and workflow_stop ends a hanging setup and leaves no checkout', async () => {
     const fixture = await dispatcherFixture();
     const repo = join(fixture.host.cwd, 'source-repo');

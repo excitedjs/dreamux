@@ -251,12 +251,12 @@ function teammateToolRecords(scope: OwnerMcpScope): McpToolRecord[] {
     description:
       callerKind === 'dispatcher'
         ? "Where the TeamMate works; omit for the dispatcher's workspace default: a fresh per-TeamMate directory, or the dispatcher's own directory when workspace isolation is disabled."
-        : "Where the TeamMate works; omit to share this Team's workspace, or pass { mode: reuse-cwd | managed, path?, base_ref?, branch?, cleanup? } to choose a directory or create an isolated managed git worktree (under managed, omitting path uses this Team's repository and defaults base_ref to this Team's current HEAD).",
+        : "Where the TeamMate works; omit to share this Team's workspace, or pass { mode: reuse-cwd | managed, path?, base_ref?, branch?, cleanup? } to choose a directory or create an isolated managed git worktree (under managed, omitting path uses this Team's repository and resolves base_ref in the Team directory, defaulting to HEAD).",
   };
   const spawnDescription =
     callerKind === 'dispatcher'
       ? `${handOffSkillPointer}Start a resumable TeamMate agent managed by this dispatcher and submit its first turn. name_prefix is the requested label; spawn RETURNS the concrete, never-reused name that all later send/status/last/close MUST use. Use get_capabilities.agent_runtimes[].id as agent_runtime. intent is required: it is the durable recovery subject. repo is optional: omit it to let Dreamux allocate the work directory by the dispatcher's workspace policy (a fresh per-TeamMate directory, or the dispatcher's own directory when workspace isolation is disabled), or pass { mode: reuse-cwd | managed, path?, base_ref?, branch?, cleanup? } to choose an existing path or create a managed git worktree. Returns a receipt at once; the completion is pushed later as a new message.`
-      : "Start a resumable Dreamux TeamMate and submit its first turn; returns its concrete name for later calls. Omit repo to share this Team's workspace, or pass repo ({ mode: reuse-cwd | managed, path?, base_ref?, branch?, cleanup? }) to run in another directory or create an isolated managed git worktree (omitting path under managed uses this Team's repository and defaults base_ref to this Team's current HEAD). This creates an independent runtime session through Dreamux; native subagent tools are a separate mechanism. Returns a receipt at once; the completion is pushed later as a new message.";
+      : "Start a resumable Dreamux TeamMate and submit its first turn; returns its concrete name for later calls. Omit repo to share this Team's workspace, or pass repo ({ mode: reuse-cwd | managed, path?, base_ref?, branch?, cleanup? }) to run in another directory or create an isolated managed git worktree (omitting path under managed uses this Team's repository and resolves base_ref in the Team directory, defaulting to HEAD). This creates an independent runtime session through Dreamux; native subagent tools are a separate mechanism. Returns a receipt at once; the completion is pushed later as a new message.";
   const sendDescription =
     callerKind === 'dispatcher'
       ? `${handOffSkillPointer}Send a turn to a TeamMate agent; reopens a closed one from the runtime-native session recorded on it (interpreted by its agent_runtime) first. Pass intent to update the recorded recovery subject before the turn. Returns a receipt at once; the completion is pushed later as a new message.`
@@ -338,7 +338,7 @@ function teammateToolRecords(scope: OwnerMcpScope): McpToolRecord[] {
     {
       descriptor: tool(
         'history',
-        'Search this TeamMate set for recovery (closed included). A compact recovery list keyed by concrete name, not a raw event timeline. Returns { items, next_cursor }.',
+        'Search this TeamMate set for recovery (closed included). Use status with a concrete name for repo and cleanup details. Returns { items, next_cursor }.',
         {
           name: {
             type: 'string',
@@ -428,7 +428,7 @@ function teammateToolRecords(scope: OwnerMcpScope): McpToolRecord[] {
     {
       descriptor: tool(
         'status',
-        "Read one TeamMate's identity and live runtime status by its concrete name, for an explicit check.",
+        "Read one TeamMate's identity and live runtime status by its concrete name. Its repo.cleanup_state reads preparing while checkout creation is unfinished.",
         {
           name: {
             type: 'string',

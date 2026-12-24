@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -10,7 +11,12 @@ import {
 } from '@excitedjs/dreamux-utils';
 
 import { isNotFound } from '../../platform/fs-errors.js';
-import { runProcessTree, type ProcessTreeOutcome } from './process-tree.js';
+import {
+  type CommandExit,
+  runForeground,
+  waitForCommand,
+  WorktreeTerminationUnproven,
+} from './foreground.js';
 
 /** Repository-root JSON config controlling post-worktree setup execution. */
 export const WORKTREE_CONFIG_FILENAME = '.dreamux-worktree.json';
@@ -30,9 +36,6 @@ const ALLOWED_SETUP_KEYS = new Set<string>([
   ...SUPPORTED_PLATFORMS,
 ]);
 const ALLOWED_PLATFORM_KEYS = new Set<string>(['script', 'background']);
-
-/** Bounded UTF-16 character tail kept per script run so noisy installs stay bounded. */
-const OUTPUT_TAIL_LIMIT = 4096;
 
 interface ResolvedWorktreeSetup {
   readonly script: string;
@@ -118,15 +121,13 @@ export async function readWorktreeSetup(
 /**
  * Execute a resolved worktree setup script in `worktreePath`.
  *
- * Triggering itself (`spawn()`) is synchronous and fails loud for both modes
- * when the process cannot be created. Once spawned:
  * - Foreground (`background: false`) settles on the root's `exit` (so
  *   descendants inheriting stdio do not block agent launch) and throws on
  *   error, signal, or non-zero exit. `signal` ends its whole process tree and
  *   rejects with the abort reason once the tree is gone.
- * - Background (`background: true`) returns immediately and logs completion or
- *   failure asynchronously. It is not part of checkout creation, so nothing
- *   cancels it.
+ * - Background (`background: true`) returns immediately after `spawn()`. A
+ *   synchronous spawn failure aborts creation. Later failures are logged and
+ *   the script is never cancelled.
  */
 export async function runWorktreeSetup(input: {
   readonly setup: ResolvedWorktreeSetup;
@@ -136,8 +137,7 @@ export async function runWorktreeSetup(input: {
   readonly log?: DreamuxLogger | undefined;
 }): Promise<void> {
   const { setup, sourceRepo, worktreePath, log } = input;
-  const settled = runProcessTree({
-    command: setup.script,
+  const options = {
     shell: true,
     cwd: worktreePath,
     env: {
@@ -145,9 +145,20 @@ export async function runWorktreeSetup(input: {
       DREAMUX_SOURCE_REPO: sourceRepo,
       DREAMUX_WORKTREE_PATH: worktreePath,
     },
-    signal: setup.background ? undefined : input.signal,
-    outputLimit: OUTPUT_TAIL_LIMIT,
-  });
+  };
+  const settled = setup.background
+    ? waitForCommand(
+        spawn(setup.script, {
+          ...options,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        }),
+      )
+    : runForeground({
+        ...options,
+        command: setup.script,
+        signal: input.signal,
+      });
 
   const modeLabel = setup.background ? 'background worktree' : 'worktree';
   const baseFields = {
@@ -162,15 +173,16 @@ export async function runWorktreeSetup(input: {
       : 'running worktree setup script',
   );
 
-  const reportOutcome = (outcome: ProcessTreeOutcome): string | null => {
+  const reportError = (error: unknown): string => {
+    log?.warn(
+      { ...baseFields, err: errorInfo(error) },
+      `${modeLabel} setup script failed to start`,
+    );
+    return `worktree setup script failed to start in ${worktreePath}: ${errorMessage(error)}`;
+  };
+
+  const reportOutcome = (outcome: CommandExit): string | null => {
     const tail = outcome.output.trim();
-    if (outcome.kind === 'error') {
-      log?.warn(
-        { ...baseFields, err: errorInfo(outcome.error) },
-        `${modeLabel} setup script failed to start`,
-      );
-      return `worktree setup script failed to start in ${worktreePath}: ${errorMessage(outcome.error)}`;
-    }
     if (outcome.code !== 0) {
       const exitDetail =
         outcome.code !== null
@@ -195,13 +207,15 @@ export async function runWorktreeSetup(input: {
   };
 
   if (setup.background) {
-    void settled.then((outcome) => {
-      reportOutcome(outcome);
-    });
+    void settled.then(reportOutcome, reportError);
     return;
   }
 
-  const failureMessage = reportOutcome(await settled);
+  const failureMessage = await settled.then(reportOutcome, (error: unknown) => {
+    if (error instanceof WorktreeTerminationUnproven || input.signal?.aborted)
+      throw error;
+    return reportError(error);
+  });
   if (failureMessage !== null) {
     throw new Error(failureMessage);
   }

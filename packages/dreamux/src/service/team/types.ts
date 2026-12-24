@@ -125,6 +125,12 @@ export interface TeamRecord {
   worktree_cleanup_force: boolean;
 }
 
+/** The two unfinished dispositions a closed Team must retain until settled. */
+export function owesTeamWorktreeCleanup(record: TeamRecord): boolean {
+  const state = record.worktree.cleanup_state;
+  return state === 'cleanup-pending' || state === 'preparing';
+}
+
 /** One accepted `team.create` request, as stored in the Team record. */
 export interface TeamCreateRequestIdentity {
   requestId: string;

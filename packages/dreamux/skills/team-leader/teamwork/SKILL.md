@@ -41,11 +41,18 @@ shared workspace, assign paths to each writer and identify other active
 writers; a member that needs to edit someone else's paths should raise the
 overlap before writing. When parallel writers would collide anyway (concurrent
 builds, Git operations, or overlapping directories), spawn them with
-`repo: { mode: "managed" }` so each works in its own worktree. Without `path`
-or `base_ref`, that worktree branches from the Team workspace's current
-committed `HEAD`, so commit shared groundwork first; `path` targets another
-repository or directory. Sequence handoffs when edits depend on one another.
-These assignments belong in the turn's task prompt.
+`repo: { mode: "managed" }` so each works in its own worktree. The spawn
+receipt gives you the path and branch. Sequence handoffs when edits depend on
+one another. These assignments belong in the turn's task prompt.
+
+Without `path`, Dreamux uses the Team's source repository or finds the
+repository containing the Team directory. For a new branch it resolves
+`base_ref` in the Team directory. The default is the Team's committed `HEAD`,
+so uncommitted edits stay behind. For example, `base_ref: "HEAD~1"` starts
+one commit back on the Team's history. An existing branch ignores `base_ref`.
+Pass `path` to select a source explicitly, including when the Team directory
+is outside Git. Use `repo: { mode: "reuse-cwd", path }` to work directly in an
+existing directory.
 
 ## Choose Identity for the Member's Whole Life
 
@@ -109,8 +116,10 @@ Close a member when its role is finished and nobody needs it any more. For a
 member in its own managed worktree, integrate its committed branch first:
 closing removes a clean `delete-on-close` worktree, including ignored local
 files such as `.env` or build output, while its branch and commits stay. A
-worktree that close kept because it was dirty is checked again, and reclaimed,
-when the Team dissolves.
+dirty or unmerged worktree retained at close can still block a non-forced
+`team.dissolve`. Check each named member before authorizing `force`, which
+discards local changes across all affected `delete-on-close` worktrees.
+Use `cleanup: "keep"` at spawn to retain the checkout even on forced dissolve.
 
 When a report is surprising or blocked, read its evidence and ask what led to
 it before redirecting the work. A contradiction in the brief may require a

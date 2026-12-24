@@ -112,6 +112,7 @@ function childStdio(launch: SupervisedChildLaunch): StdioOptions {
 
 export async function launchWindowsChild(
   launch: SupervisedChildLaunch,
+  jobOptions?: { killOnClose?: boolean },
 ): Promise<{ child: ChildProcess; job: WindowsJob }> {
   const stdio = childStdio(launch) as Exclude<StdioOptions, string>;
   const targetStdio = stdio.map((value, index) =>
@@ -149,7 +150,7 @@ export async function launchWindowsChild(
             execArgv: launch.options?.execArgv ?? process.execArgv,
           },
         };
-  const job = await WindowsJob.create();
+  const job = await WindowsJob.create(undefined, jobOptions);
   let child: ChildProcess | undefined;
   try {
     const wrapperOptions = {

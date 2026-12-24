@@ -118,23 +118,29 @@ Options are:
 - `agentType` for an agent-runtime id from `get_capabilities`;
 - `intent` and `identity` for the TeamMate's task and persona;
 - `schema` for a JSON Schema object handled by the selected runtime;
-- `repo` for the agent's working directory, the same request `teammate.spawn`
-  accepts: `{ mode: 'managed' | 'reuse-cwd', path?, base_ref?, branch?,
-  cleanup? }`. A `managed` request without `path` branches from the Team
-  directory's current `HEAD` inside a Team, or uses the Dispatcher workspace
-  at Dispatcher root; `path` targets another repository or directory;
-- `isolation: 'worktree'` as shorthand for `repo: { mode: 'managed' }`; it
-  cannot be combined with `repo`.
+- `repo` for the same working directory request as `teammate.spawn`. Use
+  `{ mode: 'reuse-cwd', path? }` for an existing directory or
+  `{ mode: 'managed', path?, base_ref?, branch?, cleanup? }` for a worktree.
+- `isolation: 'worktree'` as shorthand for `repo: { mode: 'managed' }` in both
+  Team and Dispatcher workflows. Never combine `isolation` with `repo`.
 
-A managed agent's worktree, and its setup script, are created before its
-runtime starts; `workflow_stop` also ends a creation still in progress. When
-the run ends or stops, each agent closes like any member: a clean
-`delete-on-close` worktree is removed (ignored files such as `.env` or build
-output go with it; the branch and its commits stay), and a dirty or unmerged one
-is kept. Read an agent's `name` from `workflow_status`, then use
-`status({ name })` to find its worktree path and branch, or
-`send({ name, prompt })` to continue in it. Inside a Team, a kept worktree is
-still checked and reclaimed by `team.dissolve`.
+A managed request without `path` uses the Dispatcher workspace at Dispatcher
+root. Inside a Team it uses the Team's source repository or the repository
+containing its directory. A new branch starts at `base_ref` (default `HEAD`),
+resolved in the Team directory for that Team request. An existing branch
+ignores `base_ref`. Supply `path` to select a specific source repository.
+
+Dreamux waits for checkout and foreground setup before launching the agent.
+`workflow_stop` cancels an in-progress checkout or foreground setup. Background
+setup continues independently. The default `cleanup: 'delete-on-close'`
+removes clean worktrees on run completion or stop, including ignored files
+such as `.env` or build output. The branch and commits survive. Dirty or
+unmerged worktrees remain and can block a later `team.dissolve`. Set
+`cleanup: 'keep'` to retain an active checkout through both close and dissolve.
+
+Read an agent's `name` from `workflow_status`, then use `status({ name })`
+to find its path, branch and cleanup state. `send({ name, prompt })` reopens
+the member and creates a fresh checkout if the previous one was removed.
 
 Without `schema`, `agent()` returns final text or `null` when the turn fails.
 With `schema`, Dreamux passes the schema through the runtime's native

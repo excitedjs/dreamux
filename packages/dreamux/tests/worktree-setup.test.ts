@@ -36,11 +36,14 @@ async function createCheckout(
   input: Parameters<WorktreeManager['prepare']>[0],
 ): Promise<TeamMateSharedWorkspace> {
   const spec = await manager.prepare(input);
-  const worktree = await manager.materialize(
+  await manager.materialize(
     { source_repo: spec.sourceRepo, worktree: spec.worktree },
     new AbortController().signal,
+    async (worktree) => {
+      spec.worktree = worktree;
+    },
   );
-  return { ...spec, worktree };
+  return spec;
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -681,6 +684,9 @@ describe('WorktreeManager.prepare(): post-worktree setup script execution', () =
       manager.materialize(
         { source_repo: second.sourceRepo, worktree: second.worktree },
         new AbortController().signal,
+        async () => {
+          throw new Error('collision must precede persistence');
+        },
       ),
     ).rejects.toThrow(/already exists/);
     expect((await readFile(countPath, 'utf8')).trim().split('\n')).toHaveLength(

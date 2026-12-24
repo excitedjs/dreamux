@@ -35,6 +35,7 @@ import type { AgentServiceFactory, UnbuiltAgent } from './factory.js';
 import { createTeamMateMcpDelegate } from './mcp.js';
 import type { TeamMateMessagingOwner } from './member-mcp.js';
 import {
+  hasWorktreeToReclaim,
   optionalLifecycleText,
   requireLifecycleText,
   validateAgentEntityName,
@@ -111,25 +112,8 @@ export interface TeammateCollectionOptions {
   log: DreamuxLogger;
 }
 
-/**
- * A closed record that has not been reopened.
- *
- * Reopening (`reopenFrom`) opens a fresh `AgentService` from the same
- * directory through `AgentServiceFactory.open`, which binds and loads its own
- * store — there is no store instance to carry forward from the read that
- * found this record closed.
- */
-interface ClosedTeamMateRecord {
-  readonly identity: AgentEntityIdentity;
-}
-
-/**
- * The live TeamMate, or the durable record that already settled it. A closed
- * record is answered as itself rather than constructed: `close` is already done
- * when it reads one, and `send` — the one verb that reopens — is the only
- * caller that turns it back into an entity.
- */
-type ResolvedTeamMate = AgentService | ClosedTeamMateRecord;
+/** Only send builds from the same factory handle that read the closed record. */
+type ResolvedTeamMate = AgentService | UnbuiltAgent;
 
 /** Scoped construction, cache, subscription, and read owner for TeamMates. */
 export class TeammateCollection implements TeammateOps {
@@ -168,7 +152,7 @@ export class TeammateCollection implements TeammateOps {
    * `stop()` sweep — the thing that would unblock a runtime stuck there — must
    * never wait on that same call to finish first (see
    * `dispatcher-service/lifecycle.ts`'s two-pass sweep for the same hazard). A
-   * `destroy()`/`stop()` sweep joins only this narrow window before it
+   * `closeAll()`/`stop()` sweep joins only this narrow window before it
    * snapshots {@link materializations}, so a call admitted a moment before a
    * dissolve fenced this collection has always finished registering (never
    * necessarily finished running) by the time the sweep's snapshot runs.
@@ -276,7 +260,7 @@ export class TeammateCollection implements TeammateOps {
    * the plain `sendResolved` branch above, never touching this map itself.
    */
   private async sendReopened(
-    resolved: ClosedTeamMateRecord,
+    resolved: UnbuiltAgent,
     input: SendTeamMateInput,
   ): Promise<AgentEntitySendResult> {
     const name = resolved.identity.name;
@@ -297,18 +281,17 @@ export class TeammateCollection implements TeammateOps {
    * registered promise instead of throwing synchronously out of this
    * function.
    */
-  private reopenFrom(resolved: ClosedTeamMateRecord): Promise<AgentService> {
+  private reopenFrom(resolved: UnbuiltAgent): Promise<AgentService> {
     const name = resolved.identity.name;
     const existing = this.reopening.get(name);
     if (existing !== undefined) return existing;
-    const build = this.buildReopened(name);
+    const build = this.buildReopened(resolved);
     this.reopening.set(name, build);
     return build;
   }
 
-  private async buildReopened(name: string): Promise<AgentService> {
-    const entity = await this.openEntity(name);
-    if (entity === null) throw teamMateNotFound(name);
+  private async buildReopened(unbuilt: UnbuiltAgent): Promise<AgentService> {
+    const entity = await this.buildEntity(unbuilt);
     this.selfCloseIfClosing(entity);
     return entity;
   }
@@ -512,7 +495,7 @@ export class TeammateCollection implements TeammateOps {
   }
 
   /**
-   * Destroy every member of a dissolving Team. Team-scoped only.
+   * Close every member of a dissolving Team. Team-scoped only.
    *
    * A member is one of two kinds, and each is destroyed as what it is. One
    * this process holds is closed through its own entity (`AgentService.close`
@@ -528,7 +511,7 @@ export class TeammateCollection implements TeammateOps {
    * the status they ended up with, so a member whose close failed surfaces as
    * that failure instead of being declared closed with a runtime still live.
    */
-  async destroy(note: string, options: { force: boolean }): Promise<void> {
+  async closeAll(note: string): Promise<void> {
     const teamId = this.mustTeamScope();
     const failures: unknown[] = [];
     const held = await this.heldMembers();
@@ -538,33 +521,41 @@ export class TeammateCollection implements TeammateOps {
       });
     }
     const heldNames = new Set(held.map((member) => member.name));
-    for (const identity of await this.rosterList()) {
-      if (identity.status === 'closed' || heldNames.has(identity.name)) {
-        continue;
-      }
+    for (const name of await this.store.names()) {
+      if (heldNames.has(name)) continue;
       await collectShutdownFailure(failures, async () => {
-        const unbuilt = await this.openUnbuilt(identity.name);
+        const unbuilt = await this.openUnbuilt(name);
+        if (unbuilt.identity.status === 'closed') return;
         const closed = await unbuilt.close(note);
-        if (closed.status !== unbuilt.identity.status)
-          this.events.emit('state', closed);
-      });
-    }
-    // Every member is closed now, or its close failure is already collected.
-    // What a closed member still holds is a checkout its own non-forced close
-    // retained, or one retained by an earlier close: the dissolve's own `force`
-    // decides those, so a member that dirtied its checkout after the precheck
-    // is reclaimed exactly as the dissolve authorized.
-    for (const identity of await this.rosterList()) {
-      if (identity.status !== 'closed' || !holdsCheckout(identity)) continue;
-      await collectShutdownFailure(failures, async () => {
-        await (
-          await this.openUnbuilt(identity.name)
-        ).reclaimWorktree(options.force);
+        this.events.emit('state', closed);
       });
     }
     throwShutdownFailures(
       failures,
       `Team ${JSON.stringify(teamId)} members did not close for dissolve`,
+    );
+  }
+
+  /**
+   * After the leader stops, apply the dissolve's force to remaining closed
+   * member checkouts. Open each record inside its own failure boundary so an
+   * unreadable member cannot strand another member's checkout.
+   */
+  async reclaimWorktrees(force: boolean): Promise<void> {
+    const teamId = this.mustTeamScope();
+    const failures: unknown[] = [];
+    for (const name of await this.store.names()) {
+      await collectShutdownFailure(failures, async () => {
+        const unbuilt = await this.openUnbuilt(name);
+        const { identity } = unbuilt;
+        if (identity.status === 'closed' && hasWorktreeToReclaim(identity)) {
+          await unbuilt.reclaimWorktree(force);
+        }
+      });
+    }
+    throwShutdownFailures(
+      failures,
+      `Team ${JSON.stringify(teamId)} member worktree cleanup failed`,
     );
   }
 
@@ -576,7 +567,7 @@ export class TeammateCollection implements TeammateOps {
   async assessWorktrees(): Promise<BlockedMemberWorktree[]> {
     const blocked: BlockedMemberWorktree[] = [];
     for (const identity of await this.rosterList()) {
-      if (!holdsCheckout(identity)) continue;
+      if (!hasWorktreeToReclaim(identity)) continue;
       const assessment = await this.worktrees.assessCleanup(identity);
       if (assessment.status === 'blocked') {
         blocked.push({ name: identity.name, reason: assessment.reason });
@@ -591,6 +582,7 @@ export class TeammateCollection implements TeammateOps {
       role: 'teammate',
     });
     if (unbuilt === null) throw teamMateNotFound(name);
+    this.assertInCollection(unbuilt.identity);
     return unbuilt;
   }
 
@@ -778,19 +770,8 @@ export class TeammateCollection implements TeammateOps {
     return entity;
   }
 
-  /**
-   * Open the entity already at `name`'s directory, or `null` when its
-   * identity is missing. Used by a reopen (`buildReopened`) and by a
-   * materialize that found a non-closed record (`materializeEntity`) —
-   * both bind and load their own store through the factory, so there is no
-   * store instance to carry forward from an earlier read.
-   */
-  private async openEntity(name: string): Promise<AgentService | null> {
-    const unbuilt = await this.opts.agentServiceFactory.open({
-      location: { dir: this.store.entityDir(name), expectedName: name },
-      role: 'teammate',
-    });
-    if (unbuilt === null) return null;
+  /** Build from the same bound store that resolved this member's record. */
+  private async buildEntity(unbuilt: UnbuiltAgent): Promise<AgentService> {
     const entity = unbuilt.build(
       await this.teammateOptions(unbuilt.identity, true, {}),
     );
@@ -904,15 +885,13 @@ export class TeammateCollection implements TeammateOps {
     // moved past what the record says.
     const reopening = this.reopening.get(name);
     if (reopening !== undefined) return reopening;
-    const identity = await this.readIdentity(name);
+    const unbuilt = await this.openUnbuilt(name);
     // A materialization elsewhere may have published this entity while the
     // read above was in flight.
     const existing = this.liveEntity(name);
     if (existing !== null) return existing;
-    if (identity.status === 'closed') return { identity };
-    const entity = await this.openEntity(name);
-    if (entity === null) throw teamMateNotFound(name);
-    return this.publish(entity);
+    if (unbuilt.identity.status === 'closed') return unbuilt;
+    return this.publish(await this.buildEntity(unbuilt));
   }
 
   // Generic so the flight's starter keeps the narrower result it produced
@@ -1000,14 +979,4 @@ export class TeammateCollection implements TeammateOps {
       );
     }
   }
-}
-
-/** A managed `delete-on-close` checkout this record may still have to reclaim. */
-function holdsCheckout(identity: AgentEntityIdentity): boolean {
-  const { worktree } = identity;
-  return (
-    worktree.mode === 'managed' &&
-    worktree.cleanup === 'delete-on-close' &&
-    worktree.cleanup_state !== 'deleted'
-  );
 }

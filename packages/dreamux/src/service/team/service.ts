@@ -11,6 +11,7 @@ import { errorInfo, errorMessage } from '@excitedjs/dreamux-utils';
 import { AsyncSeriesHook } from 'tapable';
 import type { UnbuiltAgent } from '../agent/factory.js';
 
+import { ServerShuttingDownError } from '../../platform/errors.js';
 import {
   teamCronJobsPath,
   teamMateCollectionDir,
@@ -167,11 +168,11 @@ export class TeamService implements Team {
    * best-effort cleanup of a Team that is already over.
    */
   private dissolveTask: Promise<void> | null = null;
-  /**
-   * This Team's own checkout creation while `startCreated` waits on it. A host
-   * stop aborts it, which ends the `git worktree add` or setup process tree.
-   */
-  private creatingWorktree: AbortController | null = null;
+  /** All turns join creation. Dissolve and host stop cancel and await it. */
+  private creatingWorktree: {
+    controller: AbortController;
+    task: Promise<void>;
+  } | null = null;
   /**
    * Everyone holding this Team learns it is durably over by awaiting this:
    * resolved once, after this Team's record is durably `closed` and the
@@ -340,6 +341,12 @@ export class TeamService implements Team {
    */
   async startCreated(input: TeamServiceCreateInput): Promise<void> {
     try {
+      // Publication may have crossed the host's first shutdown sweep.
+      if (this.deps.fence.isClosing()) {
+        throw new ServerShuttingDownError(
+          `dispatcher '${this.dispatcherId}' is shutting down`,
+        );
+      }
       await this.materializeWorktree();
       if (input.prompt !== undefined) {
         // Same leader-submission path every other turn takes (`admitTeam` fence,
@@ -379,30 +386,44 @@ export class TeamService implements Team {
   }
 
   /**
-   * Create the managed checkout this Team's record names, before the leader
-   * runtime that works in it starts. The record already exists and says there
-   * is no checkout; it says `managed-active` only once this returns. A failure
-   * or a host stop leaves no checkout and abandons the creation.
+   * Finish an interrupted creation on the first turn, never on rebuild.
+   * A second turn sees the same promise even while the record is changing.
    */
   private async materializeWorktree(): Promise<void> {
-    const record = this.mustRecord();
+    if (this.creatingWorktree !== null) return this.creatingWorktree.task;
+    const { worktree } = this.mustRecord();
     if (
-      record.worktree.mode !== 'managed' ||
-      record.worktree.cleanup_state !== 'deleted'
-    ) {
+      worktree.mode !== 'managed' ||
+      (worktree.cleanup_state !== 'deleted' &&
+        worktree.cleanup_state !== 'preparing')
+    )
       return;
-    }
-    const creation = new AbortController();
-    this.creatingWorktree = creation;
-    try {
-      const worktree = await this.deps.worktrees.materialize(
-        record,
-        creation.signal,
-      );
-      await this.updateRecord({ worktree });
-    } finally {
+    const controller = new AbortController();
+    const task = this.createWorktree(controller.signal).finally(() => {
       this.creatingWorktree = null;
-    }
+    });
+    this.creatingWorktree = { controller, task };
+    return task;
+  }
+
+  private async createWorktree(signal: AbortSignal): Promise<void> {
+    const { record, worktrees } = this.deps;
+    await settleTeamWorktreeCleanup(record, worktrees);
+    await worktrees.materialize(this.mustRecord(), signal, (worktree) =>
+      this.updateRecord({ worktree }),
+    );
+  }
+
+  private async cancelWorktreeCreation(): Promise<void> {
+    const creation = this.creatingWorktree;
+    if (creation === null) return;
+    creation.controller.abort(
+      new Error(
+        `Team ${JSON.stringify(this.id)} stopped while its worktree was being created`,
+      ),
+    );
+    // The creating turn reports the failure. Close needs its settled record.
+    await creation.task.catch(() => undefined);
   }
 
   /**
@@ -433,16 +454,14 @@ export class TeamService implements Team {
       );
       closed = true;
     });
-    await collectShutdownFailure(failures, () =>
-      this.destroyChildren(note, false),
-    );
+    await collectShutdownFailure(failures, () => this.destroyChildren(note));
     // Only the durable record can ask for the reclaim, and only after it says
     // closed. If the commit did not land, the checkout stays exactly as it is
     // and this Team keeps whatever it prepared.
     if (closed) {
       this.closeFromRecord();
       await collectShutdownFailure(failures, () =>
-        settleTeamWorktreeCleanup(this.deps.record, this.deps.worktrees),
+        this.reclaimWorktrees(false),
       );
     }
     if (failures.length === 1) throw error;
@@ -619,6 +638,7 @@ export class TeamService implements Team {
       }
     } catch (error) {
       await record.release();
+      if (this.dissolveTask !== null) return this.dissolveReceipt();
       throw error;
     }
     if (this.dissolveTask !== null) {
@@ -646,67 +666,71 @@ export class TeamService implements Team {
    *
    * The precheck `dissolve` already ran is the only refusal this operation
    * still has to offer, so the closed write below is the one reversible step
-   * left: nothing has stopped or closed anything ahead of it, so a write that
-   * does not land leaves the Team exactly as `dissolve` found it and clears
-   * the fence so it can be asked again. Once that write lands the Team is
+   * left. First cancel any unfinished checkout so the patch reads its final
+   * disposition. A failed write clears the fence and the next turn can create
+   * the checkout again. Once that write lands the Team is
    * over for good — destroying its children and reclaiming its worktree are
    * both best-effort from here: attempted, logged on failure, never rolled
    * back, because there is nothing left to roll back to.
    */
   private async runDissolve(input: TeamDissolveCommand): Promise<void> {
+    await this.cancelWorktreeCreation();
     try {
       await this.updateRecord(
         closedTeamRecordPatch(this.mustRecord(), input.note, input.force),
       );
     } catch (error) {
       this.dissolveTask = null;
-      this.deps.log.error(
-        {
-          dispatcher_id: this.deps.dispatcherId,
-          team_id: this.id,
-          err: errorInfo(error),
-        },
+      this.logDissolveError(
         'Team dissolve failed to prepare or commit its closed record',
+        error,
       );
       throw error;
     }
     try {
-      await this.destroyChildren(input.note, input.force);
+      await this.destroyChildren(input.note);
     } catch (error) {
-      this.deps.log.error(
-        {
-          dispatcher_id: this.deps.dispatcherId,
-          team_id: this.id,
-          err: errorInfo(error),
-        },
-        'Team dissolve did not converge',
-      );
-    } finally {
-      this.closeFromRecord();
+      this.logDissolveError('Team dissolve did not converge', error);
     }
-    // This Team is over and already dropped by its owner; what is left is
-    // physical, and the record it left behind is the whole input. A failure
-    // leaves the pending fact standing for the next start to finish, so it is
-    // reported rather than raised.
+    this.closeFromRecord();
     try {
-      await settleTeamWorktreeCleanup(this.deps.record, this.deps.worktrees);
+      await this.reclaimWorktrees(input.force);
     } catch (error) {
-      this.deps.log.error(
-        {
-          dispatcher_id: this.deps.dispatcherId,
-          team_id: this.id,
-          err: errorInfo(error),
-        },
-        'Team managed worktree cleanup failed',
-      );
+      this.logDissolveError('Team managed worktree cleanup failed', error);
     }
+  }
+
+  private logDissolveError(message: string, error: unknown): void {
+    this.deps.log.error(
+      {
+        dispatcher_id: this.deps.dispatcherId,
+        team_id: this.id,
+        err: errorInfo(error),
+      },
+      message,
+    );
+  }
+
+  /** Only after every runtime stop has been attempted may force discard work. */
+  private async reclaimWorktrees(force: boolean): Promise<void> {
+    const failures: unknown[] = [];
+    await collectShutdownFailure(failures, () =>
+      this.teammateCollection.reclaimWorktrees(force),
+    );
+    await collectShutdownFailure(failures, () =>
+      settleTeamWorktreeCleanup(this.deps.record, this.deps.worktrees),
+    );
+    throwShutdownFailures(
+      failures,
+      `Team ${JSON.stringify(this.id)} worktree cleanup failed`,
+    );
   }
 
   /**
    * Destroy every resource this Team holds, once its own closed record
    * already makes it unreachable: Workflows first (stop runs, release held
    * members' locks, keep history), then the scheduler's own store, then every
-   * member through the collection's `destroy`, then the leader.
+   * member through the collection's `closeAll`, then the leader.
    *
    * Every step is attempted and its failure collected — a resource that will
    * not close still leaves the Team's own record closed, so nothing here can
@@ -717,14 +741,14 @@ export class TeamService implements Team {
    * leader ever existed; dissolve and abandoned-creation cleanup share this
    * one routine.
    */
-  private async destroyChildren(note: string, force: boolean): Promise<void> {
+  private async destroyChildren(note: string): Promise<void> {
     const failures: unknown[] = [];
     await collectShutdownFailure(failures, () =>
       this.workflowService.stopAll(),
     );
     await collectShutdownFailure(failures, () => this.scheduler_.destroy());
     await collectShutdownFailure(failures, () =>
-      this.teammateCollection.destroy(note, { force }),
+      this.teammateCollection.closeAll(note),
     );
     const leader = this.leader_;
     if (leader !== null) {
@@ -752,11 +776,7 @@ export class TeamService implements Team {
    * never reached here.
    */
   async stopForHost(): Promise<void> {
-    this.creatingWorktree?.abort(
-      new Error(
-        `Team ${JSON.stringify(this.id)} stopped while its worktree was being created`,
-      ),
-    );
+    await this.cancelWorktreeCreation();
     const leader = this.leader_;
     const failures: unknown[] = [];
     await collectShutdownFailure(failures, () =>
@@ -800,6 +820,7 @@ export class TeamService implements Team {
    */
   async submitInput(input: TeammateSubmitInput): Promise<TurnAdmission> {
     return this.admitTeam(async () => {
+      await this.materializeWorktree();
       const admission = await this.mustLeader().submitInput(input);
       if (
         admission.status === 'submitted' &&

@@ -108,12 +108,13 @@ export type TeamCreateParams = Omit<TeamCreateCommand, 'request_id'>;
 export type TeamStatus = 'starting' | 'running' | 'closed';
 
 /**
- * A managed worktree's cleanup outcome, as {@link TeamSummary} reports it. Named
- * so a caller can hold or narrow the value by type rather than repeating the
- * nine-member literal union at every read site.
+ * A worktree's state, as {@link TeamSummary} reports it. A managed record
+ * owns no checkout while deleted. Preparing covers creation up to activation,
+ * including any unfinished checkout that still needs reclamation.
  */
 export type TeamWorktreeCleanupState =
   | 'not-managed'
+  | 'preparing'
   | 'managed-active'
   | 'cleanup-pending'
   | 'kept'

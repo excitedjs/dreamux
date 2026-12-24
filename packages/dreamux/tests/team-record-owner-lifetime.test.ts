@@ -526,6 +526,43 @@ describe('R74 record holds through actual Team owners', () => {
     expect(fixture.provider.runtimes).toHaveLength(1);
   });
 
+  it('abandons a managed creation when the host closes after publication but before startup', async () => {
+    const fixture = await dispatcherFixture();
+    const holds = observeConstruction();
+    const request = await managedRequest(fixture, 'shutdown-after-publication');
+    fixture.host.hooks.team.tap('close-after-publication', (team) => {
+      team.hooks.leaderLaunch.tapPromise('stop-before-start', async () => {
+        fixture.host.fence.close();
+      });
+    });
+    await expect(
+      fixture.teams.createFromRequest(request),
+    ).rejects.toMatchObject({
+      code: 'SERVER_SHUTTING_DOWN',
+    });
+    const hold = holds[0]!;
+    await hold.released.promise;
+    expect(hold.releases).toBe(1);
+    expect(hold.record.current).toMatchObject({
+      status: 'closed',
+      worktree: { cleanup_state: 'deleted' },
+    });
+    await expect(
+      access(hold.record.current!.runtime_cwd),
+    ).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await fixture.host.close();
+    expect(
+      await fixture.build().teams.createFromRequest(request),
+    ).toMatchObject({
+      status: 'closed',
+      team_name: hold.record.current!.team_id,
+      worktree_cleanup: 'deleted',
+    });
+    expect(fixture.provider.runtimes).toHaveLength(0);
+  });
+
   it('does not release twice when the dispatcher closes after construction transfers its hold to the tracked service', async () => {
     const fixture = await dispatcherFixture();
     const holds = observeConstruction();

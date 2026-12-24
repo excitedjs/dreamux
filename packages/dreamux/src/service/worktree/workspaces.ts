@@ -18,8 +18,8 @@ import { reuseCwdWorktree, type WorktreeManager } from './manager.js';
  * member. With no repository request a member runs in that borrowed directory
  * (a reuse-cwd loan the member can never reclaim) and a Dispatcher member gets
  * the dispatcher's default workspace. A managed request without a path takes
- * the owner's source: the Team's own source repository, branched from the Team
- * directory's current commit, or the dispatcher workspace.
+ * the owner's source repository or workspace. For a new branch in a Team,
+ * resolve the base ref (default HEAD) in the Team directory.
  *
  * A managed result names a checkout that does not exist yet; the record that
  * stores it owns its creation.
@@ -61,29 +61,15 @@ export async function resolveSpawnWorkspace(input: {
       request: request.worktree,
     });
   }
-  let source = cwd;
-  let worktree = request.worktree;
-  if (source === undefined && team !== null) {
-    if (team.sourceRepo === null) {
-      throw new ValidationError(
-        `a managed repo needs a Git repository, but this Team's directory is not in one: ${team.runtimeCwd}; pass repo.path`,
-      );
-    }
-    source = team.sourceRepo;
-    worktree = {
-      ...worktree,
-      base_ref:
-        worktree.base_ref ??
-        (await input.worktrees.headCommit(team.runtimeCwd)),
-    };
-  }
   const workspaceRoot = await dispatcherWorkspace(input);
+  const borrowed = cwd === undefined ? team : null;
   return input.worktrees.prepare({
     dispatcherId: input.dispatcherId,
     teammateName: input.name,
-    cwd: source ?? workspaceRoot,
+    cwd: cwd ?? borrowed?.sourceRepo ?? borrowed?.runtimeCwd ?? workspaceRoot,
+    ...(borrowed !== null && { baseRefCwd: borrowed.runtimeCwd }),
     dispatcherWorkspace: workspaceRoot,
-    request: worktree,
+    request: request.worktree,
   });
 }
 

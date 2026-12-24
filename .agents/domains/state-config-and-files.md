@@ -284,18 +284,22 @@ restart preserves authorized extra skill roots. `team_id`, `source_repo`,
 `intent`, `identity_prompt`, `last_error`, `closed_at`, and `close_note` are
 read leniently: a non-string (or missing) value reads as `null`.
 
-`worktree` is the record's own checkout fact, and the record is written before
-any managed checkout exists. A managed record starts with `cleanup_state:
-"deleted"`, which means "managed, and no checkout exists for this record"
-however that came about: not created yet, reclaimed, or a creation that failed
-or was cancelled. It becomes `managed-active` only after `git worktree add` and
-the foreground setup script both finished, and a reclaimed checkout settles back
-to `deleted`. The value set and the field shape are unchanged. A process that
-dies mid-creation leaves `deleted` with possibly a partial directory at
-`worktree.path`; the next start refuses that existing path loudly instead of
-adopting or deleting it, and the operator removes it by hand before retrying.
-A `reuse-cwd` record (including a Team member borrowing the Team directory)
-owns no checkout.
+The server owns the entire identity, including `worktree`. Agent identities
+and Team records share the same `worktree.cleanup_state` contract.
+
+| State | Meaning |
+| --- | --- |
+| `not-managed` | A reused directory, including a borrowed Team directory. The record owns no checkout. |
+| `deleted` | A managed record owns no checkout, before creation or after removal. Assessment and cleanup leave the path untouched. |
+| `preparing` | Creation passed both filesystem and Git registration checks. No runtime has used this checkout. Cleanup removes only a checkout registered at the recorded path, even for `keep` or a detached checkout still being initialized, then records `deleted`. |
+| `managed-active` | Git added the checkout and any foreground setup succeeded. |
+| `cleanup-pending` | A closed Team owes cleanup of a previously active checkout. |
+| `kept`, `retained-dirty`, `retained-unmerged`, `retained-error` | The checkout was left in place by policy, local changes, conflicts or cleanup failure. |
+
+Both loaders also accept `retained-unique-commits`. Existing files remain
+readable. A daemon predating `preparing` cannot read a record left in that
+state. See [Workspaces](dispatcher-orchestration.md#workspaces) for creation,
+rollback and reopen.
 
 Legacy identity records that point at old under-state worktree paths are read
 verbatim; ordinary startup neither rewrites nor deletes them.
@@ -312,6 +316,8 @@ Source:
 
 - `/packages/dreamux/src/service/agent/identity.ts`
 - `/packages/dreamux/src/service/agent/store.ts`
+- `/packages/dreamux/src/service/worktree/manager.ts`
+- `/packages/dreamux-types/src/team.ts`
 - `/packages/dreamux/src/agent-runtime/skill-sources.ts`
 - `/packages/dreamux/src/service/agent/activity.ts`
 
@@ -357,11 +363,12 @@ captured owner before the asynchronous worktree precheck: an admitted initial
 leader call can outlive failed construction. Refusal or joining a concurrently
 accepted task releases that hold; acceptance transfers it to detached cleanup.
 An already-published dissolve joins without another hold. Startup cleanup
-recovery and cold reads also have independently settling holds. Release waits for the existing record queue's drain before dropping
-its hold, then removes the same entry only when no holds remain and the record
-is absent or closed with no `cleanup-pending` fact. A nonclosed record or
-unfinished cleanup remains memory-authoritative even after a failed attempt
-has settled, without keeping a live service or retry task.
+recovery and cold reads also have independently settling holds. Release waits
+for the existing record queue to drain before dropping its hold. It removes
+the entry only when no holds remain and the record is absent or closed with
+neither `cleanup-pending` nor `preparing`. For open Teams and unfinished
+cleanup, the in-memory record remains authoritative even after a failed
+attempt, without keeping a live service or retry task.
 
 Fully retired history therefore returns to disk authority: a later read,
 accepted-request replay or name probe observes edits, deletion or damage to
@@ -384,41 +391,34 @@ snapshot; later phases observe the current records after earlier recovery and
 channel startup. This is a startup IO cost, not a permanent memory bound or a
 measured threefold increase in total startup time.
 
-It carries no dissolve operation — no operation id, no phase, no requester
-generation, no handoff ids, no attempt count, no retry time. A dissolve is an
-ordinary submission answered `{ accepted, team_name, status: "submitted" }`,
-before anything has stopped, and the single record write that sets `closed`
-is the durable commit point (R62): a non-forced worktree precheck is the one
-refusal left, and everything after the `closed` write (destroying every
-child service, reclaiming member and Team checkouts) is best-effort and never
-rolled back. A process that dies before that write lands leaves the Team exactly as
-`dissolve` found it, untouched, so the dissolve can simply be asked again. One
-that dies after the write lands leaves the Team durably closed, with whatever
-children the destroy pass had not yet reached exactly as they were (a
-member's `identity.json` still open, a cron store file still present) —
-inert residue nothing revisits, since a closed Team is never rebuilt.
+Team `status` is `starting | running | closed`. A managed Team publishes
+`starting` with `worktree.cleanup_state: "deleted"` before creating its
+checkout. Rebuilding an interrupted Team leaves checkout creation to the
+next input. Team status, list and history project the recorded state directly
+as `worktree_cleanup`.
 
-Team `status` is `starting | running | closed`. A managed Team record is
-published with `cleanup_state: "deleted"` and becomes `managed-active` once
-`TeamService.startCreated` has created the checkout, before the leader runtime
-starts. The one thing a close can leave behind for startup recovery is
-physical: when the record does not already say `deleted`, the closed write
-(dissolve and abandoned creation alike) commits `cleanup_state:
-"cleanup-pending"` together with the caller's `worktree_cleanup_force`
-authorization. That pair is the entire recovery input: a later start reclaims
-the Team checkout from the record alone, without materializing a Team, and a
-failure writes no second fact, so the same pending state stands for the next
-start instead of a retry ledger. The authorization is cleared with the work it
-authorized, and members that borrowed the directory hold no copy of the fact,
-so nothing downstream is notified. A member's own checkout is recorded on that
-member's identity; one the dissolve did not reach before the process exited
-stays there under the closed Team, which is never rebuilt, and startup does not
-revisit it.
+The record carries no dissolve operation. Writing `closed` commits a dissolve
+or abandoned creation. Cancellation can already have interrupted checkout
+creation if this write fails. The Team remains open in that case. Once the
+write lands, a crash leaves any remaining children (such as an open member
+identity or a cron store) inert under the closed Team.
+
+Closing a managed Team preserves `deleted` and `preparing`. An active checkout
+becomes `cleanup-pending` with the caller's `worktree_cleanup_force`. The
+same two outstanding states, `cleanup-pending` and `preparing`, govern
+post-close cleanup, startup recovery and record retention. Only
+`cleanup-pending` uses the stored force authorization. Settlement clears it,
+while a failed cleanup leaves the record available for the next start.
+Recovery reads the Team record alone. It never rebuilds a closed Team or
+scans its members' identities for remaining checkouts.
 
 Source:
 
 - `/packages/dreamux/src/service/team/store.ts`
 - `/packages/dreamux/src/service/team/index.ts`
+- `/packages/dreamux/src/service/team/service.ts`
+- `/packages/dreamux/src/service/team/team-summary.ts`
+- `/packages/dreamux/src/service/team/types.ts`
 - `/packages/dreamux/src/service/team/worktree-cleanup.ts`
 
 ### Channel-Owned State

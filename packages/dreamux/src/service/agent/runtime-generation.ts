@@ -14,6 +14,8 @@ import {
   assertUniqueMcpServerNames,
   mcpServerDescriptor,
 } from '../../mcp/launch.js';
+import { ensureDispatcherWorkspace } from '../dispatcher-workspace.js';
+import type { AgentEntityIdentity } from './identity.js';
 import type {
   AgentRuntimeGenerationLease,
   AgentRuntimeStateStore,
@@ -260,30 +262,19 @@ export class RuntimeGeneration {
   /**
    * Starting a closed Agent reopens it: that is what starting one means.
    *
-   * A managed record with no checkout gets one first: a new member's first
-   * start and the reopen of a member whose checkout was reclaimed both land
-   * here, before anything else changes, so a creation that fails or is stopped
-   * leaves the record exactly as it was.
+   * A first start and a reopen both need an active checkout before the
+   * identity can reopen or a runtime can acquire its lease.
    */
   private async startFromRecord(stopGen: number): Promise<void> {
     let identity = this.state.current();
     if (
       identity.worktree.mode === 'managed' &&
-      identity.worktree.cleanup_state === 'deleted'
+      (identity.worktree.cleanup_state === 'deleted' ||
+        identity.worktree.cleanup_state === 'preparing')
     ) {
       if (stopGen !== this.stopGeneration) return;
-      const creation = new AbortController();
-      this.materializing = creation;
-      let worktree;
-      try {
-        worktree = await this.deps.worktrees.materialize(
-          identity,
-          creation.signal,
-        );
-      } finally {
-        this.materializing = null;
-      }
-      identity = await this.state.update({ worktree });
+      await this.materializeWorktree(identity);
+      identity = this.state.current();
     }
     if (identity.status === 'closed') {
       identity = await this.state.update({
@@ -379,6 +370,54 @@ export class RuntimeGeneration {
       }
       this.state.revokeRuntimeGeneration();
       throw error;
+    }
+  }
+
+  /**
+   * Reclaim an interrupted checkout at its recorded path first. The dispatcher
+   * workspace may have moved since creation, so derive the new location from
+   * current config and commit it with the worktree before Git starts.
+   */
+  private async materializeWorktree(
+    identity: AgentEntityIdentity,
+  ): Promise<void> {
+    const { worktrees, config } = this.deps;
+    const { worktree } = identity;
+    const creation = new AbortController();
+    this.materializing = creation;
+    try {
+      if (worktree.cleanup_state === 'preparing') {
+        await this.state.update({
+          worktree: await worktrees.cleanup(identity),
+        });
+      }
+      const workspace = await worktrees.prepare({
+        dispatcherId: this.dispatcherId,
+        teammateName: identity.name,
+        cwd: identity.source_cwd,
+        dispatcherWorkspace: await ensureDispatcherWorkspace(
+          config.current(),
+          this.dispatcherId,
+        ),
+        request: {
+          mode: 'managed',
+          branch: worktree.branch ?? undefined,
+          base_ref: worktree.base_ref ?? undefined,
+          cleanup: worktree.cleanup,
+        },
+      });
+      await worktrees.materialize(
+        { source_repo: workspace.sourceRepo, worktree: workspace.worktree },
+        creation.signal,
+        (next) =>
+          this.state.update({
+            ...workspace,
+            cwd: workspace.runtimeCwd,
+            worktree: next,
+          }),
+      );
+    } finally {
+      this.materializing = null;
     }
   }
 

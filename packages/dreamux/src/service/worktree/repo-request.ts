@@ -71,7 +71,8 @@ export const REPO_REQUEST_SCHEMA: JsonSchema = objectSchema(
         'the agent closes or its Team dissolves and the tracked tree is ' +
         'clean; gitignored local files (such as .env or build outputs) are ' +
         'treated as disposable and deleted with the worktree; keep leaves it ' +
-        'in place.',
+        'in place after activation. Failed or cancelled creation discards ' +
+        'the unfinished checkout even under keep.',
     },
   },
   ['mode'],

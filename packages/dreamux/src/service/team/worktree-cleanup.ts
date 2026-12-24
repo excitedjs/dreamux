@@ -6,7 +6,7 @@ import type {
 } from '../worktree/manager.js';
 import { TeamDissolveBlockedError, TeamDissolveFailedError } from './errors.js';
 import type { TeamRecordHandle, TeamRecordUpdate } from './store.js';
-import type { TeamRecord } from './types.js';
+import { owesTeamWorktreeCleanup, type TeamRecord } from './types.js';
 
 /**
  * Refuse a non-forced dissolve while any checkout it would reclaim holds work:
@@ -47,44 +47,44 @@ export async function assertTeamWorktreesCleanForDissolve(input: {
  * A managed checkout the record still says exists becomes `cleanup-pending`
  * with the close's `force`, which is the whole authorization
  * {@link settleTeamWorktreeCleanup} later acts on, now or after a restart.
- * Whether it is then removed, kept, or retained is that settle's answer.
+ * A checkout still preparing was never activated. Preserve that fact so
+ * cleanup only removes its matching Git registration, even after restart.
  */
 export function closedTeamRecordPatch(
   record: TeamRecord,
   note: string,
   force: boolean,
 ): TeamRecordUpdate {
-  const owesReclaim =
+  const needsAssessment =
     record.worktree.mode === 'managed' &&
-    record.worktree.cleanup_state !== 'deleted';
+    record.worktree.cleanup_state !== 'deleted' &&
+    !owesTeamWorktreeCleanup(record);
   return {
     status: 'closed',
     closedAt: Date.now(),
     closeNote: note,
-    worktree: owesReclaim
+    worktree: needsAssessment
       ? {
           ...record.worktree,
           cleanup_state: 'cleanup-pending',
           cleanup_error: null,
         }
       : record.worktree,
-    cleanupForce: owesReclaim && force,
+    cleanupForce: needsAssessment && force,
   };
 }
 
 /**
- * Finish a closed Team's pending worktree cleanup using its loaded record.
- * Live dissolve, abandoned creation, and startup recovery share this operation;
- * recovery never constructs a Team. A cleanup failure leaves the pending fact
- * and its force authorization unchanged for the next start.
+ * Finish an interrupted creation or a closed Team's pending cleanup using
+ * its loaded record. Recovery never constructs a Team. A cleanup failure
+ * leaves the pending fact and its authorization unchanged for the next start.
  */
 export async function settleTeamWorktreeCleanup(
   handle: TeamRecordHandle,
   worktrees: WorktreeManager,
 ): Promise<void> {
   const record = handle.current;
-  if (record === null || record.worktree.cleanup_state !== 'cleanup-pending')
-    return;
+  if (record === null || !owesTeamWorktreeCleanup(record)) return;
   const cleaned = await worktrees.cleanup(
     {
       source_cwd: record.repo_cwd,

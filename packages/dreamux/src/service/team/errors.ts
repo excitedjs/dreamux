@@ -87,8 +87,8 @@ export class TeamDissolveBlockedError extends DreamuxError {
 
 /**
  * Worktree assessment failed before the terminal Team record was committed.
- * The same assessment runs during precheck and behind an accepted receipt;
- * the latter failure is reported in the operator log.
+ * This failure reaches the caller. Cleanup failures after acceptance are
+ * reported in the operator log.
  */
 export class TeamDissolveFailedError extends DreamuxError {
   constructor(message: string) {

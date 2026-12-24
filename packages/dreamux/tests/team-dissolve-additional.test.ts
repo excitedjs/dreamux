@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { teamCreatePayloadHash } from '../src/service/team/create-request.js';
+import { createLeaderTeamMcpDelegate } from '../src/service/team/leader-mcp.js';
+import { createTeamMcpDelegate } from '../src/service/team/mcp.js';
+import type { TeamRecord } from '../src/service/team/types.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 import { deferred } from './helpers/controlled-runtime-provider.js';
 import { WorktreeManager } from '../src/service/worktree/manager.js';
@@ -47,11 +50,17 @@ async function managedTeam(fixture: Fixture, prompt?: string) {
 async function diskRecord(fixture: Fixture, name: string) {
   return JSON.parse(
     await readFile(join(fixture.teamRoot, name, 'record.json'), 'utf8'),
-  ) as {
-    status: string;
-    worktree: { cleanup_state: string };
-    worktree_cleanup_force: boolean;
-  };
+  ) as TeamRecord;
+}
+
+async function waitForReclaim(fixture: Fixture, name: string) {
+  await expect
+    .poll(() => diskRecord(fixture, name), { timeout: 10_000 })
+    .toMatchObject({
+      status: 'closed',
+      worktree: { cleanup_state: 'deleted' },
+      worktree_cleanup_force: false,
+    });
 }
 
 describe('Team dissolve through actual owners and Git worktrees', () => {
@@ -156,6 +165,79 @@ describe('Team dissolve through actual owners and Git worktrees', () => {
     }
   });
 
+  it(
+    'returns the accepted dissolve receipt when a dirty precheck finishes late',
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await dispatcherFixture();
+      const { service } = await managedTeam(fixture);
+      await writeFile(join(service.workspace, 'dirty.txt'), 'unfinished');
+      const assessed = deferred<string>();
+      const release = deferred<void>();
+      fixture.releases.push(() => release.resolve());
+      const assess = WorktreeManager.prototype.assessCleanup;
+      const spy = vi
+        .spyOn(WorktreeManager.prototype, 'assessCleanup')
+        .mockImplementationOnce(async function (this: WorktreeManager, owner) {
+          const result = await assess.call(this, owner);
+          assessed.resolve(result.status);
+          await release.promise;
+          return result;
+        });
+      try {
+        const pending = service.dissolve({ note: 'Check first', force: false });
+        expect(await assessed.promise).toBe('blocked');
+        const receipt = await service.dissolve({
+          note: 'Discard',
+          force: true,
+        });
+        release.resolve();
+        await expect(pending).resolves.toEqual(receipt);
+        await waitForReclaim(fixture, service.id);
+        expect((await diskRecord(fixture, service.id)).close_note).toBe(
+          'Discard',
+        );
+      } finally {
+        release.resolve();
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it(
+    'keeps a dirty member checkout until the leader finishes stopping, then force-reclaims both checkouts',
+    { timeout: 30_000 },
+    async () => {
+      const fixture = await dispatcherFixture();
+      const allowStop = deferred<void>();
+      fixture.releases.push(() => allowStop.resolve());
+      fixture.provider.planNext({ stopBarrier: allowStop.promise });
+      const { service } = await managedTeam(fixture, 'Start');
+      const { teammate } = await service.teammates.spawn({
+        name: 'worker',
+        agentRuntime: 'controlled',
+        intent: 'Work',
+        prompt: 'Work',
+        worktree: { mode: 'managed' },
+      });
+      const dirty = join(teammate.repo.path, 'unfinished.txt');
+      await writeFile(dirty, 'unfinished');
+      await service.dissolve({ note: 'Discard', force: true });
+      await fixture.provider.runtimes[0]!.stopStarted.promise;
+      expect(fixture.provider.runtimes[1]!.stopCount).toBe(1);
+      expect(await readFile(dirty, 'utf8')).toBe('unfinished');
+      expect(await access(service.workspace)).toBeUndefined();
+      allowStop.resolve();
+      await waitForReclaim(fixture, service.id);
+      await expect(access(teammate.repo.path)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(access(service.workspace)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    },
+  );
+
   it('concurrent and repeated non-forced dissolve requests dismantle the same Team once', async () => {
     const fixture = await dispatcherFixture();
     const stopping = deferred<void>();
@@ -188,5 +270,187 @@ describe('Team dissolve through actual owners and Git worktrees', () => {
       stopping.resolve();
       assessment.mockRestore();
     }
+  });
+});
+
+/**
+ * Reproduce the two durable points at which a daemon can stop during checkout
+ * creation. The real leader identity already exists and has never run.
+ */
+async function interruptedCreation(
+  state: 'deleted' | 'preparing',
+  status: 'starting' | 'closed' = 'starting',
+) {
+  const fixture = await dispatcherFixture();
+  const { created, repo } = await managedTeam(fixture);
+  const { team_name: name, runtime_cwd: path } = created;
+  await fixture.host.close();
+  const record = await diskRecord(fixture, name);
+  if (state === 'deleted') {
+    await git(repo, ['worktree', 'remove', path]);
+  } else {
+    // A killed add can leave a locked registration and incomplete files.
+    await git(repo, ['worktree', 'lock', '--reason', 'initializing', path]);
+    await writeFile(join(path, 'unfinished.txt'), 'incomplete');
+  }
+  await writeFile(
+    join(fixture.teamRoot, name, 'record.json'),
+    JSON.stringify({
+      ...record,
+      status,
+      closed_at: status === 'closed' ? Date.now() : null,
+      worktree: { ...record.worktree, cleanup_state: state },
+    }),
+  );
+  return { fixture, name, repo, path, teams: fixture.build().teams };
+}
+
+describe('Team checkout recovery', { timeout: 30_000 }, () => {
+  it('projects preparing unchanged in both Team status tools, list and history', async () => {
+    const { teams, name } = await interruptedCreation('preparing');
+    const service = await teams.open(name);
+    const dispatcher = createTeamMcpDelegate({ teams });
+    const leader = createLeaderTeamMcpDelegate(service);
+    const row = { team_name: name, worktree_cleanup: 'preparing' };
+    expect(
+      await dispatcher.call({ name: 'status', arguments: { team_name: name } }),
+    ).toMatchObject({ ok: true, structured: row });
+    expect(await leader.call({ name: 'status', arguments: {} })).toMatchObject({
+      ok: true,
+      structured: row,
+    });
+    expect(
+      await dispatcher.call({ name: 'list', arguments: {} }),
+    ).toMatchObject({
+      ok: true,
+      structured: { teams: [row] },
+    });
+    expect(
+      await dispatcher.call({ name: 'history', arguments: {} }),
+    ).toMatchObject({
+      ok: true,
+      structured: { items: [row] },
+    });
+  });
+
+  it.each(['deleted', 'preparing'] as const)(
+    'rebuilds a starting %s Team without touching Git and prepares one checkout for concurrent turns',
+    async (state) => {
+      const { fixture, name, repo, path, teams } =
+        await interruptedCreation(state);
+      const leftover = join(path, 'unfinished.txt');
+      const setupLog = join(repo, 'setup.log');
+      await writeFile(
+        join(repo, '.dreamux-worktree.json'),
+        JSON.stringify({
+          setup: {
+            script: `"${process.execPath}" -e "require('fs/promises').appendFile(require('path').join(process.env.DREAMUX_SOURCE_REPO,'setup.log'),'run')"`,
+          },
+        }),
+      );
+      await teams.recover();
+      const service = await teams.open(name);
+      expect(await teams.summary(name)).toMatchObject({
+        status: 'starting',
+        worktree_cleanup: state,
+      });
+      if (state === 'deleted') {
+        await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(await readFile(leftover, 'utf8')).toBe('incomplete');
+      }
+      expect(fixture.provider.runtimes).toHaveLength(0);
+      const create = fixture.provider.createRuntime.bind(fixture.provider);
+      vi.spyOn(fixture.provider, 'createRuntime').mockImplementationOnce(
+        async (context) => {
+          expect(await readFile(setupLog, 'utf8')).toBe('run');
+          expect((await diskRecord(fixture, name)).worktree.cleanup_state).toBe(
+            'managed-active',
+          );
+          return create(context);
+        },
+      );
+      const turns = await Promise.all([
+        service.submitInput({ source: 'task', text: 'First' }),
+        service.submitInput({ source: 'task', text: 'Second' }),
+      ]);
+      expect(turns.map((turn) => turn.status)).toEqual([
+        'submitted',
+        'submitted',
+      ]);
+      expect(fixture.provider.runtimes).toHaveLength(1);
+      expect(await readFile(setupLog, 'utf8')).toBe('run');
+      expect(await readFile(join(path, 'tracked.txt'), 'utf8')).toBe(
+        'initial\n',
+      );
+      await expect(access(leftover)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await teams.summary(name)).toMatchObject({
+        status: 'running',
+        worktree_cleanup: 'managed-active',
+      });
+    },
+  );
+
+  it.each(['starting', 'closed'] as const)(
+    'reclaims the preparing checkout of a %s Team without force or a leader run',
+    async (status) => {
+      const { fixture, name, repo, path, teams } = await interruptedCreation(
+        'preparing',
+        status,
+      );
+      if (status === 'starting') {
+        await teams.dissolve(name, { note: 'Cancel', force: false });
+      } else {
+        await teams.recoverWorktreeCleanup();
+      }
+      await waitForReclaim(fixture, name);
+      await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      const registrations = await git(repo, [
+        'worktree',
+        'list',
+        '--porcelain',
+      ]);
+      expect(registrations.match(/^worktree /gm)).toHaveLength(1);
+      expect(fixture.provider.runtimes).toHaveLength(0);
+    },
+  );
+
+  it('cancels lazy setup and finishes rollback before committing the dissolve', async () => {
+    const { fixture, name, repo, path, teams } =
+      await interruptedCreation('deleted');
+    await writeFile(
+      join(repo, '.dreamux-worktree.json'),
+      JSON.stringify({
+        setup: {
+          script: `"${process.execPath}" -e "require('fs/promises').writeFile('setup-started','ready'); setInterval(() => {}, 1000)"`,
+        },
+      }),
+    );
+    const service = await teams.open(name);
+    const admission = service
+      .submitInput({ source: 'task', text: 'Resume' })
+      .catch((error: unknown) => error);
+    await vi.waitFor(
+      async () => {
+        expect(await readFile(join(path, 'setup-started'), 'utf8')).toBe(
+          'ready',
+        );
+      },
+      { timeout: 10_000 },
+    );
+    expect((await diskRecord(fixture, name)).worktree.cleanup_state).toBe(
+      'preparing',
+    );
+    await service.dissolve({ note: 'Cancel setup', force: false });
+    expect(await admission).toBeInstanceOf(Error);
+    await service.closed;
+    expect(await diskRecord(fixture, name)).toMatchObject({
+      status: 'closed',
+      worktree: { cleanup_state: 'deleted' },
+    });
+    await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    const registrations = await git(repo, ['worktree', 'list', '--porcelain']);
+    expect(registrations.match(/^worktree /gm)).toHaveLength(1);
+    expect(fixture.provider.runtimes).toHaveLength(0);
   });
 });

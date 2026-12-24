@@ -38,11 +38,14 @@ async function createCheckout(
   input: Parameters<WorktreeManager['prepare']>[0],
 ): Promise<TeamMateSharedWorkspace> {
   const spec = await manager.prepare(input);
-  const worktree = await manager.materialize(
+  await manager.materialize(
     { source_repo: spec.sourceRepo, worktree: spec.worktree },
     new AbortController().signal,
+    async (worktree) => {
+      spec.worktree = worktree;
+    },
   );
-  return { ...spec, worktree };
+  return spec;
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -100,10 +103,8 @@ describe('WorktreeManager.prepare(): create-failure ownership', () => {
       }),
     ).rejects.toThrow();
 
-    // Nothing durable survives the failed attempt: no identity was ever
-    // written (WorktreeManager itself persists nothing — that is the caller's
-    // job, and the caller never got a result to persist), Git created no
-    // branch, and it registered no worktree.
+    // A bad base ref fails before Git creates a branch or checkout. The
+    // owning record is free to try materialization again.
     const worktreeList = await git(repo, ['worktree', 'list', '--porcelain']);
     expect(worktreeList).not.toMatch(/dreamux\/reviewer/);
     const branches = await git(repo, ['branch', '--list']);

@@ -54,6 +54,7 @@ import { teamSummary } from './team-summary.js';
 import { settleTeamWorktreeCleanup } from './worktree-cleanup.js';
 import type { TeamsPort } from './teams-port.js';
 import {
+  owesTeamWorktreeCleanup,
   validateTeamId,
   type TeamCollectionOptions,
   type TeamCreateAtNameInput,
@@ -417,10 +418,9 @@ export class TeamCollection implements TeamsPort {
    * Finish the physical reclamation a previous run left pending.
    *
    * The Team's own worktree cleanup fact is the entire recovery authority: a
-   * `closed` Team still marked `cleanup-pending` has a managed checkout the
-   * operator authorized destroying, and nothing else about a dissolve outlives
-   * the process that ran it. Nothing is materialized to do it — a closed Team
-   * is a record, and the record is all this work reads and writes.
+   * `closed` Team may owe ordinary cleanup or still be `preparing` a checkout
+   * it never activated. Nothing is materialized to finish either operation.
+   * Only the Team's own record is read and written here.
    *
    * Each reclaim is launched, not awaited: it is the same background work that
    * ran behind the durable close, so a slow Git must not hold up dispatcher
@@ -429,7 +429,7 @@ export class TeamCollection implements TeamsPort {
   async recoverWorktreeCleanup(): Promise<void> {
     for (const record of await this.store.list()) {
       if (record.status !== 'closed') continue;
-      if (record.worktree.cleanup_state !== 'cleanup-pending') continue;
+      if (!owesTeamWorktreeCleanup(record)) continue;
       void this.reclaimTeamWorktree(record.team_id);
     }
   }
@@ -660,7 +660,6 @@ export class TeamCollection implements TeamsPort {
       if (created === null) return null;
       this.starting.set(created.id, created);
       try {
-        this.refuseIfClosing(created);
         await created.startCreated(serviceInput);
       } finally {
         this.starting.delete(created.id);
@@ -777,8 +776,8 @@ export class TeamCollection implements TeamsPort {
    * fence but finish constructing afterward, after the dispatcher's first
    * sweep may already have passed. `stopForHost()` gives back runtime
    * authority without closing anything, so a caller that went on would simply
-   * start the runtime again; throwing is what stops the continuation — for a
-   * created Team, before its initial turn starts the leader's runtime.
+   * start the runtime again. A Team still awaiting its initial turn checks
+   * the fence inside `startCreated` so it can abandon its published record.
    */
   private refuseIfClosing(service: TeamService): void {
     if (!this.opts.fence.isClosing()) return;

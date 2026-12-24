@@ -14,6 +14,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
 
 import {
   SupervisedChild,
@@ -350,6 +351,35 @@ describe('SupervisedChild', () => {
     },
     10_000,
   );
+
+  it('detach() releases a finished command without terminating its descendants', async () => {
+    const child = makeChild(
+      `
+      const { spawn } = require('node:child_process');
+      const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      grandchild.once('spawn', () => {
+        console.log(grandchild.pid);
+        grandchild.unref();
+      });
+      `,
+      { killOnClose: false },
+    );
+    const proc = await child.start();
+    const exited = once(proc, 'exit');
+    const pid = Number(await text(proc.stdout!));
+    try {
+      expect(await exited).toEqual([0, null]);
+      child.detach();
+      expect(child.pid).toBeNull();
+      await child.stop();
+      expect(isProcessAlive(pid)).toBe(true);
+    } finally {
+      if (isProcessAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }, 10_000);
 
   it.each([false, true])(
     'stop() terminates the grandchild when parent exited = %s',
