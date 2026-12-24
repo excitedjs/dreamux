@@ -42,7 +42,7 @@ import {
   recordBotAdded,
   type ChatBotsState,
 } from '../chat-bots-store.js';
-import { FeishuCotAdapter, type FeishuTeamCotMode } from '../cot/adapter.js';
+import { FeishuCotAdapter } from '../cot/adapter.js';
 import { FeishuCoreCommands } from '../feishu-core-commands.js';
 import { FeishuDocumentComments } from '../feishu-document-comments.js';
 import {
@@ -62,6 +62,7 @@ import { FeishuInboundReactions } from '../inbound/reactions.js';
 import { FeishuInboundTargeting } from '../inbound/target.js';
 import { FeishuUnmentionedGroupBatcher } from '../inbound/unmentioned-batcher.js';
 import { FeishuOutbound } from '../outbound/index.js';
+import type { FeishuCotMode } from '../routing/document.js';
 import { FeishuRouting } from '../routing/index.js';
 import { FeishuBindingOperations } from '../routing/operations.js';
 import type {
@@ -195,8 +196,8 @@ export class FeishuChannelSession {
         if (notice.replyToMessageId !== undefined) {
           this.inboundReactions.clearMessage(notice.replyToMessageId);
         }
-        if (!notice.explicitReply && notice.teamName !== null) {
-          this.inboundReactions.clearTeamChatInProgress(
+        if (!notice.explicitReply) {
+          this.inboundReactions.clearRecipientChatInProgress(
             notice.teamName,
             notice.chatId,
           );
@@ -210,7 +211,7 @@ export class FeishuChannelSession {
       cotClient: this.bot.cot,
       lifecycle: this.lifecycle,
       cotReasoning: opts.cotReasoning === true,
-      teamCotMode: (teamName, chatId) => this.teamCotMode(teamName, chatId),
+      cotMode: (teamName) => this.cotMode(teamName),
     });
     this.commands = new FeishuCoreCommands();
     const submitter = new FeishuTeamSubmitter({
@@ -218,8 +219,7 @@ export class FeishuChannelSession {
       cot: this.cot,
       commands: this.commands,
       reactions: this.inboundReactions,
-      isCotOff: (teamName, chatId) =>
-        this.teamCotMode(teamName, chatId) === 'off',
+      isCotOff: (teamName) => this.cotMode(teamName) === 'off',
     });
     this.unmentionedBatcher = new FeishuUnmentionedGroupBatcher({
       cooldownMs: opts.unmentionedCooldownMs,
@@ -334,7 +334,7 @@ export class FeishuChannelSession {
       try {
         this.cot.handle(event);
         if (event.kind !== 'team.state' || event.status !== 'closed') return;
-        this.inboundReactions.clearTeam(event.teamName);
+        this.inboundReactions.clearRecipient(event.teamName);
         void this.bindings.forgetTeamRoutes(event.teamName, 'team_closed');
       } catch (error) {
         this.opts.log.warn(
@@ -531,62 +531,48 @@ export class FeishuChannelSession {
    * called — every other field is a stable collaborator, so this costs one
    * cheap object literal, not a lookup.
    */
-  private teamCotMode(teamName: string, chatId?: string): FeishuTeamCotMode {
+  private cotMode(teamName: string | null): FeishuCotMode {
     const explicit = this.routing.cotPreference(teamName);
-    if (explicit === false) return 'off';
-    if (explicit === true) return 'public_progress';
+    if (explicit !== undefined) return explicit;
+    if (teamName === null) return 'verbose';
     const globalMention = this.access.groupRequireMentionIfLoaded();
-    if (this.routing.hasNoMentionBindingForTeam(teamName, globalMention)) {
+    if (
+      this.routing.hasNoMentionBindingForTeam(teamName, globalMention) ||
+      this.routing.hasTrustedGroupBindingForTeam(teamName)
+    ) {
       return 'off';
     }
-    if (this.routing.hasTrustedGroupBindingForTeam(teamName)) {
-      return 'public_progress';
-    }
-    if (
-      chatId !== undefined &&
-      this.routing.groupAccessForChat(chatId).trustGroup === true
-    ) {
-      return 'public_progress';
-    }
-    return 'standard';
+    return 'verbose';
   }
 
   private buildCotControl(): FeishuCotControl {
-    const getTeamCotStatus: FeishuCotControl['getTeamCotStatus'] = async (
-      teamName,
-    ) => {
+    const getCotStatus: FeishuCotControl['getCotStatus'] = async (teamName) => {
       const explicit = this.routing.cotPreference(teamName);
       if (explicit !== undefined) {
-        return { enabled: explicit, source: 'explicit' };
+        return { mode: explicit, source: 'explicit' };
+      }
+      if (teamName === null) {
+        return { mode: 'verbose', source: 'default' };
       }
       const globalMention = await this.access.groupRequireMention();
-      if (this.routing.hasNoMentionBindingForTeam(teamName, globalMention)) {
-        return { enabled: false, source: 'default_no_mention' };
+      if (
+        this.routing.hasNoMentionBindingForTeam(teamName, globalMention) ||
+        this.routing.hasTrustedGroupBindingForTeam(teamName)
+      ) {
+        return { mode: 'off', source: 'default_off' };
       }
-      return { enabled: true, source: 'default' };
+      return { mode: 'verbose', source: 'default' };
     };
     return {
-      getTeamCotStatus,
-      setTeamCotEnabled: async (teamName, enabled, chatId) => {
-        const before = await getTeamCotStatus(teamName, chatId);
-        const beforeMode = this.teamCotMode(teamName, chatId);
-        await this.routing.setCotPreference(teamName, enabled);
-        const afterMode = this.teamCotMode(teamName, chatId);
-        if (!enabled) {
-          this.cot.onCotPolicyChanged({ teamName, retireAnchor: true });
-        } else {
-          this.inboundReactions.clearTeam(teamName);
-          if (beforeMode !== afterMode) {
-            this.cot.onCotPolicyChanged({ teamName });
-          }
+      getCotStatus,
+      setCotMode: async (teamName, mode) => {
+        const before = await getCotStatus(teamName);
+        await this.routing.setCotPreference(teamName, mode);
+        if (mode !== 'off') {
+          this.inboundReactions.clearRecipient(teamName);
         }
-        return {
-          enabled,
-          changed: before.enabled !== enabled || beforeMode !== afterMode,
-          ...(before.enabled === enabled && beforeMode !== afterMode
-            ? { modeChangedOnly: true }
-            : {}),
-        };
+        this.cot.onCotModeChanged(teamName);
+        return { mode, changed: before.mode !== mode };
       },
     };
   }

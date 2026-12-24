@@ -178,14 +178,18 @@ Unmentioned human group messages under effective `require_mention: false` are
 aggregated per conversation (`unmentioned_cooldown_ms` default `60000` ms,
 overridable globally or per group, hard 24,000-char rendered cap) with an
 unmentioned-group reminder; unbound topics continue to require `@-mention`.
-`/cot [on|off]` toggles COT progress cards per bound Team (default off when
-effective `require_mention` is `false`, on otherwise; `/cot on` and whole-group
-trusted Teams render allowlisted public progress only and never emit private
-reasoning or raw tool payloads). When a Team's effective COT mode is `off`, explicit `@-mentioned` group
-messages show a fail-open `Get` → `OnIt` reaction receipt cleared on reply
-(targeted `message_id`, or a Team reply omitting `message_id` for settled `OnIt`
-and uncertain `Get` receipts while preserving still-in-flight pre-admission
-`Get`), proven non-turn submission, `/cot on`, Team close, or session close.
+`/cot [off|on|verbose]` selects the COT progress card mode per bound Team or for
+the Dispatcher in DM/unbound groups (`off`: suppressed; `on`: brief allowlisted
+progress without private reasoning or raw tool payloads; `verbose`: full COT
+details). Without an explicit override, Teams owning any binding with
+`trust_group: true` or effective `require_mention: false` default to `off`,
+while ordinary Teams and the Dispatcher default to `verbose`; explicit `/cot`
+overrides always take precedence. When a recipient's effective COT mode is
+`off`, explicit `@-mentioned` group messages and direct messages (`p2p`) show a
+fail-open `Get` → `OnIt` reaction receipt cleared on reply (targeted
+`message_id`, or a reply omitting `message_id` for settled `OnIt` and uncertain
+`Get` receipts while preserving still-in-flight pre-admission `Get`), proven
+non-turn submission, `/cot on`, `/cot verbose`, Team close, or session close.
 
 ## Feishu chat information permission
 

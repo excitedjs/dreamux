@@ -85,19 +85,26 @@ When `require_mention` is `false`:
 - In topic groups, **unbound topics** still require `@-mention` so casual topics
   never auto-provision Teams or flood the Dispatcher; bound topics (exact or
   inherited from a whole-group binding) aggregate per topic.
-- A Team bound to a `require_mention: false` group defaults its COT progress
-  cards to **off** until toggled with `/cot on`. Whenever a Team's COT cards are
-  **off** (default or via `/cot off`), explicit `@-mentioned` messages show an
-  automatic `Get` → `OnIt` reaction receipt (cleared on targeted reply — or on
-  a Team reply omitting `message_id` for settled `OnIt` and uncertain `Get`
-  receipts while keeping still-in-flight pre-admission `Get` intact — proven
-  non-turn submission, `/cot on`, or Team/session close),
-  while unmentioned batches stay reaction-free.
-  When enabled with `/cot on` (or for Teams with whole-group `trust_group: true`),
-  COT cards use an allowlisted public progress projection (opening status,
-  public tool labels with `Completed`/`Failed`, compaction/interrupt/token-usage
-  summaries, and automated notice labels) and never emit private reasoning, raw
-  tool arguments/results/summaries, raw assistant text, or raw error reasons.
+- A Team bound to a group with `trust_group: true` or effective
+  `require_mention: false` defaults its COT progress cards to **`off`** until
+  switched with `/cot on` or `/cot verbose`; newly created or ordinary Teams
+  without `trust_group` (and with `require_mention: true`), as well as the
+  Dispatcher, default to **`verbose`**. Whenever a Team's or Dispatcher's COT
+  mode is **`off`**, explicit `@-mentioned` group messages and direct messages
+  (`p2p`) show an automatic `Get` → `OnIt` reaction receipt (cleared on
+  targeted reply — or on a reply omitting `message_id` for settled `OnIt` and
+  uncertain `Get` receipts while keeping still-in-flight pre-admission `Get`
+  intact — proven non-turn submission, `/cot on`, `/cot verbose`, or
+  Team/session close), while unmentioned batches stay reaction-free.
+  In **`on`** mode, COT cards render an allowlisted brief progress projection
+  (opening status, public tool labels with `Completed`/`Failed`,
+  compaction/interrupt/token-usage summaries, and automated notice labels) and
+  never emit private reasoning, raw tool arguments/results/summaries, raw
+  assistant text, or raw error reasons. In **`verbose`** mode, COT cards render
+  full tool details, assistant text, turn-end failure reasons, and native
+  reasoning when channel `cot.reasoning` is enabled. Explicit `/cot` overrides
+  always take precedence over defaults (including on `trust_group: true` or
+  `require_mention: false` groups).
 - Peer bots, `/introduce`, and group slash commands (including `/cot`) continue
   to require their normal `@-mention` and sender-authorization rules.
 
@@ -182,7 +189,7 @@ these commands require the mention even if ordinary group messages do not.
 | `/help` | List the available commands and their usage. |
 | `/teams` | Show all running Teams on this Dispatcher, grouped by repository, with their bound conversations. |
 | `/bind <team_name>` | Bind the **whole group** to an existing open Team, even when issued inside a topic. Rejects unsupported flags or extra arguments (use `bind_channel` for `trust_group`/`require_mention`). |
-| `/cot [on\|off]` | Show or toggle Feishu COT progress cards for this conversation's bound Team only (default off when effective `require_mention` is `false`, on otherwise; `/cot on` renders allowlisted public progress only and never exposes private reasoning or raw tool payloads; final replies are unaffected). |
+| `/cot [off\|on\|verbose]` | Show or set Feishu COT progress card mode for this conversation's bound Team (or for the Dispatcher in DM / unbound groups): `off` (no COT cards; `@-mentions`/DMs use `Get`→`OnIt` reactions), `on` (brief allowlisted progress only), or `verbose` (full COT details; default for ordinary Teams and Dispatcher). Teams with `trust_group: true` or effective `require_mention: false` default to `off` until explicitly overridden; final replies are unaffected. |
 | `/stop` | Interrupt the agent directly answering this conversation: its TeamLeader or Dispatcher. TeamMates continue running. |
 | `/dissolve` | Close the Team bound to this conversation, subject to workspace cleanup checks. |
 

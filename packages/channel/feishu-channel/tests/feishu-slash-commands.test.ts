@@ -233,10 +233,10 @@ describe('Feishu slash command dispatch', () => {
   it('rejects unsupported flags and extra positional args on /bind and /cot without mutating state', async () => {
     const bindChannel =
       vi.fn<DispatchContext['bindingOperations']['bindChannel']>();
-    const setTeamCotEnabled =
-      vi.fn<NonNullable<DispatchContext['cotControl']>['setTeamCotEnabled']>();
-    const getTeamCotStatus =
-      vi.fn<NonNullable<DispatchContext['cotControl']>['getTeamCotStatus']>();
+    const setCotMode =
+      vi.fn<NonNullable<DispatchContext['cotControl']>['setCotMode']>();
+    const getCotStatus =
+      vi.fn<NonNullable<DispatchContext['cotControl']>['getCotStatus']>();
     const boundPlan = {
       kind: 'bound' as const,
       teamName: 'alpha',
@@ -287,13 +287,13 @@ describe('Feishu slash command dispatch', () => {
           plan: boundPlan,
           bindings: [],
           invoke: async () => ({}),
-          cotControl: { getTeamCotStatus, setTeamCotEnabled },
+          cotControl: { getCotStatus, setCotMode },
         },
         trailing,
       );
       expect(reply).toEqual({
         kind: 'text',
-        text: 'Unsupported options for /cot. Usage: /cot [on|off]',
+        text: 'Unsupported options for /cot. Usage: /cot [off|on|verbose]',
       });
     }
     const extraCotReply = await dispatch(
@@ -302,16 +302,16 @@ describe('Feishu slash command dispatch', () => {
         plan: boundPlan,
         bindings: [],
         invoke: async () => ({}),
-        cotControl: { getTeamCotStatus, setTeamCotEnabled },
+        cotControl: { getCotStatus, setCotMode },
       },
       'on extra',
     );
     expect(extraCotReply).toEqual({
       kind: 'text',
-      text: 'Usage: /cot [on|off]',
+      text: 'Usage: /cot [off|on|verbose]',
     });
-    expect(setTeamCotEnabled).not.toHaveBeenCalled();
-    expect(getTeamCotStatus).not.toHaveBeenCalled();
+    expect(setCotMode).not.toHaveBeenCalled();
+    expect(getCotStatus).not.toHaveBeenCalled();
   });
 
   it('lists every command with its English usage and summary', async () => {
@@ -324,7 +324,7 @@ describe('Feishu slash command dispatch', () => {
     });
     const expected: Record<FeishuSlashCommandName, string> = {
       bind: '- `/bind <team_name>` — Route this group to a Team.',
-      cot: '- `/cot [on|off]` — Show or toggle COT progress cards for this Team.',
+      cot: '- `/cot [off|on|verbose]` — Show or set COT progress card mode (off, on, or verbose) for this Team or Dispatcher.',
       dissolve: "- `/dissolve` — Dissolve this conversation's bound Team.",
       help: '- `/help` — Show this list.',
       stop: '- `/stop` — Interrupt the current turn in this conversation.',
@@ -339,19 +339,32 @@ describe('Feishu slash command dispatch', () => {
     }
   });
 
-  it('handles /cot status, on, off, default-off explanation, invalid args, and unbound conversations', async () => {
-    const getTeamCotStatus =
-      vi.fn<NonNullable<DispatchContext['cotControl']>['getTeamCotStatus']>();
-    const setTeamCotEnabled =
-      vi.fn<NonNullable<DispatchContext['cotControl']>['setTeamCotEnabled']>();
-    const cotControl = { getTeamCotStatus, setTeamCotEnabled };
+  it('handles /cot status, off/on/verbose, default explanations, invalid args, Dispatcher conversations, and provision refusal', async () => {
+    const getCotStatus =
+      vi.fn<NonNullable<DispatchContext['cotControl']>['getCotStatus']>();
+    const setCotMode =
+      vi.fn<NonNullable<DispatchContext['cotControl']>['setCotMode']>();
+    const cotControl = { getCotStatus, setCotMode };
 
-    // Unbound conversation refuses without calling cotControl.
+    // Unprovisioned Collaboration Space topic refuses without calling cotControl.
     await expect(
       dispatch(
         'cot',
         {
-          plan: { kind: 'dispatcher', reason: 'no_binding' },
+          plan: {
+            kind: 'provision',
+            space: {
+              space_id: 'sp-1',
+              space_name: 'space-1',
+              container_chat_id: 'oc_sp',
+              display: null,
+              leader_agent_runtime: 'codex',
+              identity: null,
+              repo: null,
+              created_at: 1,
+              updated_at: 1,
+            },
+          },
           bindings: [],
           invoke: async () => ({}),
           cotControl,
@@ -362,16 +375,53 @@ describe('Feishu slash command dispatch', () => {
       kind: 'text',
       text: 'This conversation has no bound Team.',
     });
-    expect(setTeamCotEnabled).not.toHaveBeenCalled();
+    expect(setCotMode).not.toHaveBeenCalled();
+
+    // Dispatcher conversation (DM or unbound group) controls Dispatcher COT (`null`).
+    getCotStatus.mockResolvedValueOnce({ mode: 'verbose', source: 'default' });
+    await expect(
+      dispatch(
+        'cot',
+        {
+          plan: { kind: 'dispatcher', reason: 'not_bindable' },
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl,
+        },
+        '',
+      ),
+    ).resolves.toEqual({
+      kind: 'text',
+      text: 'COT mode for Dispatcher is currently verbose (default).',
+    });
+    expect(getCotStatus).toHaveBeenCalledWith(null);
+
+    setCotMode.mockResolvedValueOnce({ mode: 'on', changed: true });
+    await expect(
+      dispatch(
+        'cot',
+        {
+          plan: { kind: 'dispatcher', reason: 'no_binding' },
+          bindings: [],
+          invoke: async () => ({}),
+          cotControl,
+        },
+        'ON',
+      ),
+    ).resolves.toEqual({
+      kind: 'text',
+      text: 'COT mode for Dispatcher is now on.',
+    });
+    expect(setCotMode).toHaveBeenCalledWith(null, 'on');
 
     const boundPlan = {
       kind: 'bound' as const,
       teamName: 'alpha',
       matched: chatTarget('oc_a', 'group'),
     };
-    getTeamCotStatus.mockResolvedValueOnce({
-      enabled: false,
-      source: 'default_no_mention',
+    getCotStatus.mockResolvedValueOnce({
+      mode: 'off',
+      source: 'default_off',
     });
     await expect(
       dispatch(
@@ -386,10 +436,10 @@ describe('Feishu slash command dispatch', () => {
       ),
     ).resolves.toEqual({
       kind: 'text',
-      text: 'COT cards for Team "alpha" are currently off (default when require_mention is false; use /cot on to enable).',
+      text: 'COT mode for Team "alpha" is currently off (default when trust_group is true or require_mention is false; use /cot on or /cot verbose to enable).',
     });
 
-    setTeamCotEnabled.mockResolvedValueOnce({ enabled: false, changed: true });
+    setCotMode.mockResolvedValueOnce({ mode: 'off', changed: true });
     await expect(
       dispatch(
         'cot',
@@ -403,10 +453,10 @@ describe('Feishu slash command dispatch', () => {
       ),
     ).resolves.toEqual({
       kind: 'text',
-      text: 'COT cards for Team "alpha" are now off.',
+      text: 'COT mode for Team "alpha" is now off.',
     });
 
-    setTeamCotEnabled.mockResolvedValueOnce({ enabled: false, changed: false });
+    setCotMode.mockResolvedValueOnce({ mode: 'off', changed: false });
     await expect(
       dispatch(
         'cot',
@@ -420,14 +470,10 @@ describe('Feishu slash command dispatch', () => {
       ),
     ).resolves.toEqual({
       kind: 'text',
-      text: 'COT cards for Team "alpha" are already off.',
+      text: 'COT mode for Team "alpha" is already off.',
     });
 
-    setTeamCotEnabled.mockResolvedValueOnce({
-      enabled: true,
-      changed: true,
-      modeChangedOnly: true,
-    });
+    setCotMode.mockResolvedValueOnce({ mode: 'verbose', changed: true });
     await expect(
       dispatch(
         'cot',
@@ -437,11 +483,11 @@ describe('Feishu slash command dispatch', () => {
           invoke: async () => ({}),
           cotControl,
         },
-        'on',
+        'VERBOSE',
       ),
     ).resolves.toEqual({
       kind: 'text',
-      text: 'COT cards for Team "alpha" are now on (public progress mode).',
+      text: 'COT mode for Team "alpha" is now verbose.',
     });
 
     await expect(
@@ -455,7 +501,7 @@ describe('Feishu slash command dispatch', () => {
         },
         'maybe',
       ),
-    ).resolves.toEqual({ kind: 'text', text: 'Usage: /cot [on|off]' });
+    ).resolves.toEqual({ kind: 'text', text: 'Usage: /cot [off|on|verbose]' });
   });
 
   it('targets a bound Team for stop and renders idle distinctly', async () => {

@@ -301,8 +301,7 @@ describe.each([LEADER, DISPATCHER])(
     });
 
     it('calls completeCot(error) after RUN_ERROR when a pending failed card is quarantined before flush', async () => {
-      if (recipient.teamName === null) return;
-      let mode: 'standard' | 'off' = 'standard';
+      let mode: 'verbose' | 'off' = 'verbose';
       const cot = createFakeCotClient();
       const adapter = new FeishuCotAdapter({
         dispatcherId: 'disp-cot',
@@ -311,7 +310,7 @@ describe.each([LEADER, DISPATCHER])(
         cotClient: cot,
         lifecycle: createFeishuLifecycle(),
         cotReasoning: false,
-        teamCotMode: () => mode,
+        cotMode: () => mode,
       });
       submitInbound(adapter, recipient, 'turn-1', anchorAt('oc_home', 'om_1'));
       await settle();
@@ -334,6 +333,240 @@ describe.each([LEADER, DISPATCHER])(
           eventsBeforeComplete: card.events.length,
         },
       ]);
+      await closeWithin(adapter);
+    });
+
+    it('invalidates detached creating cards across policy flips and retires rejected anchors after on->verbose switch', async () => {
+      let mode: 'verbose' | 'on' | 'off' = 'verbose';
+      const cot = createFakeCotClient();
+      const adapter = new FeishuCotAdapter({
+        dispatcherId: 'disp-cot',
+        channelId: 'chan-cot',
+        log: silentLog,
+        cotClient: cot,
+        lifecycle: createFeishuLifecycle(),
+        cotReasoning: false,
+        cotMode: () => mode,
+      });
+
+      // 1. Stall createCot on card 1, enqueue verbose text, replace anchor with
+      //    a second inbound (detaching card 1), flip verbose -> on -> verbose,
+      //    then release createCot -> card 1 must NOT flush queued verbose text.
+      let releaseFirstCreate!: () => void;
+      let markFirstEntered!: () => void;
+      const firstEntered = new Promise<void>((resolve) => {
+        markFirstEntered = resolve;
+      });
+      const origCreate = cot.createCot.bind(cot);
+      let stalled = false;
+      const createSpy = vi
+        .spyOn(cot, 'createCot')
+        .mockImplementation(async (req) => {
+          if (!stalled) {
+            stalled = true;
+            markFirstEntered();
+            await new Promise<void>((resolve) => {
+              releaseFirstCreate = resolve;
+            });
+          }
+          return origCreate(req);
+        });
+      submitInbound(adapter, recipient, 'turn-1', anchorAt('oc_home', 'om_1'));
+      await firstEntered;
+      adapter.handle(message(recipient, 'SYNTH_DETACHED_VERBOSE_LEAK'));
+      submitInbound(adapter, recipient, 'turn-2', anchorAt('oc_home', 'om_2'));
+      mode = 'on';
+      adapter.onCotModeChanged(recipient.teamName);
+      mode = 'verbose';
+      adapter.onCotModeChanged(recipient.teamName);
+      createSpy.mockRestore();
+      releaseFirstCreate();
+      await settle();
+
+      const card1 = cot.cards.find((c) => c.originMessageId === 'om_1');
+      expect(card1).toBeDefined();
+      expect(JSON.stringify(card1!.events)).not.toContain(
+        'SYNTH_DETACHED_VERBOSE_LEAK',
+      );
+      expect(cotTerminal(card1!)).toBe('done');
+
+      // 2. For a TeamLeader, releasing the route of a detached creating card
+      //    after anchor moved to another chat must permanently quarantine it
+      //    even if `team.state(running)` or `onRouteClaimed` lands before
+      //    `createCot` resolves, while releasing an unrelated route leaves a
+      //    detached valid card untouched.
+      if (recipient.teamName !== null) {
+        let releaseRouteCreate!: () => void;
+        let markRouteEntered!: () => void;
+        const routeEntered = new Promise<void>((resolve) => {
+          markRouteEntered = resolve;
+        });
+        let stalledRoute = false;
+        const routeSpy = vi
+          .spyOn(cot, 'createCot')
+          .mockImplementation(async (req) => {
+            if (!stalledRoute) {
+              stalledRoute = true;
+              markRouteEntered();
+              await new Promise<void>((resolve) => {
+                releaseRouteCreate = resolve;
+              });
+            }
+            return origCreate(req);
+          });
+        submitInbound(
+          adapter,
+          recipient,
+          'turn-route-1',
+          anchorAt('oc_released', 'om_rel_1'),
+        );
+        await routeEntered;
+        adapter.handle(message(recipient, 'SYNTH_DETACHED_ROUTE_LEAK'));
+        submitInbound(
+          adapter,
+          recipient,
+          'turn-route-2',
+          anchorAt('oc_other', 'om_other_1'),
+        );
+        adapter.onRouteReleased({
+          teamName: recipient.teamName,
+          target: chatTarget('oc_released', 'group'),
+        });
+        // Neither a normal running state event nor reclaiming the route may revive the detached card.
+        adapter.handle(
+          teamState(recipient.teamName, recipient.teammateName, 'running'),
+        );
+        adapter.onRouteClaimed({
+          teamName: recipient.teamName,
+          target: chatTarget('oc_released', 'group'),
+        });
+        routeSpy.mockRestore();
+        releaseRouteCreate();
+        await settle();
+
+        const relCard = cot.cards.find((c) => c.originMessageId === 'om_rel_1');
+        expect(relCard).toBeDefined();
+        expect(JSON.stringify(relCard!.events)).not.toContain(
+          'SYNTH_DETACHED_ROUTE_LEAK',
+        );
+        expect(cotTerminal(relCard!)).toBe('done');
+
+        // Releasing an unrelated route B must NOT drop a valid detached card A.
+        let releaseKeepCreate!: () => void;
+        let markKeepEntered!: () => void;
+        const keepEntered = new Promise<void>((resolve) => {
+          markKeepEntered = resolve;
+        });
+        let stalledKeep = false;
+        const keepSpy = vi
+          .spyOn(cot, 'createCot')
+          .mockImplementation(async (req) => {
+            if (!stalledKeep) {
+              stalledKeep = true;
+              markKeepEntered();
+              await new Promise<void>((resolve) => {
+                releaseKeepCreate = resolve;
+              });
+            }
+            return origCreate(req);
+          });
+        submitInbound(
+          adapter,
+          recipient,
+          'turn-keep-a',
+          anchorAt('oc_keep_a', 'om_keep_a'),
+        );
+        await keepEntered;
+        adapter.handle(message(recipient, 'SYNTH_KEEP_VALID_DETACHED'));
+        submitInbound(
+          adapter,
+          recipient,
+          'turn-keep-b',
+          anchorAt('oc_drop_b', 'om_drop_b'),
+        );
+        adapter.onRouteReleased({
+          teamName: recipient.teamName,
+          target: chatTarget('oc_drop_b', 'group'),
+        });
+        keepSpy.mockRestore();
+        releaseKeepCreate();
+        await settle();
+
+        const keepCard = cot.cards.find(
+          (c) => c.originMessageId === 'om_keep_a',
+        );
+        expect(keepCard).toBeDefined();
+        expect(JSON.stringify(keepCard!.events)).toContain(
+          'SYNTH_KEEP_VALID_DETACHED',
+        );
+      }
+
+      // 3. Repeating an unchanged mode (`/cot verbose` while already verbose)
+      //    must NOT drop queued failure reasons on a detached finishing card.
+      {
+        mode = 'verbose';
+        let releaseFailCreate!: () => void;
+        let markFailEntered!: () => void;
+        const failEntered = new Promise<void>((resolve) => {
+          markFailEntered = resolve;
+        });
+        let stalledFail = false;
+        const failSpy = vi
+          .spyOn(cot, 'createCot')
+          .mockImplementation(async (req) => {
+            if (!stalledFail) {
+              stalledFail = true;
+              markFailEntered();
+              await new Promise<void>((resolve) => {
+                releaseFailCreate = resolve;
+              });
+            }
+            return origCreate(req);
+          });
+        submitInbound(
+          adapter,
+          recipient,
+          'turn-fail-noop',
+          anchorAt('oc_home', 'om_fail_noop'),
+        );
+        await failEntered;
+        adapter.handle(
+          nativeEnd(recipient, 'failed', 'SYNTH_PRESERVED_FAILURE_REASON'),
+        );
+        // No-op mode reconciliation while detached failed card is still creating.
+        adapter.onCotModeChanged(recipient.teamName);
+        failSpy.mockRestore();
+        releaseFailCreate();
+        await settle();
+
+        const failCard = cot.cards.find(
+          (c) => c.originMessageId === 'om_fail_noop',
+        );
+        expect(failCard).toBeDefined();
+        expect(cotTerminal(failCard!)).toBe('error');
+        expect(JSON.stringify(failCard!.events)).toContain(
+          'SYNTH_PRESERVED_FAILURE_REASON',
+        );
+      }
+
+      // 4. Switching on -> verbose while a submission is pending must still
+      //    let `retire()` clear the rejected anchor so later activity opens nothing.
+      mode = 'on';
+      adapter.onCotModeChanged(recipient.teamName);
+      const pending = adapter.beginInboundSubmission({
+        teamName: recipient.teamName,
+        anchor: anchorAt('oc_home', 'om_rejected'),
+        sourceId: 'turn-rejected',
+      });
+      expect(pending).not.toBeNull();
+      mode = 'verbose';
+      adapter.onCotModeChanged(recipient.teamName);
+      pending!.retire();
+      const cardsBeforeLateActivity = cot.cards.length;
+      adapter.handle(message(recipient, 'SYNTH_AFTER_RETIRED_ANCHOR'));
+      await settle();
+      expect(cot.cards).toHaveLength(cardsBeforeLateActivity);
+
       await closeWithin(adapter);
     });
 

@@ -30,6 +30,7 @@ import {
   outboxAdmits,
 } from './bytes.js';
 import type { FeishuCotTerminal } from './card.js';
+import type { FeishuCotMode } from '../routing/document.js';
 import { sameTarget, targetKey, type FeishuTarget } from '../routing/target.js';
 
 const IDENTITY_KEY_SEPARATOR = '\0';
@@ -209,16 +210,16 @@ export class CotOutbox {
  */
 export type CotOpenReasoningParts = Map<string, string>;
 
-export type CotPresentationMode = 'public_progress' | 'standard';
+export type CotPresentationMode = Exclude<FeishuCotMode, 'off'>;
 
 export interface CotPresentation {
   readonly id: string;
   readonly chatId: string;
   readonly originMessageId: string;
+  /** Visible anchor (target + serving route) this card was created for. */
+  readonly anchor: VisibleMessageAnchor;
   /** Immutable display mode committed when this card opened. */
   readonly mode: CotPresentationMode;
-  /** Recipient state generation when this presentation was created. */
-  readonly generation: number;
   phase: 'creating' | 'writing';
   cotId: string | null;
   messageId: string | null;
@@ -227,7 +228,7 @@ export interface CotPresentation {
   /** When this presentation's last append call started; null before the first. */
   lastAppendStartedAt: number | null;
   terminalIntent: FeishuCotTerminal | null;
-  /** True once mode/owner/trust changed; queued content events must be discarded. */
+  /** True once mode/owner/route changed; queued content events must be discarded. */
   quarantined: boolean;
   flushQueued: boolean;
   closed: boolean;
@@ -237,14 +238,13 @@ export function createCotPresentation(input: {
   id: string;
   anchor: VisibleMessageAnchor;
   mode: CotPresentationMode;
-  generation: number;
 }): CotPresentation {
   return {
     id: input.id,
     chatId: input.anchor.chatId,
     originMessageId: input.anchor.messageId,
+    anchor: input.anchor,
     mode: input.mode,
-    generation: input.generation,
     phase: 'creating',
     cotId: null,
     messageId: null,
@@ -276,6 +276,8 @@ export class CotState {
   generation = 0;
   anchor: VisibleMessageAnchor | null = null;
   active: CotPresentation | null = null;
+  /** Detached presentations still draining through `CotCardWriter`. */
+  readonly detached = new Set<CotPresentation>();
   readonly openCalls = new Map<string, { readonly generation: number }>();
   tail: Promise<void> = Promise.resolve();
   inFlight = 0;
@@ -300,9 +302,21 @@ export class CotState {
       this.inFlight === 0 &&
       this.active === null &&
       this.anchor === null &&
-      this.openCalls.size === 0
+      this.openCalls.size === 0 &&
+      this.detached.size === 0
     );
   }
+}
+
+/** Whether `anchor` belongs to a released visible target or serving route. */
+export function matchesReleasedTarget(
+  anchor: VisibleMessageAnchor,
+  target: FeishuTarget,
+): boolean {
+  return (
+    sameTarget(anchor.target, target) ||
+    (anchor.servingTarget !== null && sameTarget(anchor.servingTarget, target))
+  );
 }
 
 interface LeaderTargetFence {
@@ -369,9 +383,7 @@ export class LeaderLifecycleFence {
       this.rememberTarget(key, input.target);
       if (
         state.anchor !== null &&
-        (sameTarget(state.anchor.target, input.target) ||
-          (state.anchor.servingTarget !== null &&
-            sameTarget(state.anchor.servingTarget, input.target)))
+        matchesReleasedTarget(state.anchor, input.target)
       ) {
         interrupt(key, state);
       }

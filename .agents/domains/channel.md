@@ -1891,23 +1891,32 @@ once and injects into each conversation projection as a value. Card I/O has a
 The whole path is display-only and fail-open. Projection publisher, sanitizer,
 identity, and logger failures cannot change runtime admission, settlement,
 completion delivery, or retention cleanup. Card transport failures abandon only
-the presentation. When COT cards are enabled, no automatic inbound reaction is
-added; when a Team's effective COT mode is `off` (explicit `/cot off` or
-default-off under `require_mention: false`), explicit `@-mentioned` group
-messages use a fail-open, non-blocking `Get` → `OnIt` add-then-cancel reaction
-receipt (`FeishuInboundReactions`, using optional `removeReaction` on
-`FeishuTransport`), cleared on outbound reply (targeted `message_id` with
-reply-wins latch, or a Team reply/card omitting `message_id` — including
-Collaboration Space replies rewritten to `root_message_id` — which clears
-settled `OnIt` and uncertain `Get` receipts in that chat while preserving
-still-in-flight pre-admission `Get` receipts), proven non-turn submission
-(`abortMessage` on `rejected`, `failed`, `stopped`, `duplicate`, `appended`, or
-shutdown without latching retries; `ambiguous`, non-shutdown `error`, and thrown
-submit exceptions keep `Get` visible as settled-uncertain until cleared),
-Team close, `/cot on`, or session teardown. Standing reminders stay unchanged,
-Core's 4-kind event catalog stays unchanged, and unmentioned batches remain
-reaction-free. The deliberate model-facing `react` tool and `addReaction`
-transport surface remain.
+the presentation. Per-recipient COT display uses one unified 3-state mode
+`FeishuCotMode = 'off' | 'on' | 'verbose'` keyed by `teamName: string | null`
+(Team name or `null` for the Dispatcher, persisted in
+`FeishuRoutingDocument.cot_preferences` and `dispatcher_cot_mode`; legacy V1
+boolean `cot_preferences` read as `true -> 'on'`, `false -> 'off'`). Without an
+explicit `/cot` preference, Teams owning any binding with `trust_group === true`
+or effective `require_mention === false` default to `off`, while ordinary Teams
+and the Dispatcher default to `verbose`; explicit `/cot off|on|verbose` always
+takes precedence. `on` renders the allowlisted brief progress projection and
+`verbose` renders full COT details (including `cot.reasoning` when enabled).
+When COT cards are enabled (`on` or `verbose`), no automatic inbound reaction is
+added; when a recipient's effective COT mode is `off`, explicit `@-mentioned`
+group messages and direct messages (`p2p`) use a fail-open, non-blocking
+`Get` → `OnIt` add-then-cancel reaction receipt (`FeishuInboundReactions`, using
+optional `removeReaction` on `FeishuTransport`), cleared on outbound reply
+(targeted `message_id` with reply-wins latch, or a reply/card omitting
+`message_id` — including Collaboration Space replies rewritten to
+`root_message_id` — which clears settled `OnIt` and uncertain `Get` receipts in
+that chat while preserving still-in-flight pre-admission `Get` receipts), proven
+non-turn submission (`abortMessage` on `rejected`, `failed`, `stopped`,
+`duplicate`, `appended`, or shutdown without latching retries; `ambiguous`,
+non-shutdown `error`, and thrown submit exceptions keep `Get` visible as
+settled-uncertain until cleared), Team close, `/cot on`, `/cot verbose`, or
+session teardown. Standing reminders stay unchanged, Core's 4-kind event catalog
+stays unchanged, and unmentioned batches remain reaction-free. The deliberate
+model-facing `react` tool and `addReaction` transport surface remain.
 
 Source:
 

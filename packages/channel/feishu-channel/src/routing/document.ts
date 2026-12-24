@@ -24,6 +24,23 @@ import type { FeishuTargetKind } from './target.js';
 
 export const FEISHU_ROUTING_DOCUMENT_VERSION = 1;
 
+/**
+ * Per-recipient Feishu COT display mode:
+ * - `off`: suppress COT cards completely (explicit `@`-mentions and DMs use
+ *   reaction receipts).
+ * - `on`: brief allowlisted progress card (opening status, automated notices,
+ *   public tool action labels with `Completed`/`Failed`, compaction/interrupt/
+ *   token-usage summaries; omits private reasoning, raw assistant text, raw
+ *   inputs, raw tool payloads/results, and raw turn-end reasons).
+ * - `verbose`: full COT rendering (tool details, assistant text, input echo,
+ *   turn-end reasons, and native reasoning when channel `cot.reasoning` is on).
+ */
+export type FeishuCotMode = 'off' | 'on' | 'verbose';
+
+export function isFeishuCotMode(value: unknown): value is FeishuCotMode {
+  return value === 'off' || value === 'on' || value === 'verbose';
+}
+
 export interface FeishuTargetRecord {
   kind: FeishuTargetKind;
   chat_id: string;
@@ -126,8 +143,10 @@ export interface FeishuRoutingDocument {
   bindings: FeishuBindingRecord[];
   spaces: FeishuSpaceRecord[];
   subscriptions: FeishuDocSubscriptionRecord[];
-  /** Optional explicit per-Team COT overrides (`true` = on, `false` = off). Omitted on disk when empty. */
-  cot_preferences?: Record<string, boolean>;
+  /** Optional explicit per-Team COT mode overrides. Omitted on disk when empty. */
+  cot_preferences?: Record<string, FeishuCotMode>;
+  /** Optional explicit Dispatcher COT mode override. Omitted on disk when unset. */
+  dispatcher_cot_mode?: FeishuCotMode;
   updated_at: number;
 }
 

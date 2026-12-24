@@ -92,7 +92,7 @@ export interface FeishuBindingOperationsOptions {
     FeishuAccess,
     | 'assertGroupAccessPatchAllowed'
     | 'groupAccessSnapshot'
-    | 'groupRequireMentionIfLoaded'
+    | 'groupRequireMention'
   >;
   readonly defaultUnmentionedCooldownMs?: number | undefined;
   readonly onRouteChanged?: (chatId: string) => void;
@@ -216,8 +216,7 @@ export class FeishuBindingOperations {
     });
     const committedOverrides =
       target.kind === 'group'
-        ? (binding.groupAccessTransition?.next ??
-          this.opts.routing.groupAccessForChat(target.chatId))
+        ? this.opts.routing.groupAccessForChat(target.chatId)
         : {};
     const groupAccessSnapshot =
       input.groupAccess !== undefined && this.opts.access !== undefined
@@ -226,34 +225,22 @@ export class FeishuBindingOperations {
             committedOverrides,
           )
         : undefined;
-    const effectiveRequireMention =
-      groupAccessSnapshot?.effective_require_mention ??
-      committedOverrides.requireMention ??
-      this.opts.access?.groupRequireMentionIfLoaded() ??
-      true;
-    if (target.kind === 'group') {
-      if (
-        !effectiveRequireMention &&
-        this.opts.routing.cotPreference(input.teamName) === undefined
-      ) {
-        this.opts.cot.onCotPolicyChanged({
-          teamName: input.teamName,
-          retireAnchor: true,
-        });
-      }
-      if (binding.groupAccessTransition !== undefined) {
-        this.opts.cot.onCotPolicyChanged({
-          chatId: target.chatId,
-          retireAnchor:
-            binding.groupAccessTransition.previous.trustGroup === true,
-        });
-      }
+    // Warm `access.json` on a cold session so global `group.require_mention`
+    // is known before reconciling COT or offering the bind card as an anchor
+    // (exact-topic binds inherit global `group.require_mention` too).
+    await this.opts.access?.groupRequireMention().catch(() => undefined);
+    this.opts.cot.onCotModeChanged(input.teamName);
+    if (
+      binding.previousTeamName !== null &&
+      binding.previousTeamName !== input.teamName
+    ) {
+      this.opts.cot.onCotModeChanged(binding.previousTeamName);
     }
     const defaultCooldownMs =
       this.opts.defaultUnmentionedCooldownMs ?? DEFAULT_UNMENTIONED_COOLDOWN_MS;
     const routeOrAccessChanged =
       binding.previousTeamName !== input.teamName ||
-      binding.groupAccessTransition !== undefined;
+      binding.groupAccessChanged === true;
     if (routeOrAccessChanged) {
       this.opts.onRouteChanged?.(target.chatId);
     } else if (
@@ -305,9 +292,7 @@ export class FeishuBindingOperations {
     const { teamName, display } = removed;
     this.opts.onRouteChanged?.(target.chatId);
     this.opts.cot.onRouteReleased({ teamName, target });
-    if (target.kind === 'group') {
-      this.opts.cot.onCotPolicyChanged({ chatId: target.chatId });
-    }
+    this.opts.cot.onCotModeChanged(teamName);
     // Retire the removed route's presentation, then allow new submissions
     // through the committed fallback, even when it serves the same Team.
     if (removed.nextServingTeamName !== null) {

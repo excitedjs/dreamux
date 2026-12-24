@@ -34,7 +34,9 @@ import { isValidUnmentionedCooldownMs } from '../inbound/unmentioned-batcher.js'
 import {
   FEISHU_ROUTING_DOCUMENT_VERSION,
   emptyRoutingDocument,
+  isFeishuCotMode,
   type FeishuBindingRecord,
+  type FeishuCotMode,
   type FeishuRoutingDocument,
   type FeishuSpaceRecord,
 } from './document.js';
@@ -183,6 +185,10 @@ function validated(
     document.cot_preferences,
     path,
   );
+  const dispatcherCotMode = validatedDispatcherCotMode(
+    document.dispatcher_cot_mode,
+    path,
+  );
   return {
     version: FEISHU_ROUTING_DOCUMENT_VERSION,
     dispatcher_id: opts.dispatcherId,
@@ -192,6 +198,9 @@ function validated(
     subscriptions: document.subscriptions ?? [],
     ...(cotPreferences !== undefined
       ? { cot_preferences: cotPreferences }
+      : {}),
+    ...(dispatcherCotMode !== undefined
+      ? { dispatcher_cot_mode: dispatcherCotMode }
       : {}),
     updated_at:
       typeof document.updated_at === 'number'
@@ -203,23 +212,46 @@ function validated(
 function validatedCotPreferences(
   raw: unknown,
   path: string,
-): Record<string, boolean> | undefined {
+): Record<string, FeishuCotMode> | undefined {
   if (raw === undefined) return undefined;
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(
       `${path}: routing state cot_preferences must be an object. ${INCOMPATIBLE}`,
     );
   }
-  const entries: Array<[string, boolean]> = [];
+  const entries: Array<[string, FeishuCotMode]> = [];
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (key === '' || typeof value !== 'boolean') {
+    if (key === '') {
       throw new Error(
         `${path}: routing state cot_preferences is malformed. ${INCOMPATIBLE}`,
       );
     }
-    entries.push([key, value]);
+    if (isFeishuCotMode(value)) {
+      entries.push([key, value]);
+    } else if (typeof value === 'boolean') {
+      // Backward compatibility for V1 files written with boolean preferences
+      // (`true` previously rendered brief/public progress, `false` was off).
+      entries.push([key, value ? 'on' : 'off']);
+    } else {
+      throw new Error(
+        `${path}: routing state cot_preferences is malformed. ${INCOMPATIBLE}`,
+      );
+    }
   }
   return entries.length === 0 ? undefined : Object.fromEntries(entries);
+}
+
+function validatedDispatcherCotMode(
+  raw: unknown,
+  path: string,
+): FeishuCotMode | undefined {
+  if (raw === undefined) return undefined;
+  if (!isFeishuCotMode(raw)) {
+    throw new Error(
+      `${path}: routing state dispatcher_cot_mode is malformed. ${INCOMPATIBLE}`,
+    );
+  }
+  return raw;
 }
 
 /**
