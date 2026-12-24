@@ -246,17 +246,17 @@ function teammateToolRecords(scope: OwnerMcpScope): McpToolRecord[] {
         'and not editable through send.',
     },
   };
-  if (callerKind === 'dispatcher') {
-    spawnProperties['repo'] = {
-      ...REPO_REQUEST_SCHEMA,
-      description:
-        "Where the TeamMate works; omit for the dispatcher's workspace default: a fresh per-TeamMate directory, or the dispatcher's own directory when workspace isolation is disabled.",
-    };
-  }
+  spawnProperties['repo'] = {
+    ...REPO_REQUEST_SCHEMA,
+    description:
+      callerKind === 'dispatcher'
+        ? "Where the TeamMate works; omit for the dispatcher's workspace default: a fresh per-TeamMate directory, or the dispatcher's own directory when workspace isolation is disabled."
+        : "Where the TeamMate works; omit to share this Team's workspace, or pass { mode: reuse-cwd | managed, path?, base_ref?, branch?, cleanup? } to choose a directory or create an isolated managed git worktree (under managed, omitting path uses this Team's repository and defaults base_ref to this Team's current HEAD).",
+  };
   const spawnDescription =
     callerKind === 'dispatcher'
       ? `${handOffSkillPointer}Start a resumable TeamMate agent managed by this dispatcher and submit its first turn. name_prefix is the requested label; spawn RETURNS the concrete, never-reused name that all later send/status/last/close MUST use. Use get_capabilities.agent_runtimes[].id as agent_runtime. intent is required: it is the durable recovery subject. repo is optional: omit it to let Dreamux allocate the work directory by the dispatcher's workspace policy (a fresh per-TeamMate directory, or the dispatcher's own directory when workspace isolation is disabled), or pass { mode: reuse-cwd | managed, path?, base_ref?, branch?, cleanup? } to choose an existing path or create a managed git worktree. Returns a receipt at once; the completion is pushed later as a new message.`
-      : "Start a resumable Dreamux TeamMate in this Team's shared workspace and submit its first turn; returns its concrete name for later calls. This creates an independent runtime session through Dreamux; native subagent tools are a separate mechanism. Returns a receipt at once; the completion is pushed later as a new message.";
+      : "Start a resumable Dreamux TeamMate and submit its first turn; returns its concrete name for later calls. Omit repo to share this Team's workspace, or pass repo ({ mode: reuse-cwd | managed, path?, base_ref?, branch?, cleanup? }) to run in another directory or create an isolated managed git worktree (omitting path under managed uses this Team's repository and defaults base_ref to this Team's current HEAD). This creates an independent runtime session through Dreamux; native subagent tools are a separate mechanism. Returns a receipt at once; the completion is pushed later as a new message.";
   const sendDescription =
     callerKind === 'dispatcher'
       ? `${handOffSkillPointer}Send a turn to a TeamMate agent; reopens a closed one from the runtime-native session recorded on it (interpreted by its agent_runtime) first. Pass intent to update the recorded recovery subject before the turn. Returns a receipt at once; the completion is pushed later as a new message.`
@@ -311,7 +311,7 @@ function teammateToolRecords(scope: OwnerMcpScope): McpToolRecord[] {
     {
       descriptor: tool(
         'close',
-        'Close a named TeamMate agent and retain its history; send reopens it later. note is required: it records why a recoverable session was stopped.',
+        "Close a named TeamMate agent and retain its history; send reopens it later. Under cleanup: delete-on-close, closing cleans up that TeamMate's managed worktree (removing it when tracked-clean, which also deletes gitignored local files such as .env or build outputs as disposable; branches and commits are never deleted), so only call close once you are sure that TeamMate is no longer needed. note is required: it records why a recoverable session was stopped.",
         {
           name: {
             type: 'string',
@@ -517,26 +517,31 @@ async function spawn(
 ): Promise<McpToolSuccess> {
   const request = agentSpawnRequest(args);
   const reminder = taskReminderForCaller(scope.kind);
+  const requestedRepo = repoWorktree(repoRequest(args, 'repo'));
   let result: AgentEntitySpawnResult;
   if (scope.kind === 'team_leader') {
-    // A Team TeamMate always inherits the Team's shared workspace, which is why
-    // the leader catalog does not advertise `repo` at all.
     const members = await teammates(scope);
+    const worktree: TeamMateWorktreeRequest | null =
+      requestedRepo?.worktree ?? null;
     result = await members.spawn({
       name: request.name,
       prompt: request.prompt,
       intent: request.intent,
       reminder,
+      ...(requestedRepo?.cwd != null ? { cwd: requestedRepo.cwd } : {}),
       ...(request.agentRuntime !== null
         ? { agentRuntime: request.agentRuntime }
         : {}),
       ...(request.identity !== null ? { identity: request.identity } : {}),
+      ...(worktree !== null ? { worktree } : {}),
     });
   } else {
-    const repo = repoWorktree(repoRequest(args, 'repo'));
     const cwd =
-      repo === null ? null : (repo.cwd ?? (await scope.dispatcher.workspace()));
-    const worktree: TeamMateWorktreeRequest | null = repo?.worktree ?? null;
+      requestedRepo === null
+        ? null
+        : (requestedRepo.cwd ?? (await scope.dispatcher.workspace()));
+    const worktree: TeamMateWorktreeRequest | null =
+      requestedRepo?.worktree ?? null;
     result = await scope.dispatcher.teammates.spawn({
       name: request.name,
       prompt: request.prompt,
@@ -550,11 +555,12 @@ async function spawn(
       ...(worktree !== null ? { worktree } : {}),
     });
   }
-  // A Dispatcher-spawned TeamMate owns a workspace the caller may have to
-  // inspect; a Team member inherits the Team's shared directory, already
+  // A Dispatcher-spawned TeamMate, or a Team member spawned with an explicit
+  // `repo`, owns or targets a workspace the caller may have to inspect; a Team
+  // member that omitted `repo` inherits the Team's shared directory, already
   // stated in its prompt, so repeating it here adds nothing.
   const repo =
-    scope.kind === 'dispatcher'
+    scope.kind === 'dispatcher' || requestedRepo !== null
       ? {
           path: result.teammate.repo.path,
           branch: result.teammate.repo.branch,

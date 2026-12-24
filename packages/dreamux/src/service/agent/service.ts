@@ -32,6 +32,7 @@ import {
   COMPLETION_SOURCE,
   triggerForSource,
 } from '../submission-sources.js';
+import { hasPendingManagedCleanup } from '../worktree/types.js';
 import type { AgentEntityLedgerKey } from './admission.js';
 import {
   asCompletionDeliveryResult,
@@ -127,6 +128,7 @@ export class AgentService {
   private resolveClosed!: (fact: TeammateClosedFact) => void;
   /** The runtime role this entity's owner derived; the display fact carries it. */
   private readonly role: TeammateRole;
+  private readonly shouldDeferWorktreeCleanup: (() => boolean) | undefined;
 
   constructor(
     private readonly deps: TeammateServiceDeps,
@@ -145,6 +147,7 @@ export class AgentService {
       this.events.emit('state', identity),
     );
     this.role = options.role;
+    this.shouldDeferWorktreeCleanup = options.shouldDeferWorktreeCleanup;
     this.nativeResultRecipient = options.nativeResultRecipient;
     this.closed = new Promise<TeammateClosedFact>((resolve) => {
       this.resolveClosed = resolve;
@@ -791,9 +794,28 @@ export class AgentService {
       await this.convergeRuntimeWork();
 
       const identity = this.current();
+      const deferCleanup = this.shouldDeferWorktreeCleanup?.() ?? false;
+      // Re-check durable closed status after converging runtime work: if a
+      // racing `send` reopen was cancelled before committing `starting`, keep
+      // the original `closed_at` and `close_note` untouched instead of
+      // overwriting closed history.
+      if (identity.status === 'closed' && identity.closed_at !== null) {
+        const shouldCleanupExisting =
+          !deferCleanup && hasPendingManagedCleanup(identity.worktree);
+        if (shouldCleanupExisting) {
+          const worktree = await this.deps.worktrees.cleanup(identity);
+          await this.state.update({ worktree });
+        }
+        this.phase = 'closed';
+        if (token === null) {
+          this.resolveClosed(
+            teammateClosedFact(this.current(), identity.closed_at),
+          );
+        }
+        return { teammate: this.status() };
+      }
       const shouldCleanup =
-        identity.worktree.mode === 'managed' &&
-        identity.worktree.cleanup === 'delete-on-close';
+        !deferCleanup && hasPendingManagedCleanup(identity.worktree);
       const worktree = shouldCleanup
         ? await this.deps.worktrees.cleanup(identity)
         : identity.worktree;

@@ -14,7 +14,11 @@ import {
   assertUniqueMcpServerNames,
   mcpServerDescriptor,
 } from '../../mcp/launch.js';
-import { reprepareDeletedManagedWorktree } from '../worktree/workspaces.js';
+import {
+  discardUnclaimedReopenCheckout,
+  reprepareDeletedManagedWorktree,
+} from '../worktree/workspaces.js';
+import type { TeamMateSharedWorkspace } from './types.js';
 import type {
   AgentRuntimeGenerationLease,
   AgentRuntimeStateStore,
@@ -80,6 +84,8 @@ export class RuntimeGeneration {
    * asking the runtime, which no longer answers questions about itself.
    */
   private continuity: AgentRuntimeStartOutcome['continuity'] | null = null;
+  /** Cancels any in-flight reopen worktree preparation when stopRuntime() runs. */
+  private startAbort: AbortController | null = null;
 
   constructor(
     private readonly deps: TeammateServiceDeps,
@@ -193,6 +199,13 @@ export class RuntimeGeneration {
    */
   async stopRuntime(): Promise<void> {
     this.stopGeneration += 1;
+    if (this.startAbort !== null && !this.startAbort.signal.aborted) {
+      this.startAbort.abort(
+        new Error(
+          `${agentRoleNoun(this.options.role, this.state.current().name)} stopped`,
+        ),
+      );
+    }
     const failures: unknown[] = [];
     const attempted = new Set<AgentRuntime>();
     try {
@@ -256,17 +269,43 @@ export class RuntimeGeneration {
         identity.worktree.mode === 'managed' &&
         identity.worktree.cleanup_state === 'deleted'
       ) {
-        identity = await this.state.update((current) =>
-          reprepareDeletedManagedWorktree({
-            config: this.deps.config.current(),
-            // Asked fresh, not a snapshot taken at construction: a sibling's
-            // managed worktree occupancy can change between construction
-            // and this reopen.
-            siblings: this.deps.siblings,
-            worktrees: this.deps.worktrees,
-            identity: current,
-          }),
-        );
+        const startAbort = new AbortController();
+        this.startAbort = startAbort;
+        if (stopGen !== this.stopGeneration) {
+          startAbort.abort(
+            new Error(
+              `${agentRoleNoun(this.options.role, identity.name)} stopped`,
+            ),
+          );
+        }
+        let prepared: TeamMateSharedWorkspace | null = null;
+        try {
+          identity = await this.state.update((current) =>
+            reprepareDeletedManagedWorktree({
+              config: this.deps.config.current(),
+              // Asked fresh, not a snapshot taken at construction: a sibling's
+              // managed worktree occupancy can change between construction
+              // and this reopen.
+              siblings: this.deps.siblings,
+              worktrees: this.deps.worktrees,
+              identity: current,
+              signal: startAbort.signal,
+              onPrepared: (workspace) => {
+                prepared = workspace;
+              },
+            }),
+          );
+        } catch (error) {
+          if (prepared !== null) {
+            await discardUnclaimedReopenCheckout({
+              currentIdentity: () => this.state.current(),
+              workspace: prepared,
+            });
+          }
+          throw error;
+        } finally {
+          if (this.startAbort === startAbort) this.startAbort = null;
+        }
       }
       identity = await this.state.update({
         status: 'starting',

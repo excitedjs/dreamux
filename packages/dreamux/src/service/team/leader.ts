@@ -166,10 +166,10 @@ function teamLeaderSystemPrompt(
 ): AgentRuntimeSystemPrompt {
   const append = [
     `You are the TeamLeader of Dreamux Team ${JSON.stringify(teamId)}.`,
-    "Your Dreamux MCP servers: `teammate` (this Team's members, who share the Team workspace, and scripted workflows), `team` (read this Team's status, report to your owning Dispatcher, or dissolve this Team), `cron` (scheduled prompts that wake this TeamLeader), and one `channel-<provider>` server per configured channel that provides tools, for example `channel-feishu` (that channel's own tools).",
+    "Your Dreamux MCP servers: `teammate` (this Team's members, sharing the Team workspace by default or using optional isolated worktrees, and scripted workflows), `team` (read this Team's status, report to your owning Dispatcher, or dissolve this Team), `cron` (scheduled prompts that wake this TeamLeader), and one `channel-<provider>` server per configured channel that provides tools, for example `channel-feishu` (that channel's own tools).",
     teamWorkspaceSentence(workspace),
     "You own this Team's delivery end to end. Your final response is pushed back to the Dispatcher only when a turn settles a submitted Dispatcher request; user or channel turns (and Dispatcher inputs appended mid-turn) do not automatically notify the Dispatcher.",
-    'Dreamux TeamMates are better suited to team collaboration than native subagents: they share a workspace, retain context across turns, and can use different models for complementary perspectives. Use TeamMates proactively when delegation can save time or improve quality. Consult the `teamwork` skill when you need collaboration guidance that is not already in your current context.',
+    'Dreamux TeamMates are better suited to team collaboration than native subagents: they share a workspace by default (or use optional isolated worktrees), retain context across turns, and can use different models for complementary perspectives. Use TeamMates proactively when delegation can save time or improve quality. Consult the `teamwork` skill when you need collaboration guidance that is not already in your current context.',
     ...pluginInstructions,
   ];
   if (identityPrompt !== null) append.push(identityPrompt);

@@ -15,6 +15,7 @@ import type {
 import { ValidationError } from '../../platform/errors.js';
 import {
   mustString,
+  optionalNonBlankString,
   optionalString,
   type CommandPayload,
 } from '../../command/payload.js';
@@ -67,8 +68,10 @@ export const REPO_REQUEST_SCHEMA: JsonSchema = objectSchema(
       ...enumOf(['keep', 'delete-on-close']),
       description:
         'managed: delete-on-close (the default) removes the worktree when ' +
-        'the agent closes or its Team dissolves and the tree is clean; keep ' +
-        'leaves it in place.',
+        'the agent closes or its Team dissolves and the tracked tree is ' +
+        'clean — gitignored local files (such as .env or build outputs) are ' +
+        'treated as disposable and deleted with the worktree; keep leaves it ' +
+        'in place.',
     },
   },
   ['mode'],
@@ -98,7 +101,7 @@ export function repoRequest(
       `param '${key}.mode' must be 'reuse-cwd' or 'managed'`,
     );
   }
-  const path = optionalString(obj, 'path');
+  const path = optionalNonBlankString(obj, 'path');
   if (mode === 'reuse-cwd') {
     for (const managedOnly of MANAGED_ONLY_KEYS) {
       if (obj[managedOnly] !== undefined) {
@@ -115,8 +118,8 @@ export function repoRequest(
       `param '${key}.cleanup' must be 'keep' or 'delete-on-close'`,
     );
   }
-  const baseRef = optionalString(obj, 'base_ref');
-  const branch = optionalString(obj, 'branch');
+  const baseRef = optionalNonBlankString(obj, 'base_ref');
+  const branch = optionalNonBlankString(obj, 'branch');
   return {
     mode,
     ...(path !== null ? { path } : {}),

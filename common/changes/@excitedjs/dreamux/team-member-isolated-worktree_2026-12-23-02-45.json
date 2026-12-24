@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/dreamux",
+      "comment": "Support optional isolated managed Git worktrees (and explicit repository paths) for Team-scoped teammate.spawn and Workflow agent() calls (via repo or isolation: 'worktree'), with joint Team dissolve precheck and post-stop member worktree reclamation, cancellable foreground setup and git worktree add, native Git preparing-lock creation ownership, and TeamLeader close/worktree guidance.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux",
+  "email": "053700@gmail.com"
+}

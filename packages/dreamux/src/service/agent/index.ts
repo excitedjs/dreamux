@@ -23,11 +23,7 @@ import {
   AGENT_TASK_SOURCE,
   taskReminderForCaller,
 } from '../submission-sources.js';
-import { reuseCwdWorktree, type WorktreeManager } from '../worktree/manager.js';
-import {
-  assertManagedWorktreeAvailable,
-  resolveSpawnWorkspace,
-} from '../worktree/workspaces.js';
+import type { WorktreeManager } from '../worktree/manager.js';
 import { readAgentActivity } from './activity.js';
 import { toSubmissionResult } from './admission.js';
 import { teamMateNotFound } from './errors.js';
@@ -68,11 +64,22 @@ import type {
   TeamWorkspaceLoan,
   TeammateOps,
 } from './types.js';
+import type { BlockedMemberWorktree } from '../worktree/types.js';
+import {
+  assessMemberWorktrees,
+  cleanupClosedMemberWorktrees,
+  closeColdMembersForDissolve,
+  createMemberWithPreparedWorkspace,
+} from './worktree-cleanup.js';
 
 export interface TeammateCollectionOptions {
   dispatcherId: string;
   /** The Team this Collection belongs to, or `null` for the dispatcher's own. */
-  teamScope: { id: string; workspace: TeamWorkspaceLoan } | null;
+  teamScope: {
+    id: string;
+    workspace: TeamWorkspaceLoan;
+    deferWorktreeCleanup?: () => boolean;
+  } | null;
   config: ConfigReader;
   agentRuntimeProviders: AgentRuntimeProviderCatalog;
   worktrees: WorktreeManager;
@@ -174,6 +181,15 @@ export class TeammateCollection implements TeammateOps {
    * necessarily finished running) by the time the sweep's snapshot runs.
    */
   private readonly inFlight = new InFlightWork();
+  private readonly preparationAbort = new AbortController();
+
+  abortPendingPreparations(): void {
+    if (!this.preparationAbort.signal.aborted) {
+      this.preparationAbort.abort(
+        new ServerShuttingDownError(`${this.scopeLabel()} is shutting down`),
+      );
+    }
+  }
 
   constructor(private readonly opts: TeammateCollectionOptions) {
     this.dispatcherId = opts.dispatcherId;
@@ -501,6 +517,7 @@ export class TeammateCollection implements TeammateOps {
    * message.
    */
   async stop(): Promise<void> {
+    this.abortPendingPreparations();
     const failures: unknown[] = [];
     for (const member of await this.heldMembers()) {
       await collectShutdownFailure(failures, () => member.stopForHost());
@@ -512,24 +529,31 @@ export class TeammateCollection implements TeammateOps {
   }
 
   /**
-   * Destroy every member of a dissolving Team. Team-scoped only.
+   * Assess every Team member's non-terminal managed `delete-on-close` worktree
+   * without materializing cold or closed entities. Team-scoped only.
+   */
+  async assessWorktreesForDissolve(): Promise<BlockedMemberWorktree[]> {
+    this.mustTeamScope();
+    const identities = (await this.rosterList()).map(
+      (stored) => this.liveEntity(stored.name)?.current() ?? stored,
+    );
+    return assessMemberWorktrees({ identities, worktrees: this.worktrees });
+  }
+
+  /**
+   * Destroy every member of a dissolving Team (runtime stop and closed record
+   * persistence only). Team-scoped only.
    *
-   * A member is one of two kinds, and each is destroyed as what it is. One
-   * this process holds is closed through its own entity (`AgentService.close`
-   * already stops its runtime, drains, and converges before it writes closed),
-   * so its terminal is published exactly as in any other close — that is what
-   * keeps a dissolve from leaving a child process burning tokens behind a
-   * Team that no longer exists. One that exists only as a record has no
-   * runtime this process could be holding: it is marked closed at rest
-   * through the factory's UnbuiltAgent.close handle without constructing an
-   * AgentService or acquiring runtime resources.
-   *
-   * Held members are excluded from the record pass by identity rather than by
-   * the status they ended up with, so a member whose close failed surfaces as
-   * that failure instead of being declared closed with a runtime still live.
+   * Physical worktree reclamation for closed members runs in
+   * {@link cleanupWorktreesForDissolve} only after every child runtime and the
+   * TeamLeader have stopped, so dissolve cleanup does not delay stopping
+   * remaining runtimes and a concurrent non-forced `teammate.close` cannot drop
+   * a forced dissolve's cleanup authorization. (Cancelled creation rollbacks
+   * and an already-started ordinary `teammate.close` cleanup complete inline.)
    */
   async destroy(note: string): Promise<void> {
     const teamId = this.mustTeamScope();
+    this.abortPendingPreparations();
     const failures: unknown[] = [];
     const held = await this.heldMembers();
     for (const member of held) {
@@ -537,29 +561,40 @@ export class TeammateCollection implements TeammateOps {
         await member.close({ note });
       });
     }
-    const heldNames = new Set(held.map((member) => member.name));
-    for (const identity of await this.rosterList()) {
-      if (identity.status === 'closed' || heldNames.has(identity.name)) {
-        continue;
-      }
-      await collectShutdownFailure(failures, async () => {
-        const unbuilt = await this.opts.agentServiceFactory.open({
-          location: {
-            dir: this.store.entityDir(identity.name),
-            expectedName: identity.name,
-          },
-          role: 'teammate',
-        });
-        if (unbuilt === null) throw teamMateNotFound(identity.name);
-        const closed = await unbuilt.close(note);
-        if (closed.status !== unbuilt.identity.status)
-          this.events.emit('state', closed);
-      });
-    }
+    await closeColdMembersForDissolve({
+      dispatcherId: this.dispatcherId,
+      teamId,
+      note,
+      names: await this.store.names(),
+      heldNames: new Set(held.map((member) => member.name)),
+      store: this.store,
+      agentServiceFactory: this.opts.agentServiceFactory,
+      onState: (identity) => this.events.emit('state', identity),
+      failures,
+    });
     throwShutdownFailures(
       failures,
       `Team ${JSON.stringify(teamId)} members did not close for dissolve`,
     );
+  }
+
+  /**
+   * Reclaim every closed Team member's remaining managed `delete-on-close`
+   * worktree after all Team runtimes have stopped. Team-scoped only.
+   */
+  async cleanupWorktreesForDissolve(options?: {
+    force?: boolean;
+  }): Promise<void> {
+    const teamId = this.mustTeamScope();
+    await cleanupClosedMemberWorktrees({
+      dispatcherId: this.dispatcherId,
+      teamId,
+      names: await this.store.names(),
+      store: this.store,
+      agentServiceFactory: this.opts.agentServiceFactory,
+      log: this.opts.log,
+      force: options?.force === true,
+    });
   }
 
   /**
@@ -661,44 +696,25 @@ export class TeammateCollection implements TeammateOps {
       );
     }
     return this.trackMaterialization(name, async () => {
-      const scope = this.opts.teamScope;
-      const workspace =
-        scope === null
-          ? await resolveSpawnWorkspace({
-              config: this.opts.config.current(),
-              worktrees: this.worktrees,
-              dispatcherId: this.dispatcherId,
-              name,
-              request: input,
-            })
-          : {
-              ...scope.workspace,
-              worktree: reuseCwdWorktree(scope.workspace.runtimeCwd),
-            };
-      if (scope === null) {
-        await assertManagedWorktreeAvailable({
-          siblings: this.store,
-          name,
-          worktree: workspace.worktree,
-        });
-      }
-      const unbuilt = await this.opts.agentServiceFactory.create({
-        location: { dir: this.store.entityDir(name), expectedName: name },
-        creation: {
-          name,
-          teamId: teamId ?? null,
-          agentRuntime,
-          sourceCwd: workspace.sourceCwd,
-          sourceRepo: workspace.sourceRepo,
-          cwd: workspace.runtimeCwd,
-          runtimeCwd: workspace.runtimeCwd,
-          worktree: workspace.worktree,
-          intent: input.intent,
-          identityPrompt,
-          skillSources: input.skillSources,
-          status: 'stopped',
-        },
-        role: 'teammate',
+      const prepareSignal =
+        options.signal !== undefined
+          ? AbortSignal.any([this.preparationAbort.signal, options.signal])
+          : this.preparationAbort.signal;
+      const unbuilt = await createMemberWithPreparedWorkspace({
+        config: this.opts.config.current(),
+        dispatcherId: this.dispatcherId,
+        teamId: this.teamScope,
+        name,
+        agentRuntime,
+        identityPrompt,
+        request: input,
+        teamWorkspace: this.opts.teamScope?.workspace ?? null,
+        signal: prepareSignal,
+        isClosing: () => this.opts.fence.isClosing(),
+        store: this.store,
+        agentServiceFactory: this.opts.agentServiceFactory,
+        worktrees: this.worktrees,
+        log: this.opts.log,
       });
       this.events.emit('state', unbuilt.identity);
       const entity = unbuilt.build(
@@ -719,6 +735,7 @@ export class TeammateCollection implements TeammateOps {
         this.selfCloseIfClosing(entity);
       } catch (error) {
         undo?.();
+        await this.closeAfterFailedCreation(entity);
         throw error;
       }
       return entity;
@@ -817,6 +834,12 @@ export class TeammateCollection implements TeammateOps {
       loggerFields: { teammate: identity.name },
       skillSources: [...identity.skill_sources, ...draft.skillSources],
       outputSchema: options.outputSchema,
+      ...(this.opts.teamScope?.deferWorktreeCleanup !== undefined
+        ? {
+            shouldDeferWorktreeCleanup:
+              this.opts.teamScope.deferWorktreeCleanup,
+          }
+        : {}),
       ...(ordinary
         ? {
             nativeResultRecipient:

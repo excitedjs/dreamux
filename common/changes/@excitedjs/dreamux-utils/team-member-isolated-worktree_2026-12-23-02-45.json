@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/dreamux-utils",
+      "comment": "Add WindowsJob.release() and SupervisedChild.detach() so foreground process-tree supervision can be released cleanly on normal exit without terminating surviving detached descendants.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux-utils",
+  "email": "053700@gmail.com"
+}

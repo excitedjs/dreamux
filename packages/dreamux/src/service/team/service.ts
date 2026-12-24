@@ -47,13 +47,7 @@ import {
   WorkflowService,
   type WorkflowOps,
 } from '../workflow-service/index.js';
-import type { WorktreeCleanupAssessment } from '../worktree/manager.js';
-import {
-  TeamClosedError,
-  TeamDissolveBlockedError,
-  TeamDissolveFailedError,
-  isTeamUnavailable,
-} from './errors.js';
+import { TeamClosedError, isTeamUnavailable } from './errors.js';
 import {
   createTeamLeaderAgentForTeam,
   openTeamLeader,
@@ -62,7 +56,12 @@ import {
 } from './leader.js';
 import type { TeamRecordHandle, TeamRecordUpdate } from './store.js';
 import { teamSummary } from './team-summary.js';
-import { settleTeamWorktreeCleanup } from './worktree-cleanup.js';
+import {
+  assertTeamWorktreesCleanForDissolve,
+  reclaimDissolvedTeamWorktrees,
+  settleTeamWorktreeCleanup,
+  teamDissolveRecordPatch,
+} from './worktree-cleanup.js';
 import {
   teamClosedFact,
   type TeamClosedFact,
@@ -207,7 +206,12 @@ export class TeamService implements Team {
     // record.
     this.teammateCollection = new TeammateCollection({
       dispatcherId: deps.dispatcherId,
-      teamScope: { id: teamId, workspace: init.workspace },
+      teamScope: {
+        id: teamId,
+        workspace: init.workspace,
+        deferWorktreeCleanup: () =>
+          this.deps.record.current?.status === 'closed',
+      },
       config: deps.config,
       agentRuntimeProviders: deps.agentRuntimeProviders,
       worktrees: deps.worktrees,
@@ -427,6 +431,9 @@ export class TeamService implements Team {
     if (closed) {
       this.closeFromRecord();
       await collectShutdownFailure(failures, () =>
+        this.teammateCollection.cleanupWorktreesForDissolve({ force: false }),
+      );
+      await collectShutdownFailure(failures, () =>
         settleTeamWorktreeCleanup(this.deps.record, this.deps.worktrees),
       );
     }
@@ -524,7 +531,7 @@ export class TeamService implements Team {
     return this.workflowService;
   }
 
-  /** This Team's members, including spawn into its fixed shared workspace. */
+  /** This Team's members, sharing its workspace by default with optional isolated worktrees. */
   get teammates(): TeammateOps {
     return this.teammateCollection;
   }
@@ -596,13 +603,18 @@ export class TeamService implements Team {
     const record = this.deps.record.retain();
     try {
       if (!input.force) {
-        const assessment = await this.assessWorktree();
-        if (assessment.status === 'blocked') {
-          throw new TeamDissolveBlockedError(assessment.reason);
-        }
+        await assertTeamWorktreesCleanForDissolve({
+          record: this.mustRecord(),
+          worktrees: this.deps.worktrees,
+          assessMembers: () =>
+            this.teammateCollection.assessWorktreesForDissolve(),
+        });
       }
     } catch (error) {
       await record.release();
+      if (this.dissolveTask !== null) {
+        return this.dissolveReceipt();
+      }
       throw error;
     }
     if (this.dissolveTask !== null) {
@@ -639,7 +651,14 @@ export class TeamService implements Team {
    */
   private async runDissolve(input: TeamDissolveCommand): Promise<void> {
     try {
-      await this.updateRecord(await this.dissolveRecordPatch(input));
+      await this.updateRecord(
+        await teamDissolveRecordPatch({
+          record: this.mustRecord(),
+          worktrees: this.deps.worktrees,
+          note: input.note,
+          force: input.force,
+        }),
+      );
     } catch (error) {
       this.dissolveTask = null;
       this.deps.log.error(
@@ -666,81 +685,20 @@ export class TeamService implements Team {
     } finally {
       this.closeFromRecord();
     }
-    // This Team is over and already dropped by its owner; what is left is
-    // physical, and the record it left behind is the whole input. A failure
-    // leaves the pending fact standing for the next start to finish, so it is
-    // reported rather than raised.
-    try {
-      await settleTeamWorktreeCleanup(this.deps.record, this.deps.worktrees);
-    } catch (error) {
-      this.deps.log.error(
-        {
-          dispatcher_id: this.deps.dispatcherId,
-          team_id: this.id,
-          err: errorInfo(error),
-        },
-        'Team managed worktree cleanup failed',
-      );
-    }
-  }
-
-  /**
-   * The closed record a dissolve commits: the worktree/`cleanupForce` fact
-   * `settleTeamWorktreeCleanup`'s later, real reclaim reads its authorization
-   * from. Reads through {@link assessWorktree} again rather than reusing the
-   * pre-admission precheck's answer, because a forced dissolve never ran that
-   * precheck at all (`dissolve()` skips it when `input.force` is set) and a
-   * non-forced one did not keep its result around to thread through. A
-   * `blocked` result is treated the same as `eligible`: any refusal this
-   * operation could still make already happened in the precheck, so from here
-   * both simply owe a reclaim attempt, and `WorktreeManager.cleanup()` (run
-   * after children are destroyed) is what actually decides whether a
-   * still-dirty worktree is removed or only kept.
-   */
-  private async dissolveRecordPatch(
-    input: TeamDissolveCommand,
-  ): Promise<TeamRecordUpdate> {
-    const assessment = await this.assessWorktree();
-    const worktree =
-      assessment.status === 'terminal'
-        ? assessment.worktree
-        : {
-            ...this.mustRecord().worktree,
-            cleanup_state: 'cleanup-pending' as const,
-            cleanup_error: null,
-          };
-    return {
-      status: 'closed',
-      closedAt: Date.now(),
-      closeNote: input.note,
-      worktree,
-      cleanupForce: assessment.status !== 'terminal' && input.force,
-    };
-  }
-
-  /**
-   * Ask whether this Team's own managed checkout may be reclaimed.
-   *
-   * `force` never skips the question, it only overrides the refusal: this same
-   * call is what proves the worktree is managed, exists, and is registered to
-   * this Team's repository.
-   */
-  private async assessWorktree(): Promise<WorktreeCleanupAssessment> {
-    const record = this.mustRecord();
-    try {
-      return await this.deps.worktrees.assessCleanup({
-        source_cwd: record.repo_cwd,
-        source_repo: record.source_repo,
-        worktree: record.worktree,
-      });
-    } catch (error) {
-      // The caller waits on this read now, so it is an answer rather than a
-      // log line: a moved source checkout or an unregistered worktree has to
-      // reach whoever asked, or `/dissolve` reports a wall with no reason.
-      throw new TeamDissolveFailedError(
-        `Team worktree assessment failed: ${errorMessage(error)}`,
-      );
-    }
+    // This Team is over and already dropped by its owner; all member and leader
+    // stop attempts have finished, so slow physical worktree cleanup now runs
+    // for closed members and then for the Team checkout itself.
+    await reclaimDissolvedTeamWorktrees({
+      dispatcherId: this.deps.dispatcherId,
+      teamId: this.id,
+      record: this.deps.record,
+      worktrees: this.deps.worktrees,
+      cleanupMembers: () =>
+        this.teammateCollection.cleanupWorktreesForDissolve({
+          force: input.force,
+        }),
+      log: this.deps.log,
+    });
   }
 
   /**
@@ -759,6 +717,7 @@ export class TeamService implements Team {
    * one routine.
    */
   private async destroyChildren(note: string): Promise<void> {
+    this.teammateCollection.abortPendingPreparations();
     const failures: unknown[] = [];
     await collectShutdownFailure(failures, () =>
       this.workflowService.stopAll(),
@@ -793,6 +752,7 @@ export class TeamService implements Team {
    * never reached here.
    */
   async stopForHost(): Promise<void> {
+    this.teammateCollection.abortPendingPreparations();
     const leader = this.leader_;
     const failures: unknown[] = [];
     await collectShutdownFailure(failures, () =>

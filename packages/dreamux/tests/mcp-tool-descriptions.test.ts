@@ -191,6 +191,7 @@ describe('Dreamux MCP tool descriptions', () => {
 describe('creation tool repository inputs', () => {
   for (const [catalog, name] of [
     ['teammate (dispatcher)', 'spawn'],
+    ['teammate (team_leader)', 'spawn'],
     ['team (dispatcher)', 'create'],
   ] as const) {
     it(`${catalog} ${name} exposes repository controls without a slug`, () => {
@@ -218,13 +219,14 @@ describe('creation tool repository inputs', () => {
     });
   }
 
-  it('keeps TeamLeader spawn in the shared workspace without a repo input', () => {
-    const tool = (
-      CATALOGS['teammate (team_leader)'] as readonly AdvertisedTool[]
-    ).find((advertised) => advertised.name === 'spawn')!;
-    expect(
-      inputProperties(tool.inputSchema, '').map(([path]) => path),
-    ).not.toContain('repo');
+  it('informs callers that teammate.close cleans up a managed worktree', () => {
+    for (const catalog of ['teammate (dispatcher)', 'teammate (team_leader)']) {
+      const tool = (CATALOGS[catalog] as readonly AdvertisedTool[]).find(
+        (advertised) => advertised.name === 'close',
+      )!;
+      expect(tool.description).toMatch(/managed worktree/i);
+      expect(tool.description).toMatch(/no longer needed/i);
+    }
   });
 });
 

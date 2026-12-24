@@ -32,6 +32,7 @@ import { MAX_AGENTS } from './limits.js';
 import {
   isWorkflowRunnerChildMessage,
   normalizeAgentOptions,
+  workflowAgentSpawnInput,
   type WorkflowAgentOptions,
   type WorkflowAgentStartMessage,
   type WorkflowRunnerChildMessage,
@@ -56,12 +57,6 @@ export const WORKFLOW_AGENT_SYSTEM_PROMPT =
   'progress message. Return only the requested value. When an output schema is ' +
   "provided, use the runtime's structured-output mechanism and satisfy the " +
   'schema exactly.';
-
-/** `value` when it is a non-empty (after trimming) string, otherwise `null`. */
-function nonEmpty(value: string | undefined): string | null {
-  if (value === undefined || value.trim() === '') return null;
-  return value;
-}
 
 export interface WorkflowRunDeps {
   record: WorkflowRunRecord;
@@ -129,6 +124,7 @@ export class WorkflowRun {
   /** Memoized {@link finalize} task; cleared on failure so a retry re-runs
    * it. */
   private terminalTask: Promise<void> | null = null;
+  private readonly stopAbort = new AbortController();
   private announceSettled!: () => void;
   /**
    * Resolves once this run is durably over: terminal record written, terminal
@@ -321,6 +317,9 @@ export class WorkflowRun {
    * the run would read it itself. A completed or failed intent that won the
    * race keeps its report. */
   private closeOnTerminalIntent(status: WorkflowTerminalStatus): void {
+    if (!this.stopAbort.signal.aborted) {
+      this.stopAbort.abort(new Error(`workflow ${status}`));
+    }
     this.semaphore.close(new Error(`workflow ${status}`));
     if (status === 'stopped') this.recipient = null;
   }
@@ -485,20 +484,16 @@ export class WorkflowRun {
       }
 
       const materialization = this.deps.teammates.createLocked(
-        {
-          name:
-            nonEmpty(call.options.label) ??
-            `workflow-${this.record.run_id}-${call.record.index + 1}`,
+        workflowAgentSpawnInput({
+          runId: this.record.run_id,
+          index: call.record.index,
           prompt,
-          intent:
-            call.options.intent ??
-            `Workflow ${this.record.run_id} agent ${call.record.index + 1}`,
-          agentRuntime: call.options.agentType,
-          identity: call.options.identity,
-        },
+          options: call.options,
+        }),
         {
           systemPromptAppend: [WORKFLOW_AGENT_SYSTEM_PROMPT],
           outputSchema: call.options.schema,
+          signal: this.stopAbort.signal,
         },
       );
       call.materialization = materialization;
@@ -722,18 +717,17 @@ export class WorkflowRun {
       ),
     ].filter((handle) => !this.unlockedHandles.has(handle));
     const closeResults = await Promise.allSettled(
-      handles.map(async (handle) =>
+      handles.map((handle) =>
         handle.close({
           note: `Workflow ${this.record.run_id} ${requestedStatus}`,
         }),
       ),
     );
-    if (closeResults.some((close) => close.status === 'rejected')) {
+    if (closeResults.some((close) => close.status === 'rejected'))
       throwSettledFailures(
         [...runnerStopResults, ...closeResults],
         `workflow ${JSON.stringify(this.record.run_id)} runner or TeamMates failed to stop`,
       );
-    }
 
     // Each of these three waits for this run's own already-admitted write
     // (a queued runner message, a completeAgent call, a store write) to land

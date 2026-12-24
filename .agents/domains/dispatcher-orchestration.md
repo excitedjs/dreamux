@@ -369,28 +369,61 @@ was — the operation's only two reversible outcomes.
 
 Behind the receipt the order is fixed, uniformly for every caller, including a
 TeamLeader dissolving itself (R62, reaffirmed by R67 — there is no longer a
-caller-specific early-stop variant). A non-forced dissolve calls the
-non-destructive `WorktreeManager.assessCleanup()` first, while nothing has
-stopped, so a refusal costs the Team nothing; `force` overrides the refusal,
-never the question. Once that precheck passes (or `force` skips it), the Team
-writes its record `status: "closed"`, `closed_at`, the close note, and a
-worktree fact from one more `assessCleanup()` read — this write is the commit
-boundary, and the only step the operation can still take back: a write that
-fails clears the fence and leaves the Team exactly as `dissolve` found it.
-Nothing after this write may take it back. Only then does the Team destroy
-every child service it holds, one after another, trying each and aggregating
-failures rather than stopping at the first: Workflows (`stopAll()`, releasing
-held members' locks and keeping history), the scheduler's own `destroy()`
-(stop, then delete its own cron store file), the member collection's
-`destroy()` (closes every held member through the Agent's own close, marks
-every never-built member closed at rest), and the leader's `close()`. A
-failure destroying any of them is logged, never retried, and never reopens the
-Team — there is nothing left to roll back to. Only the worktree reclaim that
-follows (`WorktreeManager.cleanup()`, via `settleTeamWorktreeCleanup` in `team/service.ts`) re-assesses
-the checkout fresh, after every child has actually stopped, and that read is
-what a destructive reclaim acts on; a member that dirties the worktree after
-the precheck no longer refuses the dissolve — the Team still closes, and a
-non-forced cleanup then only keeps the directory instead of removing it.
+caller-specific early-stop variant). A non-forced dissolve jointly assesses
+both the Team's own managed `delete-on-close` worktree and every Team member's
+non-terminal managed `delete-on-close` worktree (live held members, cold open
+members, and previously closed members with `cleanup_state !== "deleted"`) via
+non-destructive `WorktreeManager.assessCleanup()` (`team/worktree-cleanup.ts`,
+`agent/worktree-cleanup.ts`), while nothing has stopped, so a refusal
+(`TEAM_DISSOLVE_BLOCKED`, naming every blocked target and reason) costs the
+Team nothing; `force` overrides the refusal, never the question. Once that
+precheck passes (or `force` skips it), the Team writes its record
+`status: "closed"`, `closed_at`, the close note, and a worktree fact from one
+more `assessCleanup()` read, and sets `tearingDownWorktrees = true` — this
+write is the commit boundary, and the only step the operation can still take
+back: a write that fails clears the fence and leaves the Team exactly as
+`dissolve` found it. Nothing after this write may take it back. Only then does
+the Team abort pending member worktree preparations (`preparationAbort`) and
+destroy every child service it holds, one after another, trying each and
+aggregating failures rather than stopping at the first: Workflows (`stopAll()`,
+aborting pending `agent()` setup/creation, closing held members with physical
+cleanup deferred while `tearingDownWorktrees` is true, releasing locks, and
+keeping history), the scheduler's own `destroy()` (stop, then delete its own
+cron store file), the member collection's `destroy()` (closes every held member
+through the Agent's own close with physical cleanup deferred, marks every
+never-built member closed at rest), and the leader's `close()`. A failure
+destroying any of them is logged, never retried, and never reopens the Team —
+there is nothing left to roll back to. Only after every runtime stop attempt
+finishes does `reclaimDissolvedTeamWorktrees()` reclaim closed members'
+remaining managed `delete-on-close` worktrees (`cleanupWorktreesForDissolve`,
+updating only `{ worktree }` on already-closed records without materializing
+closed entities or altering `closed_at`/`close_note`) and then reclaim the
+Team's own checkout (`settleTeamWorktreeCleanup`). That post-stop reclaim
+re-assesses each checkout fresh and honors `force`; a member that dirties a
+worktree after the precheck no longer refuses the dissolve — the Team still
+closes, and a non-forced cleanup keeps the directory instead of removing it.
+Cancelled creation rollbacks and an already-started ordinary `teammate.close`
+cleanup complete inline.
+
+Team-scoped `teammate.spawn` and Workflow `agent(prompt, opts?)` both reuse
+`REPO_REQUEST_SCHEMA` (`worktree/repo-request.ts`, with Workflow also accepting
+shorthand `isolation: 'worktree'` mutually exclusive with `repo`). Omitting
+`repo` shares the Team workspace (`reuse-cwd`, `keep`) with the compact
+receipt; requesting `mode: "managed"` creates an isolated worktree using Git's
+native `--lock --reason "dreamux-preparing:<uuid>"` (`worktree/rollback-claim.ts`,
+`worktree/git.ts`) unlocked right before durable identity persistence so
+collisions, setup failures, and moved/replaced checkouts cannot corrupt foreign
+worktrees or bypass failed setup.
+
+Source:
+
+- `/packages/dreamux/src/service/team/worktree-cleanup.ts`
+- `/packages/dreamux/src/service/agent/worktree-cleanup.ts`
+- `/packages/dreamux/src/service/worktree/git.ts`
+- `/packages/dreamux/src/service/worktree/rollback-claim.ts`
+- `/packages/dreamux/src/service/worktree/manager.ts`
+- `/packages/dreamux/src/service/worktree/workspaces.ts`
+- `/packages/dreamux/src/service/workflow-service/protocol.ts`
 
 Assessment checks only dirty and unmerged state; it enumerates no refs and walks
 no repository history. `cleanup: keep` and non-managed workspaces are terminally
@@ -405,21 +438,31 @@ which asks the leader to check a `delete-on-close` worktree before dissolving
 `worktree_cleanup` reads `managed-active` for every open managed worktree and
 so cannot say whether a dissolve removes anything. Managed `delete-on-close`
 cleanup calls `git worktree remove <path>`,
-non-forced by default so Git's own refusal is the final authority. `force: true`
+non-forced by default so Git's own refusal is the final authority. Non-forced
+precheck and `git worktree remove` inspect tracked edits, non-ignored untracked
+files, and unmerged paths only: a tracked-clean checkout does **not** preserve
+gitignored local files (such as `.env` or build artifacts), which are removed
+with the worktree as disposable/regenerable (see
+[product behavior](/.agents/product/README.md) and
+`service-lifecycle.md`). `force: true`
 is that user decision, not a bypass of it: it authorizes
 `git worktree remove --force` and discards the uncommitted, untracked, or
 unmerged work the refusal was protecting. Neither form deletes the managed
 branch, its commits, a reused directory, or the source repository, and
 branch/ref deletion is outside Team dissolve entirely.
 
-Only the physical reclaim outlives the process. A managed `delete-on-close`
-checkout that could not be reclaimed is committed as `cleanup-pending` together
-with the caller's `worktree_cleanup_force` authorization; that pair on the
-closed record is the only restart-recovery authority, and there is no persisted
-dissolve state machine. Startup scans closed records for it and finishes each
-one from the record alone: no Team is materialized, each reclaim is launched
-rather than awaited so a slow Git cannot hold up dispatcher start, and a failure
-leaves the same pending fact for the next start rather than a retry ledger.
+Only the physical reclaim of the Team's own checkout outlives the process. A
+managed `delete-on-close` Team checkout that could not be reclaimed is
+committed as `cleanup-pending` together with the caller's
+`worktree_cleanup_force` authorization; that pair on the closed Team record is
+the only restart-recovery authority, and there is no persisted dissolve state
+machine. Startup scans closed Team records for it and finishes each one from
+the record alone: no Team is materialized, each reclaim is launched rather than
+awaited so a slow Git cannot hold up dispatcher start, and a failure leaves the
+same pending fact for the next start rather than a retry ledger. Member
+`retained-error` outcomes (or member worktrees not yet reached if the process
+exits after the Team commits `closed`) are logged during dissolve and are not
+retried on restart, since a closed Team is never rebuilt.
 
 A host shutdown is not a dissolve. It gives back the runtime authority this
 process took — Workflows, then materialized members, then the leader — and
@@ -660,10 +703,16 @@ Source:
   construction: a read that arrives mid-create joins it rather than building a
   second owner of the same Team.
 - **A Team lends its directory, never its checkout.** The Team record is the
-  single owner of the managed checkout and of what happened to it. A member that
-  runs in that directory records a plain `reuse-cwd` workspace, so it can
-  neither clean the Team's checkout nor hold a drifting copy of its state. The
-  attempt that created a checkout is the only one that may discard it.
+  single owner of the Team's managed checkout and of what happened to it. A
+  member that inherits that directory (omitting `repo`) records a plain
+  `reuse-cwd` workspace, so it can neither clean the Team's checkout nor hold a
+  drifting copy of its state; a member that explicitly opts into its own
+  managed worktree via `repo` owns that checkout on its own identity record.
+  Before durable identity or Team record ownership is committed, only the
+  creating attempt may roll back an unclaimed checkout (proven by Git's
+  `dreamux-preparing:<uuid>` lock); once the durable record lands, that
+  record's close and Team dissolve lifecycles own reclamation under its
+  recorded `cleanup` policy.
 - **A settled turn is reported unless its owner ended it.** Completion
   delivery folds on the provider's own completion token when there is one,
   delivers an independently failed or stopped turn without inventing one, and

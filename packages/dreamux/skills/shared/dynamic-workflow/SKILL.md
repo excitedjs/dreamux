@@ -10,9 +10,14 @@ investigations, repeated work over a list, or multiple stages that should run in
 the background and return one combined result. Use ordinary `spawn` and `send`
 when the next instruction depends on an interactive review of the previous turn.
 
-Within a Team, workflow agents share the Team workspace. Keep concurrent prompts
-read-only, or assign clearly independent edit paths. Use one agent at a time for
-overlapping writes.
+Inside a Team, omitting `repo` and `isolation` shares the Team workspace. At
+Dispatcher root, omitting them follows the Dispatcher's default workspace policy
+(`workspace.enabled` gives each agent its own plain directory; otherwise they
+share the Dispatcher cwd). Keep concurrent prompts in a shared directory
+read-only or on clearly independent edit paths, or pass `isolation: 'worktree'`
+(or `repo: { mode: 'managed', ... }`) on `agent()` calls that need isolated git
+worktrees. Creating a managed worktree adds git checkout setup and disk cost per
+agent, so reserve it for parallel edits or explicit repository targeting.
 
 ## Run Tools
 
@@ -113,7 +118,22 @@ Options are:
 - `label` and `phase` for readable progress;
 - `agentType` for an agent-runtime id from `get_capabilities`;
 - `intent` and `identity` for the TeamMate's task and persona;
-- `schema` for a JSON Schema object handled by the selected runtime.
+- `schema` for a JSON Schema object handled by the selected runtime;
+- `isolation: 'worktree'` as shorthand for `repo: { mode: 'managed' }` (mutually
+  exclusive with `repo`);
+- `repo` for the full workspace policy, matching `teammate.spawn`:
+  `{ mode: 'managed' | 'reuse-cwd', path?, base_ref?, branch?, cleanup? }`.
+  Omitting `path` defaults to the Team workspace inside a Team or the Dispatcher
+  workspace at Dispatcher root; explicit `path` can target another repository.
+  When the workflow ends or stops, each workflow agent closes normally:
+  tracked-clean `delete-on-close` worktrees are removed (which also deletes
+  gitignored local files such as `.env` or build outputs as disposable), while
+  dirty or unmerged worktrees are retained so no tracked/untracked edits or
+  commits are lost (`cleanup: 'keep'` and `reuse-cwd` are always preserved). Read `workflow_status({ run_id, phase })` for each
+  agent's `name`, then call `status({ name })` to inspect its worktree path,
+  branch, and `cleanup_state` (or `send({ name, prompt })` to continue in it). Inside a
+  Team, any retained `delete-on-close` workflow agent worktrees participate in
+  `team.dissolve` prechecks and forced cleanup.
 
 Without `schema`, `agent()` returns final text or `null` when the turn fails.
 With `schema`, Dreamux passes the schema through the runtime's native

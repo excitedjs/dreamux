@@ -404,50 +404,81 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   never rolls the dissolve back. Automatic cleanup removes only the worktree
   itself: it **never deletes the managed branch, its commits, a reused
   directory, or the source repository** — a user's committed work survives
-  every dissolve. A managed worktree requested without `cleanup` is
+  every dissolve. Non-forced precheck and `git worktree remove` inspect tracked
+  edits, non-ignored untracked files, and unmerged paths only: a tracked-clean
+  checkout does **not** preserve gitignored local files (such as `.env`,
+  caches, or build artifacts); removing a managed `delete-on-close` worktree
+  deletes ignored files with the directory as disposable/regenerable (pass
+  `cleanup: keep` when ignored local state must survive; see
+  [dispatcher-orchestration](/.agents/domains/dispatcher-orchestration.md) and
+  [team-member-isolated-worktree](/.agents/tasks/workspace/team-member-isolated-worktree/requirement.md)).
+  A managed worktree requested without `cleanup` is
   `delete-on-close` (operator ruling R31 in the refine-model-facing-surfaces
   record, 2026-09-06: kept worktrees piled up); pass `cleanup: keep` to retain
   one.
 - **Dissolve has exactly one reversible step: the worktree precheck, or a
-  failed record write.** A non-forced dissolve assesses the managed worktree
-  first: if it is dirty or unmerged the caller gets the refusal and its
-  reason, rather than an `accepted` receipt for a dissolve that then quietly
-  stops, and the Team is untouched and usable again — `force` remains the
-  authorization to discard that work. Once the precheck passes (or is
-  skipped) and the Team's record says `closed`, the Team is over for good:
-  destroying its children (Workflows, scheduler, members, the leader) and
-  reclaiming its worktree are both best-effort from there — every step is
-  attempted, a failure is logged, and nothing is rolled back, because there is
-  nothing left to roll back to. A member dirtying the worktree after the
-  precheck no longer refuses the dissolve: the Team still closes, and a
-  non-forced cleanup then only keeps the directory instead of removing it.
+  failed record write.** A non-forced dissolve jointly assesses both the Team's
+  own managed `delete-on-close` worktree and every Team member's non-terminal
+  managed `delete-on-close` worktree (live held members, cold open members, and
+  previously closed members with residual `cleanup_state !== "deleted"`) first:
+  if any is dirty or unmerged the caller gets the refusal (`TEAM_DISSOLVE_BLOCKED`)
+  naming the blocked target(s) and reason(s), rather than an `accepted` receipt
+  for a dissolve that then quietly stops, and the Team is untouched and usable
+  again — `force` remains the authorization to discard that work across the
+  Team and all such member checkouts. Once the precheck passes (or is skipped)
+  and the Team's record says `closed`, the Team is over for good: destroying
+  its children (Workflows, scheduler, members, the leader) and reclaiming
+  closed members' managed `delete-on-close` worktrees followed by the Team's
+  own checkout are both best-effort from there — every step is attempted, a
+  failure is logged, and nothing is rolled back, because there is nothing left
+  to roll back to. A member dirtying a worktree after the precheck no longer
+  refuses the dissolve: the Team still closes, and a non-forced cleanup then
+  only keeps the directory instead of removing it. Cancelled creation rollbacks
+  and an already-started ordinary `teammate.close` cleanup complete inline.
   (Task: [add-feishu-slash-commands](/.agents/tasks/channel/add-feishu-slash-commands/README.md);
   operator ruling R62/R67 in the code-organization-refactor rulings record,
-  2026-09-28: worktree precheck, then write `closed`, then destroy every child
-  service one after another, then worktree cleanup — a failure after `closed`
-  never reopens the Team.)
-- **Creation tools use entity-based worktree names.** The Dispatcher-facing
-  `teammate.spawn` and `team.create` MCP tools accept repo mode, path, base ref,
-  branch, and cleanup controls, but no custom directory slug. A managed
-  worktree's directory follows the concrete TeamMate name or `team-<team_name>`;
-  its default branch uses the same name under `dreamux/`. An explicit branch
-  remains selectable. Existing workspaces and canonical Command inputs keep
-  their meaning.
-  (Requirement: [remove-creation-repo-slug](/.agents/tasks/mcp/remove-creation-repo-slug/requirement.md).)
+  2026-09-28; joint member dissolve & Option 1 inline rollback:
+  [team-member-isolated-worktree](/.agents/tasks/workspace/team-member-isolated-worktree/README.md).)
+- **Creation tools use entity-based worktree names.** Dispatcher-facing
+  `teammate.spawn` and `team.create`, TeamLeader-facing `teammate.spawn`, and
+  Workflow script `agent(prompt, opts?)` (via `repo` or shorthand
+  `isolation: 'worktree'`, mutually exclusive with `repo`) accept repo mode,
+  path, base ref, branch, and cleanup controls, with no custom directory slug.
+  Omitting `repo` on Team-scoped `teammate.spawn` or Workflow `agent()` keeps
+  inheriting the Team's shared directory (`reuse-cwd`, `keep`) with the compact
+  receipt; passing `repo: { mode: "managed" }` without `path` creates an
+  isolated worktree registered against the Team's real source repository from
+  the Team checkout's current `HEAD`, and explicit `repo.path` (including
+  sibling or external repositories) works symmetrically. A managed worktree's
+  directory follows the concrete TeamMate name or `team-<team_name>`; its
+  default branch uses the same name under `dreamux/`. An explicit branch
+  remains selectable. TeamLeader `teammate.close` descriptions and the bundled
+  `teamwork` skill explicitly warn that closing a member cleans up its managed
+  `delete-on-close` worktree, so `close` should only be called once sure the
+  TeamMate is no longer needed. Existing workspaces and canonical Command
+  inputs keep their meaning.
+  (Requirements: [remove-creation-repo-slug](/.agents/tasks/mcp/remove-creation-repo-slug/requirement.md),
+  [team-member-isolated-worktree](/.agents/tasks/workspace/team-member-isolated-worktree/README.md).)
 - **Managed worktrees run an optional repository-root setup script.** When
-  Dreamux creates a new managed Git worktree (`team.create`, Dispatcher-root
-  `teammate.spawn`, or reopening a closed managed TeamMate whose checkout was
-  deleted), it reads `<sourceRepo>/.dreamux-worktree.json` if present (absent,
-  empty, or reused/non-managed workspaces are untouched). The JSON config
-  defines `setup.script`, optional `setup.background` (default `false`), and
-  optional OS overrides (`darwin`, `linux`, `win32`); malformed JSON, unknown
-  keys, or invalid types fail loud before creating `.workspace/` directories or
-  running `git worktree add`. The script runs via the OS default shell in the
-  new worktree root under the Dreamux host user (not inside an agent sandbox)
-  with `DREAMUX_SOURCE_REPO` and `DREAMUX_WORKTREE_PATH` set. Under
-  `background: false`, worktree creation waits for the direct shell to exit `0`
-  before any agent launches or receives its first prompt; a trigger or script
-  failure aborts creation loudly and rolls back the newly created checkout
+  Dreamux creates a new managed Git worktree (`team.create`, Dispatcher-root or
+  Team-scoped `teammate.spawn`, Workflow `agent()` with `isolation: 'worktree'`
+  or `repo: { mode: 'managed' }`, or reopening a closed managed TeamMate whose
+  checkout was deleted), it reads `<sourceRepo>/.dreamux-worktree.json` from the
+  trusted source checkout if present (absent, empty, or reused/non-managed
+  workspaces are untouched). The JSON config defines `setup.script`, optional
+  `setup.background` (default `false`), and optional OS overrides (`darwin`,
+  `linux`, `win32`); malformed JSON, unknown keys, or invalid types fail loud
+  before creating `.workspace/` directories or running `git worktree add`. The
+  script runs via the OS default shell in the new worktree root under the
+  Dreamux host user (not inside an agent sandbox) with `DREAMUX_SOURCE_REPO`
+  and `DREAMUX_WORKTREE_PATH` set. Under `background: false`, worktree creation
+  waits for the direct shell to exit `0` before any agent launches or receives
+  its first prompt, while aborting both hanging foreground setup scripts and
+  hanging `git worktree add` hooks immediately on Workflow stop, Team dissolve,
+  or host stop via cross-platform process-tree supervision (`SupervisedChild`,
+  releasing supervision cleanly on normal exit so detached descendants survive);
+  a trigger, abort, or script failure fails loud and rolls back only the newly
+  created checkout proven via Git's native `--lock --reason dreamux-preparing:<uuid>`
   without deleting Git branches or touching the source repository (even when
   `cleanup: keep` was requested). Under `background: true`, a trigger failure
   (`spawn()` throwing) still fails loud and rolls back, while once started the
@@ -455,7 +486,8 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   Dreamux logs. Over the MCP stdio shim, `mcp.toolcall` waits without the 10s
   handshake socket timer (aborting pending sockets when the MCP transport
   closes) so legitimate foreground setup scripts are not cut short at 10s.
-  (Task: [add-worktree-setup-script](/.agents/tasks/workspace/add-worktree-setup-script/README.md).)
+  (Tasks: [add-worktree-setup-script](/.agents/tasks/workspace/add-worktree-setup-script/README.md),
+  [team-member-isolated-worktree](/.agents/tasks/workspace/team-member-isolated-worktree/README.md).)
 - **`identity` shapes only the agent it is given to.** The `identity` passed
   to `team.create` guides the created TeamLeader alone; members do not inherit
   it — each member's identity comes from its own `teammate.spawn`.

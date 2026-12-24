@@ -419,6 +419,32 @@ export class WindowsJob {
     }
   }
 
+  /**
+   * Release this Job handle without terminating surviving members (for a
+   * foreground command that exited cleanly while leaving detached descendants).
+   */
+  async release(): Promise<void> {
+    if (this.job === null) {
+      this.close();
+      return;
+    }
+    const ok = await promisify(this.api.setInformation.async)(
+      this.job,
+      9,
+      { BasicLimitInformation: { LimitFlags: 0 } },
+      this.api.extendedLimitsSize,
+    );
+    if (!ok) {
+      const code = this.api.lastError();
+      // Do NOT close the Job handle if KILL_ON_JOB_CLOSE could not be cleared:
+      // closing it would kill surviving detached descendants.
+      throw new Error(
+        `SetInformationJobObject failed while releasing Windows Job${code === undefined ? '' : ` (Windows error ${code})`}`,
+      );
+    }
+    this.close();
+  }
+
   close(): void {
     if (this.root !== null) this.api.closeHandle(this.root);
     if (this.job !== null) this.api.closeHandle(this.job);

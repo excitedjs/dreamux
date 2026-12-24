@@ -67,7 +67,7 @@
 //     (Turn, TurnAdmission, LockedTeammate,
 //     CreateLockedTeammateOptions) - the reverse of what a single merged
 //     entry after service-mid could express. The collection tier
-//     (index/commands/mcp/system-prompt/errors) keeps the
+//     (index/commands/mcp/system-prompt/errors/worktree-cleanup) keeps the
 //     directory's original slot, after service-mid: nothing before it needs
 //     TeammateCollection, and agent/mcp.ts genuinely needs
 //     workflow-service/mcp.ts's WORKFLOW_TOOL_RECORDS (a real, non-cyclic
@@ -146,7 +146,7 @@ const LAYERS = [
     // the reduced service-team layer below.
     name: 'service-agent-collection',
     path: [
-      '^src/service/agent/(index|commands|mcp|system-prompt|errors)\\.ts$',
+      '^src/service/agent/(index|commands|mcp|system-prompt|errors|worktree-cleanup)\\.ts$',
     ],
   },
   {
@@ -247,7 +247,7 @@ const namedEdgeRules = [
       path: '^src/service/agent/(identity|store|runtime-state|activity|records|requests|runtime-id|types)\\.ts$',
     },
     to: {
-      path: '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types|index|commands|mcp|system-prompt|errors)\\.ts$',
+      path: '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types|index|commands|mcp|system-prompt|errors|worktree-cleanup)\\.ts$',
     },
   },
   {
@@ -262,7 +262,7 @@ const namedEdgeRules = [
       path: '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types)\\.ts$',
     },
     to: {
-      path: '^src/service/agent/(index|commands|mcp|system-prompt|errors)\\.ts$',
+      path: '^src/service/agent/(index|commands|mcp|system-prompt|errors|worktree-cleanup)\\.ts$',
     },
   },
   {

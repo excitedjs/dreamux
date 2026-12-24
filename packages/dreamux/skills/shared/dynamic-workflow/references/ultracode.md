@@ -46,8 +46,8 @@ shape first; the script structure follows from it.
 - **Migrate** — discover sites → transform each → verify each. Scout the
   work-list first (see below), then `pipeline` items through
   transform-then-verify stages. Keep concurrent edits on clearly independent
-  paths, or serialize the write stage — workflow TeamMates share the Team
-  workspace.
+  paths, serialize the write stage, or pass `isolation: 'worktree'` (or `repo`)
+  on each mutating `agent()` call so parallel transforms do not conflict.
 
 ## Scout before you orchestrate
 

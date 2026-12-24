@@ -118,6 +118,22 @@ export class SupervisedChild {
     return child;
   }
 
+  /**
+   * Release process-tree supervision without terminating surviving descendants
+   * after the direct child exited cleanly. No-op once `stop()` has started.
+   */
+  async detach(): Promise<void> {
+    if (this.stopping || this.stopPromise !== null) return;
+    await this.startPromise?.catch(() => undefined);
+    if (this.stopping || this.stopPromise !== null) return;
+    if (process.platform === 'win32') {
+      await this.windowsJob?.release();
+      this.windowsJob = null;
+    }
+    this.child_ = null;
+    this.pid_ = null;
+  }
+
   stop(): Promise<void> {
     if (this.stopPromise !== null) return this.stopPromise;
     const attempt = this.doStop();
