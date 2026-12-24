@@ -21,5 +21,5 @@
 
 ## Delivery
 
-- Pull request: Pending creation (targeting `next`).
+- Pull request: https://github.com/excitedjs/dreamux/pull/526
 - Knowledge closeout: Completed (2026-12-24) — updated `.agents/product/README.md`, `.agents/domains/channel.md`, `packages/channel/feishu-channel/CLAUDE.md`, `packages/channel/feishu-channel/README.md`, `docs/usage.md`, and `packages/dreamux/skills/dispatcher/dreamux-maintenance/references/builtin-feishu.md`.
