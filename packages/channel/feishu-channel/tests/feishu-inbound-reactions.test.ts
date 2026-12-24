@@ -200,7 +200,7 @@ describe('FeishuInboundReactions', () => {
     );
     reactions.markInProgress('om_other_chat');
     await reactions.drain();
-    reactions.clearTeamChatInProgress('team-a', 'oc_chat1');
+    reactions.clearRecipientChatInProgress('team-a', 'oc_chat1');
     await reactions.drain();
     expect(
       ops.some(
@@ -231,7 +231,7 @@ describe('FeishuInboundReactions', () => {
           o.emoji === IN_PROGRESS_REACTION_EMOJI,
       ),
     ).toBe(true);
-    reactions.clearTeam('team-a');
+    reactions.clearRecipient('team-a');
     await reactions.drain();
 
     // Fast reply before markInProgress latches reply-wins and suppresses late OnIt!
@@ -429,7 +429,7 @@ describe('FeishuInboundReactions', () => {
     ]);
   });
 
-  it('clearTeam removes only that Team’s tracked reactions and degrades fail-open without removeReaction', async () => {
+  it('clearRecipient removes only that recipient’s tracked reactions (Team or Dispatcher) and degrades fail-open without removeReaction', async () => {
     const ops: Op[] = [];
     let seq = 0;
     const reactions = new FeishuInboundReactions({
@@ -449,17 +449,26 @@ describe('FeishuInboundReactions', () => {
 
     reactions.markReceived('om_a', 'team-a');
     reactions.markReceived('om_b', 'team-b');
+    reactions.markReceived('om_d', null, 'oc_dm');
     await reactions.drain();
 
-    reactions.clearTeam('team-a');
+    reactions.clearRecipient('team-a');
     await reactions.drain();
     expect(ops.filter((o) => o.op === 'remove')).toEqual([
       { op: 'remove', messageId: 'om_a', reactionId: 'rx-1' },
     ]);
 
+    reactions.clearRecipient(null);
+    await reactions.drain();
+    expect(ops.filter((o) => o.op === 'remove')).toEqual([
+      { op: 'remove', messageId: 'om_a', reactionId: 'rx-1' },
+      { op: 'remove', messageId: 'om_d', reactionId: 'rx-3' },
+    ]);
+
     await reactions.close();
     expect(ops.filter((o) => o.op === 'remove')).toEqual([
       { op: 'remove', messageId: 'om_a', reactionId: 'rx-1' },
+      { op: 'remove', messageId: 'om_d', reactionId: 'rx-3' },
       { op: 'remove', messageId: 'om_b', reactionId: 'rx-2' },
     ]);
 
@@ -526,7 +535,7 @@ describe('FeishuInboundReactions', () => {
     expect(active.size).toBe(0);
   });
 
-  it('markUncertain keeps Get visible and allows top-level clearTeamChatInProgress while preserving in-flight Get', async () => {
+  it('markUncertain keeps Get visible and allows top-level clearRecipientChatInProgress while preserving in-flight Get', async () => {
     const active = new Map<string, string>();
     let seq = 0;
     const reactions = new FeishuInboundReactions({
@@ -553,7 +562,7 @@ describe('FeishuInboundReactions', () => {
       'om_uncertain:Get',
     ]);
 
-    reactions.clearTeamChatInProgress('team-a', 'oc_g');
+    reactions.clearRecipientChatInProgress('team-a', 'oc_g');
     await reactions.drain();
     expect([...active.values()]).toEqual(['om_inflight:Get']);
 

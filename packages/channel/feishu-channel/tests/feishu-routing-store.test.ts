@@ -426,11 +426,34 @@ describe('FeishuRoutingStore — binding access overrides and cot_preferences', 
     const store = newStore(channelId);
     await store.load();
     expect(store.current.cot_preferences).toBeUndefined();
+    expect(store.current.dispatcher_cot_mode).toBeUndefined();
     expect(store.current.bindings[0]).not.toHaveProperty('trust_group');
     expect(store.current.bindings[0]).not.toHaveProperty('require_mention');
   });
 
-  it('round-trips trust_group, require_mention, and cot_preferences', async () => {
+  it('reads legacy boolean cot_preferences as on/off without rebuild', async () => {
+    const channelId = 'chan-legacy-bool-cot';
+    writeFileSync(
+      join(dir, routingDocumentFilename(channelId)),
+      JSON.stringify({
+        version: 1,
+        dispatcher_id: 'disp-1',
+        channel_id: channelId,
+        bindings: [],
+        spaces: [],
+        cot_preferences: { 'team-a': true, 'team-b': false },
+        updated_at: 1,
+      }),
+    );
+    const store = newStore(channelId);
+    await store.load();
+    expect(store.current.cot_preferences).toEqual({
+      'team-a': 'on',
+      'team-b': 'off',
+    });
+  });
+
+  it('round-trips trust_group, require_mention, cot_preferences, and dispatcher_cot_mode', async () => {
     const channelId = 'chan-overrides-roundtrip';
     const store = newStore(channelId);
     await store.load();
@@ -446,7 +469,12 @@ describe('FeishuRoutingStore — binding access overrides and cot_preferences', 
         created_at: 1,
         updated_at: 1,
       });
-      doc.cot_preferences = { 'team-a': false };
+      doc.cot_preferences = {
+        'team-a': 'off',
+        'team-b': 'on',
+        'team-c': 'verbose',
+      };
+      doc.dispatcher_cot_mode = 'on';
       return true;
     });
     const reloaded = newStore(channelId);
@@ -455,19 +483,28 @@ describe('FeishuRoutingStore — binding access overrides and cot_preferences', 
       trust_group: true,
       require_mention: false,
     });
-    expect(reloaded.current.cot_preferences).toEqual({ 'team-a': false });
+    expect(reloaded.current.cot_preferences).toEqual({
+      'team-a': 'off',
+      'team-b': 'on',
+      'team-c': 'verbose',
+    });
+    expect(reloaded.current.dispatcher_cot_mode).toBe('on');
   });
 
   it.each([
     { name: 'array cot_preferences', patch: { cot_preferences: [] } },
     { name: 'null cot_preferences', patch: { cot_preferences: null } },
     {
-      name: 'non-boolean cot_preferences value',
-      patch: { cot_preferences: { 'team-a': 'off' } },
+      name: 'invalid string cot_preferences value',
+      patch: { cot_preferences: { 'team-a': 'standard' } },
+    },
+    {
+      name: 'numeric cot_preferences value',
+      patch: { cot_preferences: { 'team-a': 1 } },
     },
     {
       name: 'empty key in cot_preferences',
-      patch: { cot_preferences: { '': true } },
+      patch: { cot_preferences: { '': 'on' } },
     },
   ])('fails loud on malformed $name', async ({ patch }) => {
     const channelId = 'chan-bad-cot';
@@ -484,6 +521,29 @@ describe('FeishuRoutingStore — binding access overrides and cot_preferences', 
       }),
     );
     await expect(newStore(channelId).load()).rejects.toThrow(/cot_preferences/);
+  });
+
+  it.each([
+    { name: 'boolean dispatcher_cot_mode', value: true },
+    { name: 'null dispatcher_cot_mode', value: null },
+    { name: 'unknown string dispatcher_cot_mode', value: 'full' },
+  ])('fails loud on malformed $name', async ({ value }) => {
+    const channelId = 'chan-bad-dispatcher-cot';
+    writeFileSync(
+      join(dir, routingDocumentFilename(channelId)),
+      JSON.stringify({
+        version: 1,
+        dispatcher_id: 'disp-1',
+        channel_id: channelId,
+        bindings: [],
+        spaces: [],
+        dispatcher_cot_mode: value,
+        updated_at: 1,
+      }),
+    );
+    await expect(newStore(channelId).load()).rejects.toThrow(
+      /dispatcher_cot_mode/,
+    );
   });
 
   it.each([

@@ -1,6 +1,7 @@
 /**
- * Fail-open inbound reaction receipt (`Get` → `OnIt`) for `@`-mentioned chat
- * messages routed to a Team whose effective COT display mode is `off`.
+ * Fail-open inbound reaction receipt (`Get` → `OnIt`) for `@`-mentioned group
+ * messages and direct messages (`p2p`) routed to a Team (`string`) or
+ * Dispatcher (`null`) whose effective COT display mode is `off`.
  *
  * Restores the original pre-COT add-then-cancel reaction lifecycle on a
  * strictly non-blocking, per-message serialized state machine without
@@ -10,11 +11,13 @@
  *   it, and then removing `Get` (no zero-reaction flicker; failed `OnIt` keeps
  *   `Get`);
  * - `clearMessage` (on direct reply to `message_id`) latches reply-wins across
- *   every in-flight race; `clearTeamChatInProgress` clears admitted `OnIt`
- *   receipts when the Team sends a top-level reply in that chat;
+ *   every in-flight race; `clearRecipientChatInProgress` clears admitted `OnIt`
+ *   and uncertain `Get` receipts when the recipient sends a top-level reply in
+ *   that chat;
  * - `abortMessage` cancels/removes `Get` on non-admitted submissions without
  *   latching reply-wins so valid retries still receive `Get` → `OnIt`;
- * - `clearTeam` / `close` clean up on Team close, `/cot on`, or teardown.
+ * - `clearRecipient` / `close` clean up on Team close, `/cot on`,
+ *   `/cot verbose`, or teardown.
  */
 import type { DreamuxLogger } from '@excitedjs/dreamux-types';
 import { errorInfo } from '@excitedjs/dreamux-utils';
@@ -34,7 +37,7 @@ interface ActiveReaction {
 }
 
 interface MessageReactionTrack {
-  teamName: string;
+  recipient: string | null;
   chatId: string;
   desired: 'received' | 'in_progress' | 'cleared';
   /** True once Core submission settled (`submitted` or uncertain), so a top-level reply in that chat may clear it. */
@@ -72,7 +75,7 @@ export class FeishuInboundReactions {
    */
   markReceived(
     messageId: string,
-    teamName: string,
+    recipient: string | null,
     chatId: string = '',
   ): boolean {
     if (this.closed || messageId === '') return false;
@@ -80,7 +83,7 @@ export class FeishuInboundReactions {
     const existing = this.tracks.get(messageId);
     if (existing !== undefined) {
       if (existing.desired !== 'cleared') return false;
-      existing.teamName = teamName;
+      existing.recipient = recipient;
       existing.chatId = chatId;
       existing.desired = 'received';
       existing.topLevelClearable = false;
@@ -89,7 +92,7 @@ export class FeishuInboundReactions {
     }
     this.evictOverflowTracks();
     this.tracks.set(messageId, {
-      teamName,
+      recipient,
       chatId,
       desired: 'received',
       topLevelClearable: false,
@@ -137,14 +140,14 @@ export class FeishuInboundReactions {
 
   /**
    * Clear settled (`in_progress` or uncertain `received`) reactions for
-   * `teamName` in `chatId` when the Team sends a reply without explicitly
-   * naming a `message_id`, leaving still-in-flight pre-admission `Get` receipts
-   * untouched.
+   * `recipient` (`string` Team name or `null` Dispatcher) in `chatId` when it
+   * sends a reply without explicitly naming a `message_id`, leaving
+   * still-in-flight pre-admission `Get` receipts untouched.
    */
-  clearTeamChatInProgress(teamName: string, chatId: string): void {
+  clearRecipientChatInProgress(recipient: string | null, chatId: string): void {
     for (const [messageId, track] of [...this.tracks]) {
       if (
-        track.teamName === teamName &&
+        track.recipient === recipient &&
         track.chatId === chatId &&
         track.desired !== 'cleared' &&
         track.topLevelClearable
@@ -163,10 +166,10 @@ export class FeishuInboundReactions {
     this.clearTrack(messageId);
   }
 
-  /** Clear every tracked reaction belonging to `teamName` (e.g. team closed or `/cot on`). */
-  clearTeam(teamName: string): void {
+  /** Clear every tracked reaction belonging to `recipient` (e.g. team closed or COT re-enabled). */
+  clearRecipient(recipient: string | null): void {
     for (const [messageId, track] of [...this.tracks]) {
-      if (track.teamName === teamName) {
+      if (track.recipient === recipient) {
         this.clearTrack(messageId);
       }
     }

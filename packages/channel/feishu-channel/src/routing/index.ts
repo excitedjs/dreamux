@@ -41,6 +41,7 @@ import {
 } from './store.js';
 import type {
   FeishuBindingRecord,
+  FeishuCotMode,
   FeishuDocSubscriptionRecord,
   FeishuRoutingDocument,
   FeishuSpaceRecord,
@@ -283,32 +284,41 @@ export class FeishuRouting {
     );
   }
 
-  /** Explicit per-Team COT preference (`true`/`false`), or `undefined` when using default. */
-  cotPreference(teamName: string): boolean | undefined {
+  /** Explicit COT mode for a Team (`string`) or Dispatcher (`null`), or `undefined` when using default. */
+  cotPreference(teamName: string | null): FeishuCotMode | undefined {
+    if (teamName === null) {
+      return this.store.current.dispatcher_cot_mode;
+    }
     const prefs = this.store.current.cot_preferences;
     return prefs !== undefined && Object.hasOwn(prefs, teamName)
       ? prefs[teamName]
       : undefined;
   }
 
-  /** Persist an explicit per-Team COT preference atomically; idempotent repeats skip disk writes. */
+  /** Persist an explicit COT mode atomically for a Team or Dispatcher; idempotent repeats skip disk writes. */
   async setCotPreference(
-    teamName: string,
-    enabled: boolean,
-  ): Promise<{ enabled: boolean; changed: boolean }> {
+    teamName: string | null,
+    mode: FeishuCotMode,
+  ): Promise<{ mode: FeishuCotMode; changed: boolean }> {
     let changed = false;
     await updateRoutingDocument(this.store, this.opts.stateDir, (document) => {
+      if (teamName === null) {
+        if (document.dispatcher_cot_mode === mode) return false;
+        document.dispatcher_cot_mode = mode;
+        changed = true;
+        return true;
+      }
       const prefs = document.cot_preferences;
       const prev =
         prefs !== undefined && Object.hasOwn(prefs, teamName)
           ? prefs[teamName]
           : undefined;
-      if (prev === enabled) return false;
-      document.cot_preferences = { ...(prefs ?? {}), [teamName]: enabled };
+      if (prev === mode) return false;
+      document.cot_preferences = { ...(prefs ?? {}), [teamName]: mode };
       changed = true;
       return true;
     });
-    return { enabled, changed };
+    return { mode, changed };
   }
 
   // ── Bindings ───────────────────────────────────────────────────────────
@@ -329,10 +339,7 @@ export class FeishuRouting {
     rootMessageId: string | null;
     unmentionedCooldownMs?: number;
     unmentionedCooldownChanged?: boolean;
-    groupAccessTransition?: {
-      previous: GroupGateOverrides;
-      next: GroupGateOverrides;
-    };
+    groupAccessChanged?: boolean;
   }> {
     if (
       (input.groupAccess !== undefined ||
@@ -367,9 +374,7 @@ export class FeishuRouting {
       ...(outcome.unmentionedCooldownChanged
         ? { unmentionedCooldownChanged: true }
         : {}),
-      ...(outcome.groupAccessTransition !== undefined
-        ? { groupAccessTransition: outcome.groupAccessTransition }
-        : {}),
+      ...(outcome.groupAccessChanged ? { groupAccessChanged: true } : {}),
     };
   }
 

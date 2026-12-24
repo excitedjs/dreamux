@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Unify Feishu COT display modes around off/on/verbose across /cot [off|on|verbose], routing state (with backward-compatible reading of legacy boolean cot_preferences), and COT adapter; default Teams with trust_group: true or effective require_mention: false to off and ordinary Teams/Dispatcher to verbose; allow explicit /cot overrides (including switching to verbose on trusted groups) and support /cot for the Dispatcher in DM and unbound groups.",
+      "type": "minor",
+      "packageName": "@excitedjs/feishu-channel"
+    }
+  ],
+  "packageName": "@excitedjs/feishu-channel",
+  "email": "053700@gmail.com"
+}

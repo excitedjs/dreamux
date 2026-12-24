@@ -11,11 +11,12 @@ Accepted `dispatchers[].channels[].config` fields:
   fails config loading with a `card_mode` diagnostic.
 - `cot`: optional object with one switch, `reasoning` (boolean, default
   `false`). When `true`, the Channel shows the runtime's native reasoning
-  blocks on its COT cards, each headed once by `Thinking...`, with card updates
-  paced to at most one append every 500 ms. When `false` or absent, reasoning
-  is not displayed; final answers, tool rows, and every other card element are
-  unchanged. This switch does not stop any runtime from producing reasoning —
-  it only controls this Channel's display.
+  blocks on its COT cards in `verbose` mode (not in `on` or `off`), each headed
+  once by `Thinking...`, with card updates paced to at most one append every
+  500 ms. When `false` or absent, reasoning is not displayed; final answers,
+  tool rows, and every other card element are unchanged. This switch does not
+  stop any runtime from producing reasoning — it only controls this Channel's
+  display.
 - `unmentioned_cooldown_ms`: optional non-negative integer (milliseconds),
   default `60000` (1 minute). Controls the channel-global minimum interval
   between consecutive aggregated unmentioned human group flushes per
@@ -61,8 +62,9 @@ is no root allowlist, image argument, media-cover generation or delivery ledger.
 The built-in Feishu Channel owns which conversation reaches which Team, its
 collaboration-space provisioning policy, which documents' comments reach which
 recipient, optional whole-group binding overrides (`trust_group`,
-`require_mention`, `unmentioned_cooldown_ms`), and optional explicit per-Team
-COT display preferences (`cot_preferences`). All of them live in one
+`require_mention`, `unmentioned_cooldown_ms`), and optional explicit COT
+display mode preferences (`cot_preferences` per Team and `dispatcher_cot_mode`
+for the Dispatcher). All of them live in one
 server-owned document per configured channel at
 `~/.dreamux/state/<dispatcher-id>/feishu-routing.<channel-slug>.<digest>.json`,
 where the slug and digest are both derived from the configured channel `id`.
@@ -72,12 +74,13 @@ extensions close.
 
 - It is fully server-owned. Do not edit, copy over, synthesize, or delete it as
   an operational repair, and do not hand-write a binding into it.
-- Change it only through the Channel's own MCP tools: `bind_channel` /
+- Change it only through the Channel's own MCP tools (`bind_channel` /
   `unbind_channel` for one conversation, `bind_collaboration_space` /
   `unbind_collaboration_space` for provisioning policy, and
   `subscribe_document` / `unsubscribe_document` for a document whose comments
-  reach the caller. `list_bindings`, `get_collaboration_space`,
-  `list_collaboration_spaces`, and `list_subscriptions` read it.
+  reach the caller) and the `/cot` slash command for COT mode preferences.
+  `list_bindings`, `get_collaboration_space`, `list_collaboration_spaces`, and
+  `list_subscriptions` read it.
 - A bind names an existing, open Team; Dreamux refuses a bind to a missing or
   closed Team and writes nothing. Dissolving a Team invalidates its routes,
   drops its document subscriptions, and removes its `cot_preferences` entry in
@@ -92,12 +95,16 @@ extensions close.
   `group.policy: "block"`, omitted values are preserved on same-Team rebinds,
   reset to defaults when binding a different Team without passing them, and
   removed automatically when the route is unbound or the Team dissolves.
-- Optional `cot_preferences` is a `Record<string, boolean>` map (omitted on disk
-  when empty) storing explicit `/cot on` / `/cot off` overrides per Team name.
-  When absent for a Team, COT cards default to off if its bound group has
-  effective `require_mention === false`, and on otherwise. Malformed
-  `cot_preferences` or malformed/non-group `trust_group`/`require_mention`/
-  `unmentioned_cooldown_ms` fields fail routing initialization loud.
+- Optional `cot_preferences` is a `Record<string, "off" | "on" | "verbose">`
+  map (omitted on disk when empty) storing explicit `/cot off|on|verbose`
+  overrides per Team name, and optional `dispatcher_cot_mode`
+  (`"off" | "on" | "verbose"`, omitted when unset) stores the explicit override
+  for the Dispatcher. When absent for a Team, COT cards default to `off` if any
+  binding owned by that Team has `trust_group === true` or effective
+  `require_mention === false`, and `verbose` otherwise; the Dispatcher defaults
+  to `verbose`. Malformed `cot_preferences`, `dispatcher_cot_mode`, or
+  malformed/non-group `trust_group`/`require_mention`/`unmentioned_cooldown_ms`
+  fields fail routing initialization loud.
 - A chat carries either a whole-chat binding or a collaboration space, never
   both, because a whole-chat binding claims every topic under it that has no
   binding of its own and would leave a space's new topics without a Team of

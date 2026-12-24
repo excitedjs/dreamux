@@ -24,11 +24,6 @@ export interface BoundRouteMatch {
   readonly matched: FeishuTarget;
 }
 
-export interface GroupAccessTransition {
-  readonly previous: GroupGateOverrides;
-  readonly next: GroupGateOverrides;
-}
-
 export interface BindMutationInput {
   readonly target: FeishuTarget;
   readonly teamName: string;
@@ -48,7 +43,7 @@ export interface BindMutationOutcome {
   readonly rootMessageId: string | null;
   readonly unmentionedCooldownMs?: number;
   readonly unmentionedCooldownChanged: boolean;
-  readonly groupAccessTransition?: GroupAccessTransition;
+  readonly groupAccessChanged: boolean;
 }
 
 export function toTargetRecord(target: FeishuTarget): FeishuTargetRecord {
@@ -225,12 +220,10 @@ export function applyBindMutation(
       sameTeam ? existing : undefined,
       input.unmentionedCooldownMs,
     );
-    const groupAccessTransition =
+    const groupAccessChanged =
       input.target.kind === 'group' &&
       ((prevAccess.trustGroup === true) !== (nextAccess.trustGroup === true) ||
-        prevAccess.requireMention !== nextAccess.requireMention)
-        ? { previous: prevAccess, next: nextAccess }
-        : undefined;
+        prevAccess.requireMention !== nextAccess.requireMention);
     const nextTrust = nextAccess.trustGroup === true ? true : undefined;
     const nextMention = nextAccess.requireMention;
     const unchanged =
@@ -266,7 +259,7 @@ export function applyBindMutation(
         ? { unmentionedCooldownMs: nextCooldown }
         : {}),
       unmentionedCooldownChanged: prevCooldown !== nextCooldown,
-      ...(groupAccessTransition !== undefined ? { groupAccessTransition } : {}),
+      groupAccessChanged,
     };
   }
 
@@ -275,11 +268,9 @@ export function applyBindMutation(
     undefined,
     input.unmentionedCooldownMs,
   );
-  const groupAccessTransition =
+  const groupAccessChanged =
     input.target.kind === 'group' &&
-    (nextAccess.trustGroup === true || nextAccess.requireMention !== undefined)
-      ? { previous: prevAccess, next: nextAccess }
-      : undefined;
+    (nextAccess.trustGroup === true || nextAccess.requireMention !== undefined);
   document.bindings.push({
     target: toTargetRecord(input.target),
     display: input.display,
@@ -305,6 +296,6 @@ export function applyBindMutation(
       ? { unmentionedCooldownMs: nextCooldown }
       : {}),
     unmentionedCooldownChanged: nextCooldown !== undefined,
-    ...(groupAccessTransition !== undefined ? { groupAccessTransition } : {}),
+    groupAccessChanged,
   };
 }

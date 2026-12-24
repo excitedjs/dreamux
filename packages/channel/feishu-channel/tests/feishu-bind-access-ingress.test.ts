@@ -276,6 +276,31 @@ async function createHarness(opts?: {
     await session.lifecycle.drain();
   }
 
+  async function sendDm(input: {
+    chatId: string;
+    text: string;
+    senderId?: string;
+    messageId?: string;
+  }) {
+    const event: FeishuInboundEvent = {
+      messageId: input.messageId ?? `om_${Math.random().toString(36).slice(2)}`,
+      chatId: input.chatId,
+      chatType: 'p2p',
+      senderId: input.senderId ?? 'ou_operator',
+      senderType: 'user',
+      senderName: 'Operator',
+      messageType: 'text',
+      rawContent: JSON.stringify({ text: input.text }),
+      text: input.text,
+      resources: [],
+      mentions: [],
+      createTime: '1',
+      raw: {},
+    };
+    await bot.inject(event);
+    await session.lifecycle.drain();
+  }
+
   async function flushTime(ms: number) {
     await vi.advanceTimersByTimeAsync(ms);
     await session.lifecycle.drain();
@@ -303,6 +328,7 @@ async function createHarness(opts?: {
     openTeams,
     invokeMcp,
     sendGroup,
+    sendDm,
     flushTime,
     closeSession,
     emitCore,
@@ -673,7 +699,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     await h.closeSession();
   });
 
-  it('Team-scoped /cot defaults off for require_mention: false, isolates Teams & Dispatcher, persists across restart, and cleans up on close', async () => {
+  it('Team-scoped /cot defaults off for trust_group or require_mention: false and verbose otherwise, switches freely between off/on/verbose, persists across restart, and cleans up on close', async () => {
     const access: DispatcherAccessStateV3 = {
       ...defaultDispatcherAccessState(),
       allow_users: ['ou_operator'],
@@ -681,7 +707,8 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     };
     const h = await createHarness({ access, cotReasoning: false });
 
-    // Bind team-a with require_mention: false (COT defaults OFF), team-b with default mention (COT defaults ON).
+    // Bind team-a with trust_group + require_mention: false (COT defaults OFF),
+    // team-b in an ordinary private group (COT defaults VERBOSE).
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_a',
       team_name: 'team-a',
@@ -691,10 +718,9 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_b',
       team_name: 'team-b',
-      trust_group: true,
     });
 
-    // /cot in oc_a reports default-off.
+    // /cot in oc_a reports default-off; /cot in oc_b reports default verbose.
     await h.sendGroup({
       chatId: 'oc_a',
       senderId: 'ou_operator',
@@ -702,7 +728,16 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       mentioned: true,
     });
     expect(h.bot.sentMessages.at(-1)?.text).toContain(
-      'currently off (default when require_mention is false',
+      'currently off (default when trust_group is true or require_mention is false',
+    );
+    await h.sendGroup({
+      chatId: 'oc_b',
+      senderId: 'ou_operator',
+      text: '/cot',
+      mentioned: true,
+    });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'COT mode for Team "team-b" is currently verbose (default).',
     );
 
     // Inbound to team-a opens NO COT card; inbound to team-b DOES open a COT card.
@@ -724,7 +759,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     expect(h.cot.cards.filter((c) => c.chatId === 'oc_a')).toHaveLength(0);
     expect(h.cot.cards.filter((c) => c.chatId === 'oc_b')).toHaveLength(1);
 
-    // /cot off in oc_b closes team-b's active card cleanly; team-a /cot on enables team-a only.
+    // /cot off in oc_b closes team-b's active card cleanly; team-a /cot on enables brief mode for team-a only.
     await h.sendGroup({
       chatId: 'oc_b',
       senderId: 'ou_operator',
@@ -733,7 +768,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     });
     await h.flushTime(1_000);
     expect(h.bot.sentMessages.at(-1)?.text).toBe(
-      'COT cards for Team "team-b" are now off.',
+      'COT mode for Team "team-b" is now off.',
     );
     expect(cotTerminal(h.cot.cards[0]!)).toBe('done');
 
@@ -744,10 +779,10 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       mentioned: true,
     });
     expect(h.bot.sentMessages.at(-1)?.text).toBe(
-      'COT cards for Team "team-a" are now on.',
+      'COT mode for Team "team-a" is now on.',
     );
 
-    // Team A emits allowlisted public-progress COT cards; Team B stays silent; Dispatcher still emits COT.
+    // Team A emits allowlisted brief (`on`) COT cards; Team B stays silent; Dispatcher still emits COT.
     await h.sendGroup({
       chatId: 'oc_a',
       senderId: 'ou_operator',
@@ -833,6 +868,41 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       1,
     );
 
+    // Team A can manually upgrade to `/cot verbose` mid-turn even with trust_group + require_mention: false,
+    // retaining the existing anchor so subsequent activity opens a fresh verbose card under om_a2!
+    await h.sendGroup({
+      chatId: 'oc_a',
+      senderId: 'ou_operator',
+      text: '/cot verbose',
+      mentioned: true,
+    });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'COT mode for Team "team-a" is now verbose.',
+    );
+    h.emitCore(message(teamARecipient, 'SYNTH_VERBOSE_ASSISTANT_VISIBLE'));
+    h.emitCore(
+      activity(teamARecipient, {
+        kind: 'tool.call',
+        id: 'tc-2',
+        toolName: 'Read',
+        action: 'read',
+        status: 'started',
+        summary: 'SYNTH_VERBOSE_PATH_VISIBLE',
+        invocation: null,
+        arguments: null,
+        items: [],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    await h.flushTime(1_000);
+    const aVerboseCard = h.cot.cards.filter((c) => c.chatId === 'oc_a').at(-1)!;
+    expect(aVerboseCard.originMessageId).toBe('om_a2');
+    const aVerboseSerialized = JSON.stringify(aVerboseCard.events);
+    expect(aVerboseSerialized).toContain('SYNTH_VERBOSE_ASSISTANT_VISIBLE');
+    expect(aVerboseSerialized).toContain('SYNTH_VERBOSE_PATH_VISIBLE');
+
     // Final reply tool works unaffected for team-b even with COT off.
     const replyRes = await h.invokeMcp(LEADER_B, 'reply', {
       chat_id: 'oc_b',
@@ -849,8 +919,8 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       stateDir: savedStateDir,
       attachmentCacheDir: savedCacheDir,
     });
-    expect(h2.session.routing.cotPreference('team-a')).toBe(true);
-    expect(h2.session.routing.cotPreference('team-b')).toBe(false);
+    expect(h2.session.routing.cotPreference('team-a')).toBe('verbose');
+    expect(h2.session.routing.cotPreference('team-b')).toBe('off');
     expect(h2.session.routing.groupAccessForChat('oc_a')).toEqual({
       trustGroup: true,
       requireMention: false,
@@ -867,7 +937,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     });
     expect(h3.session.routing.cotPreference('team-a')).toBeUndefined();
     expect(h3.session.routing.groupAccessForChat('oc_a')).toEqual({});
-    expect(h3.session.routing.cotPreference('team-b')).toBe(false);
+    expect(h3.session.routing.cotPreference('team-b')).toBe('off');
     await h3.closeSession();
   });
 
@@ -1087,8 +1157,8 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       DEFAULT_UNMENTIONED_MAX_CHARS,
     );
 
-    // 4. Mixed multi-group Team: team-c bound to BOTH a require_mention:false group AND an ordinary group
-    // has COT uniformly OFF across both groups (no unfinishable receipt card opened).
+    // 4. Mixed multi-group Team: team-c bound to BOTH a require_mention:false group AND an ordinary private group
+    // (no trust_group) has COT uniformly OFF across both groups (Team-scoped default_off).
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_mix_no_mention',
       team_name: 'team-c',
@@ -1098,7 +1168,6 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_mix_normal',
       team_name: 'team-c',
-      trust_group: true,
     });
     await h.sendGroup({
       chatId: 'oc_mix_normal',
@@ -2181,7 +2250,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     await h.closeSession();
   });
 
-  it('quarantines queued COT outbox events on /cot on, /cot off, mid-turn trust removal, A->B handover, and mixed parent/exact-topic public floor', async () => {
+  it('quarantines queued COT outbox events on /cot on, /cot off, mid-turn trust_group default-off, mid-turn /cot verbose upgrade, and A->B handover', async () => {
     const access: DispatcherAccessStateV3 = {
       ...defaultDispatcherAccessState(),
       dm_policy: 'allowlist',
@@ -2190,8 +2259,8 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     };
     const h = await createHarness({ access, cotReasoning: true });
 
-    // Block `createCot` on the FakeCotClient, start a standard card, queue raw
-    // standard markers into its outbox while create is stalled, then toggle
+    // Block `createCot` on the FakeCotClient, start a verbose card, queue raw
+    // verbose markers into its outbox while create is stalled, then toggle
     // /cot on BEFORE releasing createCot -> ZERO queued raw markers may be sent!
     const origCreate = h.cot.createCot.bind(h.cot);
     let releaseCreate!: () => void;
@@ -2264,7 +2333,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       mentioned: true,
     });
     expect(h.bot.sentMessages.at(-1)?.text).toBe(
-      'COT cards for Team "team-a" are now on (public progress mode).',
+      'COT mode for Team "team-a" is now on.',
     );
     createSpy.mockRestore();
     releaseCreate();
@@ -2278,7 +2347,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     expect(card0Serialized).not.toContain('SYNTH_QUEUED_TOOL_CMD');
     expect(cotTerminal(h.cot.cards[0]!)).toBe('done');
 
-    // Subsequent activity opens a FRESH public_progress card (never reusing card 0).
+    // Subsequent activity opens a FRESH brief (`on`) card (never reusing card 0).
     h.emitCore(
       activity(teamARecipient, {
         kind: 'assistant.reasoning',
@@ -2369,30 +2438,29 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     );
     expect(cotTerminal(qCards[1]!)).toBe('done');
 
-    // 2. Mid-turn trust_group: true -> trust_group: false removal NEVER downgrades live presentation to standard.
+    // 2. Enabling trust_group: true mid-turn transitions an ordinary Team from default verbose -> default off
+    //    (closes card & retires anchor so subsequent raw events emit nothing); disabling trust_group returns
+    //    the Team to default verbose on the next turn.
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_trust_drop',
       team_name: 'team-b',
-      trust_group: true,
     });
     await h.sendGroup({
       chatId: 'oc_trust_drop',
       senderId: 'ou_operator',
       messageId: 'om_td_1',
-      text: 'start trusted turn',
+      text: 'start ordinary turn',
       mentioned: true,
     });
     await h.flushTime(1_000);
-    const bCardsBefore = h.cot.cards.filter(
-      (c) => c.chatId === 'oc_trust_drop',
-    );
-    expect(bCardsBefore).toHaveLength(1);
+    expect(
+      h.cot.cards.filter((c) => c.chatId === 'oc_trust_drop'),
+    ).toHaveLength(1);
 
-    // Same-Team rebind removing trust_group mid-turn -> closes card & retires anchor so raw events never leak.
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_trust_drop',
       team_name: 'team-b',
-      trust_group: false,
+      trust_group: true,
     });
     const teamBRecipient = {
       teammateName: 'leader-b',
@@ -2404,102 +2472,68 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
         kind: 'assistant.reasoning',
         id: 'td-r1',
         partIndex: 0,
-        text: 'SYNTH_POST_TRUST_REMOVAL_REASONING',
+        text: 'SYNTH_POST_TRUST_ENABLE_REASONING',
         status: 'completed',
         occurredAt: Date.now(),
       }),
     );
-    h.emitCore(message(teamBRecipient, 'SYNTH_POST_TRUST_REMOVAL_ASSISTANT'));
+    h.emitCore(message(teamBRecipient, 'SYNTH_POST_TRUST_ENABLE_ASSISTANT'));
     await h.flushTime(1_000);
     const bCardsAfter = h.cot.cards.filter((c) => c.chatId === 'oc_trust_drop');
     expect(bCardsAfter).toHaveLength(1);
     expect(cotTerminal(bCardsAfter[0]!)).toBe('done');
     expect(JSON.stringify(bCardsAfter[0]!.events)).not.toContain(
-      'SYNTH_POST_TRUST_REMOVAL_REASONING',
+      'SYNTH_POST_TRUST_ENABLE_REASONING',
     );
     expect(JSON.stringify(bCardsAfter[0]!.events)).not.toContain(
-      'SYNTH_POST_TRUST_REMOVAL_ASSISTANT',
+      'SYNTH_POST_TRUST_ENABLE_ASSISTANT',
     );
 
-    // 3. Mixed parent/exact-topic public floor: parent oc_pub_mix has trust_group: true for team-b,
-    // while team-c owns exact topic omt_c in oc_pub_mix -> team-c enforces public_progress floor (no private leak!).
-    h.bot.setChatMode('oc_pub_mix', 'topic');
+    // Next @-mention under trust_group: true gets reaction receipt and zero new COT cards.
+    await h.sendGroup({
+      chatId: 'oc_trust_drop',
+      senderId: 'ou_operator',
+      messageId: 'om_td_2',
+      text: 'trusted turn defaults off',
+      mentioned: true,
+    });
+    await h.flushTime(100);
+    expect(
+      h.cot.cards.filter((c) => c.chatId === 'oc_trust_drop'),
+    ).toHaveLength(1);
+    expect(
+      h.bot.reactions
+        .filter((r) => r.messageId === 'om_td_2')
+        .map((r) => r.emoji),
+    ).toEqual([IN_PROGRESS_REACTION_EMOJI]);
+
+    // Turning trust_group back off returns Team B (which has no explicit /cot override) to default verbose.
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
-      chat_id: 'oc_pub_mix',
+      chat_id: 'oc_trust_drop',
       team_name: 'team-b',
-      trust_group: true,
-    });
-    await h.invokeMcp(DISPATCHER, 'bind_channel', {
-      chat_id: 'oc_pub_mix',
-      thread_id: 'omt_c',
-      team_name: 'team-c',
+      trust_group: false,
     });
     await h.sendGroup({
-      chatId: 'oc_pub_mix',
-      threadId: 'omt_c',
+      chatId: 'oc_trust_drop',
       senderId: 'ou_operator',
-      messageId: 'om_mix_c_1',
-      text: 'work in exact topic of public group',
+      messageId: 'om_td_3',
+      text: 'back to verbose default',
       mentioned: true,
     });
-    const teamCRecipient = {
-      teammateName: 'leader-c',
-      role: 'team_leader' as const,
-      teamName: 'team-c',
-    };
-    h.emitCore(
-      activity(teamCRecipient, {
-        kind: 'assistant.reasoning',
-        id: 'mc-r1',
-        partIndex: 0,
-        text: 'SYNTH_MIXED_TOPIC_REASONING_LEAK',
-        status: 'completed',
-        occurredAt: Date.now(),
-      }),
-    );
-    h.emitCore(message(teamCRecipient, 'SYNTH_MIXED_TOPIC_ASSISTANT_LEAK'));
-    h.emitCore(
-      activity(teamCRecipient, {
-        kind: 'tool.call',
-        id: 'mc-t1',
-        toolName: 'Edit',
-        action: 'edit',
-        status: 'started',
-        summary: 'SYNTH_MIXED_TOPIC_FILE_PATH',
-        invocation: null,
-        arguments: null,
-        items: [],
-        result: null,
-        error: null,
-        occurredAt: Date.now(),
-      }),
-    );
+    h.emitCore(message(teamBRecipient, 'SYNTH_RESTORED_VERBOSE_MSG'));
     await h.flushTime(1_000);
-    const mixCards = h.cot.cards.filter((c) => c.chatId === 'oc_pub_mix');
-    expect(mixCards).toHaveLength(1);
-    const mixSerialized = JSON.stringify(mixCards[0]!.events);
-    expect(mixSerialized).toContain('"toolCallName":"Edit"');
-    expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_REASONING_LEAK');
-    expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_ASSISTANT_LEAK');
-    expect(mixSerialized).not.toContain('SYNTH_MIXED_TOPIC_FILE_PATH');
-
-    // /cot on inside this chat (already forced into public_progress by parent trust_group) must report "already on" (not modeChangedOnly).
-    await h.sendGroup({
-      chatId: 'oc_pub_mix',
-      threadId: 'omt_c',
-      senderId: 'ou_operator',
-      text: '/cot on',
-      mentioned: true,
-    });
-    expect(h.bot.sentMessages.at(-1)?.text).toBe(
-      'COT cards for Team "team-c" are already on.',
+    const bCardsRestored = h.cot.cards.filter(
+      (c) => c.chatId === 'oc_trust_drop',
+    );
+    expect(bCardsRestored).toHaveLength(2);
+    expect(JSON.stringify(bCardsRestored[1]!.events)).toContain(
+      'SYNTH_RESTORED_VERBOSE_MSG',
     );
 
-    // 4. A -> B handover in the same chat: A's queued outbox is quarantined/interrupted; B gets its own fresh card.
+    // 3. A -> B handover in the same chat: A's queued outbox is quarantined/interrupted; B gets its own fresh card.
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_handover_cot',
       team_name: 'team-b',
-      trust_group: true,
     });
     await h.sendGroup({
       chatId: 'oc_handover_cot',
@@ -2529,7 +2563,6 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     await h.invokeMcp(DISPATCHER, 'bind_channel', {
       chat_id: 'oc_handover_cot',
       team_name: 'team-c',
-      trust_group: true,
     });
     await h.sendGroup({
       chatId: 'oc_handover_cot',
@@ -2547,6 +2580,317 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     );
     expect(hcCards[1]!.originMessageId).toBe('om_hc_2');
     await h.closeSession();
+  });
+
+  it('supports /cot [off|on|verbose] for Dispatcher in DM and unbound groups, persists across restart, stays isolated from Teams, and refuses provision topics', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: true },
+    };
+    const h = await createHarness({ access, cotReasoning: true });
+    const dispatcherRecipient = {
+      teammateName: 'dispatcher',
+      role: 'dispatcher' as const,
+      teamName: null,
+    };
+    const teamARecipient = {
+      teammateName: 'leader-a',
+      role: 'team_leader' as const,
+      teamName: 'team-a',
+    };
+
+    // Bind team-a (ordinary group -> default verbose) and a Collaboration Space.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_team_a',
+      team_name: 'team-a',
+    });
+    await h.session.routing.bindSpace({
+      spaceName: 'space-cot',
+      containerChatId: 'oc_space_cot',
+      display: null,
+      leaderAgentRuntime: 'codex',
+      identity: null,
+      repo: null,
+    });
+    h.bot.setChatMode('oc_space_cot', 'topic');
+
+    // 1. Default status in DM is verbose.
+    await h.sendDm({ chatId: 'oc_dm', text: '/cot' });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'COT mode for Dispatcher is currently verbose (default).',
+    );
+
+    // 2. Unprovisioned Collaboration Space topic refuses /cot without mutating Dispatcher mode.
+    await h.sendGroup({
+      chatId: 'oc_space_cot',
+      threadId: 'omt_unprov',
+      senderId: 'ou_operator',
+      text: '/cot off',
+      mentioned: true,
+    });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'This conversation has no bound Team.',
+    );
+    expect(h.session.routing.cotPreference(null)).toBeUndefined();
+
+    // 3. Switch Dispatcher to `on` (brief mode) from DM -> omits reasoning & raw payloads while Team A stays verbose.
+    await h.sendDm({ chatId: 'oc_dm', text: '/cot on' });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'COT mode for Dispatcher is now on.',
+    );
+    await h.sendDm({
+      chatId: 'oc_dm',
+      messageId: 'om_dm_on',
+      text: 'check status',
+    });
+    h.emitCore(
+      activity(dispatcherRecipient, {
+        kind: 'assistant.reasoning',
+        id: 'dr-1',
+        partIndex: 0,
+        text: 'SYNTH_DISP_ON_REASONING_HIDDEN',
+        status: 'completed',
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(message(dispatcherRecipient, 'SYNTH_DISP_ON_ASSISTANT_HIDDEN'));
+    h.emitCore(
+      activity(dispatcherRecipient, {
+        kind: 'tool.call',
+        id: 'dt-1',
+        toolName: 'Read',
+        action: 'read',
+        status: 'started',
+        summary: 'SYNTH_DISP_ON_PATH_HIDDEN',
+        invocation: null,
+        arguments: null,
+        items: [],
+        result: null,
+        error: null,
+        occurredAt: Date.now(),
+      }),
+    );
+    await h.sendGroup({
+      chatId: 'oc_team_a',
+      senderId: 'ou_operator',
+      messageId: 'om_ta_v1',
+      text: 'team a still verbose',
+      mentioned: true,
+    });
+    h.emitCore(message(teamARecipient, 'SYNTH_TEAM_A_VERBOSE_STILL_VISIBLE'));
+    await h.flushTime(1_000);
+
+    const dmOnCards = h.cot.cards.filter((c) => c.chatId === 'oc_dm');
+    expect(dmOnCards).toHaveLength(1);
+    const dmOnSerialized = JSON.stringify(dmOnCards[0]!.events);
+    expect(dmOnSerialized).toContain('"toolCallName":"Read"');
+    expect(dmOnSerialized).not.toContain('SYNTH_DISP_ON_REASONING_HIDDEN');
+    expect(dmOnSerialized).not.toContain('SYNTH_DISP_ON_ASSISTANT_HIDDEN');
+    expect(dmOnSerialized).not.toContain('SYNTH_DISP_ON_PATH_HIDDEN');
+    const taCards = h.cot.cards.filter((c) => c.chatId === 'oc_team_a');
+    expect(taCards).toHaveLength(1);
+    expect(JSON.stringify(taCards[0]!.events)).toContain(
+      'SYNTH_TEAM_A_VERBOSE_STILL_VISIBLE',
+    );
+
+    // 4. Switch Dispatcher to `off` -> closes open card, suppresses new cards, and shows Get -> OnIt in DM.
+    await h.sendDm({ chatId: 'oc_dm', text: '/cot off' });
+    await h.flushTime(500);
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'COT mode for Dispatcher is now off.',
+    );
+    expect(cotTerminal(dmOnCards[0]!)).toBe('done');
+
+    await h.sendDm({
+      chatId: 'oc_dm',
+      messageId: 'om_dm_off',
+      text: 'work silently',
+    });
+    await h.flushTime(50);
+    expect(h.cot.cards.filter((c) => c.chatId === 'oc_dm')).toHaveLength(1);
+    expect(
+      h.bot.reactions
+        .filter((r) => r.messageId === 'om_dm_off')
+        .map((r) => r.emoji),
+    ).toEqual([IN_PROGRESS_REACTION_EMOJI]);
+
+    // Dispatcher reply without message_id clears the DM reaction!
+    await h.invokeMcp(DISPATCHER, 'reply', {
+      chat_id: 'oc_dm',
+      text: 'done in DM',
+    });
+    await h.flushTime(50);
+    expect(
+      h.bot.reactions.filter((r) => r.messageId === 'om_dm_off'),
+    ).toHaveLength(0);
+
+    // 5. Switch Dispatcher to `verbose` from an unbound group -> full COT details + reasoning render again.
+    await h.sendGroup({
+      chatId: 'oc_unbound_disp',
+      senderId: 'ou_operator',
+      text: '/cot verbose',
+      mentioned: true,
+    });
+    expect(h.bot.sentMessages.at(-1)?.text).toBe(
+      'COT mode for Dispatcher is now verbose.',
+    );
+    await h.sendGroup({
+      chatId: 'oc_unbound_disp',
+      senderId: 'ou_operator',
+      messageId: 'om_disp_v',
+      text: 'verbose dispatcher turn',
+      mentioned: true,
+    });
+    h.emitCore(
+      activity(dispatcherRecipient, {
+        kind: 'assistant.reasoning',
+        id: 'dr-2',
+        partIndex: 0,
+        text: 'SYNTH_DISP_VERBOSE_REASONING_VISIBLE',
+        status: 'completed',
+        occurredAt: Date.now(),
+      }),
+    );
+    h.emitCore(message(dispatcherRecipient, 'SYNTH_DISP_VERBOSE_MSG_VISIBLE'));
+    await h.flushTime(1_000);
+    const dispVerboseCards = h.cot.cards.filter(
+      (c) => c.chatId === 'oc_unbound_disp',
+    );
+    expect(dispVerboseCards).toHaveLength(1);
+    const dispVerboseSerialized = JSON.stringify(dispVerboseCards[0]!.events);
+    expect(dispVerboseSerialized).toContain(
+      'SYNTH_DISP_VERBOSE_REASONING_VISIBLE',
+    );
+    expect(dispVerboseSerialized).toContain('SYNTH_DISP_VERBOSE_MSG_VISIBLE');
+
+    // 6. Persists across restart and survives Team dissolution.
+    await h.sendDm({ chatId: 'oc_dm', text: '/cot on' });
+    const savedStateDir = h.stateDir;
+    const savedCacheDir = h.attachmentCacheDir;
+    h.emitCore(teamState('team-a', 'leader-a', 'closed'));
+    await h.session.routing.close();
+    await h.closeSession();
+
+    const h2 = await createHarness({
+      stateDir: savedStateDir,
+      attachmentCacheDir: savedCacheDir,
+      access,
+    });
+    expect(h2.session.routing.cotPreference(null)).toBe('on');
+    await h2.sendDm({ chatId: 'oc_dm', text: '/cot' });
+    expect(h2.bot.sentMessages.at(-1)?.text).toBe(
+      'COT mode for Dispatcher is currently on.',
+    );
+    await h2.closeSession();
+  });
+
+  it('warms access.json on cold group and exact-topic bind_channel and reconciles live COT when a topic inherits global require_mention: false', async () => {
+    const access: DispatcherAccessStateV3 = {
+      ...defaultDispatcherAccessState(),
+      dm_policy: 'allowlist',
+      allow_users: ['ou_operator'],
+      group: { policy: 'follow-user', allow_chats: [], require_mention: false },
+    };
+    const h = await createHarness({ access });
+    // 1. Cold session: no inbound message has loaded access.json yet. Plain whole-group bind_channel.
+    const res = await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_cold_global_nomention',
+      team_name: 'team-a',
+    });
+    expect(res.ok).toBe(true);
+    await h.flushTime(100);
+    const teamARecipient = {
+      teammateName: 'leader-a',
+      role: 'team_leader' as const,
+      teamName: 'team-a',
+    };
+    h.emitCore(message(teamARecipient, 'SYNTH_COLD_BIND_LEAK'));
+    await h.flushTime(1_000);
+    expect(
+      h.cot.cards.filter((c) => c.chatId === 'oc_cold_global_nomention'),
+    ).toHaveLength(0);
+
+    // 2. Cold session exact-topic rebind with an existing root under global require_mention: false.
+    await h.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_cold_topic_chat',
+      thread_id: 'omt_cold_1',
+      team_name: 'team-b',
+    });
+    await h.session.routing.fillTopicRoot(
+      { kind: 'topic', chatId: 'oc_cold_topic_chat', threadId: 'omt_cold_1' },
+      'om_cold_topic_root',
+    );
+    const savedStateDir = h.stateDir;
+    const savedCacheDir = h.attachmentCacheDir;
+    await h.closeSession();
+
+    const hColdTopic = await createHarness({
+      stateDir: savedStateDir,
+      attachmentCacheDir: savedCacheDir,
+      access,
+    });
+    const topicRebind = await hColdTopic.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_cold_topic_chat',
+      thread_id: 'omt_cold_1',
+      team_name: 'team-b',
+    });
+    expect(topicRebind.ok).toBe(true);
+    await hColdTopic.flushTime(100);
+    const teamBRecipient = {
+      teammateName: 'leader-b',
+      role: 'team_leader' as const,
+      teamName: 'team-b',
+    };
+    hColdTopic.emitCore(message(teamBRecipient, 'SYNTH_COLD_TOPIC_BIND_LEAK'));
+    await hColdTopic.flushTime(1_000);
+    expect(
+      hColdTopic.cot.cards.filter((c) => c.chatId === 'oc_cold_topic_chat'),
+    ).toHaveLength(0);
+
+    // 3. Warm exact-topic bind inheriting global require_mention: false reconciles a Team's active
+    //    verbose card in another require_mention: true group immediately (even if quickly unbound).
+    await hColdTopic.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_warm_mention_true',
+      team_name: 'team-c',
+      require_mention: true,
+    });
+    await hColdTopic.sendGroup({
+      chatId: 'oc_warm_mention_true',
+      senderId: 'ou_operator',
+      messageId: 'om_warm_c1',
+      text: 'start verbose in mention-true group',
+      mentioned: true,
+    });
+    await hColdTopic.flushTime(100);
+    const teamCRecipient = {
+      teammateName: 'leader-c',
+      role: 'team_leader' as const,
+      teamName: 'team-c',
+    };
+    hColdTopic.emitCore(message(teamCRecipient, 'SYNTH_PRE_TOPIC_OFF_QUEUED'));
+    // Bind an exact topic inheriting global require_mention: false -> flips team-c default to off!
+    await hColdTopic.invokeMcp(DISPATCHER, 'bind_channel', {
+      chat_id: 'oc_warm_topic_inherit',
+      thread_id: 'omt_inherit_1',
+      team_name: 'team-c',
+    });
+    // Quickly unbind the topic within the 500ms append cadence -> queued text must stay quarantined!
+    await hColdTopic.invokeMcp(DISPATCHER, 'unbind_channel', {
+      chat_id: 'oc_warm_topic_inherit',
+      thread_id: 'omt_inherit_1',
+    });
+    await hColdTopic.flushTime(1_000);
+    const warmCards = hColdTopic.cot.cards.filter(
+      (c) => c.chatId === 'oc_warm_mention_true',
+    );
+    expect(warmCards).toHaveLength(1);
+    expect(cotTerminal(warmCards[0]!)).toBe('done');
+    expect(JSON.stringify(warmCards[0]!.events)).not.toContain(
+      'SYNTH_PRE_TOPIC_OFF_QUEUED',
+    );
+    await hColdTopic.closeSession();
   });
 
   it('overrides per-group unmentioned_cooldown_ms on bind_channel (preserve/null/cross-Team reset/topic inheritance/persistence/corrupt fail-loud)', async () => {
@@ -3357,7 +3701,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
       { kind: 'topic', chatId: 'oc_space_rx', threadId: 'omt_space_1' },
       'om_space_root',
     );
-    await h.session.routing.setCotPreference('team-a', false);
+    await h.session.routing.setCotPreference('team-a', 'off');
     h.bot.setChatMode('oc_space_rx', 'topic');
 
     await h.sendGroup({

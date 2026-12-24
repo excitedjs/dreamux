@@ -17,7 +17,7 @@ export class FeishuTeamSubmitter {
       cot: FeishuCotAdapter;
       commands: FeishuCoreCommands;
       reactions?: FeishuInboundReactions;
-      isCotOff?: (teamName: string, chatId: string) => boolean;
+      isCotOff?: (teamName: string | null) => boolean;
     },
   ) {}
 
@@ -49,13 +49,12 @@ export class FeishuTeamSubmitter {
     // Only a chat submission has a visible message to hang a card under; a
     // document comment opens none, and registers no correlation to suppress.
     const cotOff =
-      submission.kind === 'chat' &&
-      teamName !== null &&
-      (this.opts.isCotOff?.(teamName, submission.anchor.chatId) ?? false);
+      submission.kind === 'chat' && (this.opts.isCotOff?.(teamName) ?? false);
     const useMentionReaction =
       cotOff &&
       submission.kind === 'chat' &&
-      submission.mentioned === true &&
+      (submission.mentioned === true ||
+        submission.anchor.target.kind === 'p2p') &&
       this.opts.reactions !== undefined;
     const inbound =
       submission.kind === 'chat' && !cotOff

@@ -216,32 +216,43 @@ the same change that touches it.
   sender-authorization boundaries.
   (Tasks: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md),
   [add-feishu-bind-unmentioned-cooldown](/.agents/tasks/channel/add-feishu-bind-unmentioned-cooldown/README.md).)
-- **`/cot [on|off]` toggles COT progress cards per bound Team, with `Get` → `OnIt`
-  reaction fallback on `@-mentions` when off.** Scoped strictly to the addressed
-  conversation's bound Team (never affecting other Teams, the Dispatcher, or
-  final `reply` messages), persisted in the channel's routing document, and
-  cleaned up on Team dissolution. When a Team has no explicit `/cot` override,
-  COT cards default to **off** if any binding owned by that Team has effective
-  `require_mention === false` (exact topic rows inherit only global
-  `access.json`, never another Team's parent-group override), and **on**
-  otherwise. When a Team's COT is **off**, explicit `@-mentioned` group messages
-  show a fail-open, add-then-cancel `Get` → `OnIt` reaction receipt (cleared on
-  reply — targeted `message_id`, or a Team reply omitting `message_id` including
-  Collaboration Space topic replies for settled `OnIt` and uncertain `Get`
-  receipts while leaving still-in-flight pre-admission `Get` untouched — proven
-  non-turn submission, `/cot on`, Team close, or session close; full contract in
+- **`/cot [off|on|verbose]` selects COT progress card mode per bound Team or
+  for the Dispatcher, with `Get` → `OnIt` reaction fallback when off.**
+  In a bound conversation (`plan.kind === 'bound'`), `/cot` targets that bound
+  Team (Team-scoped, persisted in `FeishuRoutingDocument.cot_preferences`, and
+  cleaned up on Team dissolution); in a Dispatcher conversation (DM or unbound
+  group, `plan.kind === 'dispatcher'`), `/cot` targets the Dispatcher
+  (channel-scoped, persisted in `FeishuRoutingDocument.dispatcher_cot_mode`);
+  unprovisioned Collaboration Space topics (`plan.kind === 'provision'`) refuse
+  `/cot` cleanly. Final `reply` messages are never affected. When no explicit
+  `/cot` preference is stored, a Team defaults to **`off`** if any binding owned
+  by that Team has `trust_group === true` or effective `require_mention === false`
+  (exact topic rows inherit only global `access.json`, never another Team's
+  parent-group override), and **`verbose`** otherwise; the Dispatcher defaults
+  to **`verbose`**. Explicit `/cot off`, `/cot on`, or `/cot verbose` overrides
+  always take precedence over defaults (including on `trust_group: true` or
+  `require_mention: false` groups). In **`on`** mode, COT cards render an
+  allowlisted brief progress projection only (status, public tool labels with
+  `Completed`/`Failed`, compaction/interrupt/token-usage summaries, and
+  automated notice labels) — never emitting private reasoning (even when global
+  `cot.reasoning` is enabled), raw tool arguments/results/summaries, raw
+  assistant text, raw input content, or raw turn-end reasons. In **`verbose`**
+  mode, COT cards render full tool details, assistant text, input echo, turn-end
+  failure reasons, and native reasoning when global `cot.reasoning` is enabled.
+  In **`off`** mode, COT cards are suppressed and explicit `@-mentioned` group
+  messages and direct messages (`p2p`) show a fail-open, add-then-cancel
+  `Get` → `OnIt` reaction receipt (cleared on reply — targeted `message_id`, or
+  a reply omitting `message_id` including Collaboration Space topic replies for
+  settled `OnIt` and uncertain `Get` receipts while leaving still-in-flight
+  pre-admission `Get` untouched — proven non-turn submission, `/cot on`,
+  `/cot verbose`, Team close, or session close; full contract in
   [`.agents/domains/channel.md`](/.agents/domains/channel.md), leaving
   standing reminders unchanged and adding no reactions to unmentioned batches or
-  COT-on turns).
-  `/cot` reports the current status, and `/cot on` (as well as Teams with
-  whole-group `trust_group: true`) renders an allowlisted public progress
-  projection only (status, public tool labels with `Completed`/`Failed`,
-  compaction/interrupt/token-usage summaries, and automated notice labels) —
-  never emitting private reasoning (even when global `cot.reasoning` is
-  enabled), raw tool arguments/results/summaries, raw assistant text, raw input
-  content, or raw turn-end reasons.
+  COT-enabled turns). `/cot` without arguments reports the current mode and its
+  source.
   (Tasks: [add-feishu-bind-access-and-cot-controls](/.agents/tasks/channel/add-feishu-bind-access-and-cot-controls/README.md),
-  [add-feishu-bind-unmentioned-cooldown](/.agents/tasks/channel/add-feishu-bind-unmentioned-cooldown/README.md).)
+  [add-feishu-bind-unmentioned-cooldown](/.agents/tasks/channel/add-feishu-bind-unmentioned-cooldown/README.md),
+  [simplify-feishu-cot-modes](/.agents/tasks/channel/simplify-feishu-cot-modes/README.md).)
 - **An interrupted turn says so on its card.** When a turn is interrupted, the
   card gains the line `[Request interrupted by user]` where the agent's next
   words would have gone, and the card's status reads 任务中断 rather than

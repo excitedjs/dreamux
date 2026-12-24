@@ -62,21 +62,25 @@ and stays independent of Dreamux core.
   conversation. Adding a command must not add a dispatch site.
   A group message must @-mention the bot to count as a command, and only the
   ordinary delivery authorization gates it — there is no separate command
-  permission. `/cot [on|off]` toggles Feishu COT progress cards per bound Team
-  (persisted in `FeishuRoutingDocument.cot_preferences`, omitted when empty,
-  cleaned up in `forgetTeam`, and defaulting off when any binding owned by the
-  Team has effective `require_mention: false`). Under `/cot on` (and for Teams
-  with whole-group `trust_group: true`), `FeishuCotAdapter` uses an allowlisted
-  `public_progress` projection that omits private reasoning, raw tool
-  arguments/results/summaries, raw assistant text, raw input content, and raw
-  turn-end reasons. When a Team's effective COT mode is `off`, explicit
-  `@-mentioned` group messages use `FeishuInboundReactions` (`Get` → `OnIt`
-  add-then-cancel, cleared on targeted `message_id` reply, on a Team reply
-  omitting `message_id` for settled `OnIt` / uncertain `Get` receipts while
-  preserving still-in-flight pre-admission `Get`, on proven non-turn submission,
-  `/cot on`, Team close, or session close — see `.agents/domains/channel.md` —
-  leaving standing reminders unchanged and unmentioned batches
-  reaction-free).
+  permission. `/cot [off|on|verbose]` sets the Feishu COT progress card mode per
+  bound Team (persisted in `FeishuRoutingDocument.cot_preferences`, omitted when
+  empty, cleaned up in `forgetTeam`) or for the Dispatcher in DM/unbound groups
+  (persisted in `FeishuRoutingDocument.dispatcher_cot_mode`; unprovisioned
+  Collaboration Space topics refuse `/cot`). Without an explicit override, Teams
+  owning any binding with `trust_group: true` or effective
+  `require_mention: false` default to `off`, while ordinary Teams and the
+  Dispatcher default to `verbose`; explicit `/cot` overrides always take
+  precedence. `on` renders the allowlisted brief progress projection (omitting
+  private reasoning, raw tool arguments/results/summaries, raw assistant text,
+  raw input content, and raw turn-end reasons) and `verbose` renders full COT
+  details. When a recipient's effective COT mode is `off`, explicit `@-mentioned`
+  group messages and direct messages (`p2p`) use `FeishuInboundReactions`
+  (`Get` → `OnIt` add-then-cancel, cleared on targeted `message_id` reply, on a
+  reply omitting `message_id` for settled `OnIt` / uncertain `Get` receipts
+  while preserving still-in-flight pre-admission `Get`, on proven non-turn
+  submission, `/cot on`, `/cot verbose`, Team close, or session close — see
+  `.agents/domains/channel.md` — leaving standing reminders unchanged and
+  unmentioned batches reaction-free).
   `/bind` and `/cot` reject unsupported flags and extra arguments before
   mutating state. Unmentioned ordinary human group messages under effective
   `require_mention: false` are aggregated/throttled per conversation by

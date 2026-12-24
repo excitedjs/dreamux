@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Update bundled dreamux-maintenance builtin:feishu reference to document Feishu COT off/on/verbose modes, cot_preferences string values, and dispatcher_cot_mode.",
+      "type": "patch",
+      "packageName": "@excitedjs/dreamux"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux",
+  "email": "053700@gmail.com"
+}
