@@ -1592,7 +1592,7 @@ describe('Feishu bind_channel trust_group, require_mention, batching, topic guar
     expect(serialized).toContain('TEAMMATE CALLBACK · worker-1');
     expect(serialized).toContain('"toolCallName":"Bash"');
     expect(serialized).toContain('"text":"Completed"');
-    expect(serialized).toContain('Token usage:');
+    expect(serialized).toContain('ctx 15% | total=1.5k in=1.2k out=300');
     expect(serialized).toContain('"eventType":"RUN_ERROR"');
     // Negative assertions — ZERO private/raw markers may leak:
     for (const marker of [

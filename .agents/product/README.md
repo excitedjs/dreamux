@@ -796,8 +796,8 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   Supported runtimes emit a dedicated `token.usage` activity immediately
   before the native end, carrying the native runtime's cumulative session
   counters; the Feishu CoT layer renders them as
-  `Context usage <value> | Token usage: total=<count> input=<count> output=<count>`,
-  optionally appending `| <rate> tok/s` and `| Cache <percent>%` when the
+  `ctx <value> | total=<count> in=<count> out=<count>`,
+  optionally appending `| <rate> tok/s` and `| cache <percent>%` when the
   runtime supplies paired cumulative generation-speed (`speed`) or prompt-cache
   (`cache`) counters (unAgent supplies both `cache` and decode-window `speed`;
   Pi supplies `cache` and `AssistantMessage.durationMs` `speed`; Codex and
@@ -816,7 +816,7 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   are not conversation content: the line is display-only, never an answer
   delivered to another agent or inserted into model context, and the activity is
   live-only with no cold-read replay.
-  (Tasks: [standalone-token-usage-activity](/.agents/tasks/architecture/standalone-token-usage-activity/README.md), [display-unagent-speed-and-cache-hit-rate](/.agents/tasks/channel/display-unagent-speed-and-cache-hit-rate/README.md).)
+  (Tasks: [standalone-token-usage-activity](/.agents/tasks/architecture/standalone-token-usage-activity/README.md), [display-unagent-speed-and-cache-hit-rate](/.agents/tasks/channel/display-unagent-speed-and-cache-hit-rate/README.md), [simplify-feishu-cot-usage-summary](/.agents/tasks/channel/simplify-feishu-cot-usage-summary/README.md).)
 - **A runtime's own conversation traffic is not the agent speaking.** What a
   Claude Code session emits as a `user` envelope — its tool results, and the
   context the CLI injects into its own conversation such as the whole SKILL.md

@@ -737,7 +737,7 @@ describe.each([
           expect(cotTexts(card)).toEqual([
             ...(open ? ['Before the marker'] : []),
             label,
-            'Context usage n/a | Token usage: total=28.6k input=28.6k output=69',
+            'ctx n/a | total=28.6k in=28.6k out=69',
           ]);
           return card.events.filter((event) =>
             event.eventType.startsWith('TEXT_MESSAGE_'),
@@ -807,7 +807,7 @@ describe('FeishuChannelSession COT — token.usage reaches the open card', () =>
     );
     await waitFor(() => cotTexts(cot.cards[0]!).length === 2);
     expect(cotTexts(cot.cards[0]!)).toContain(
-      'Context usage 50% | Token usage: total=28.6k input=28.6k output=69',
+      'ctx 50% | total=28.6k in=28.6k out=69',
     );
 
     port.emit(nativeEnd('dispatcher'));
@@ -843,7 +843,7 @@ describe('FeishuChannelSession COT — token.usage reaches the open card', () =>
     port.emit(tokenUsage('dispatcher', 'native-event', null));
     await waitFor(() => cotTexts(cot.cards[0]!).length === 2);
     expect(cotTexts(cot.cards[0]!)).toContain(
-      'Context usage n/a | Token usage: total=28.6k input=28.6k output=69',
+      'ctx n/a | total=28.6k in=28.6k out=69',
     );
 
     await session.close();

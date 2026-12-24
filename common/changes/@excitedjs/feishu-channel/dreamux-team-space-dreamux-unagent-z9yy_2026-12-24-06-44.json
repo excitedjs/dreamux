@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Shorten Feishu COT token usage summary labels to ctx, total/in/out, and lowercase cache.",
+      "type": "patch",
+      "packageName": "@excitedjs/feishu-channel"
+    }
+  ],
+  "packageName": "@excitedjs/feishu-channel",
+  "email": "053700@gmail.com"
+}

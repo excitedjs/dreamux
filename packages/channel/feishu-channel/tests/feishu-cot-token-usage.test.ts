@@ -32,7 +32,7 @@ it('renders context as a percentage when the runtime supplies a window', () => {
         context: { usedTokens: 14_500, windowTokens: 29_000 },
       }),
     ),
-  ).toBe('Context usage 50% | Token usage: total=28.6k input=28.6k output=69');
+  ).toBe('ctx 50% | total=28.6k in=28.6k out=69');
 });
 
 it('renders context as the compacted used count when no window is known', () => {
@@ -44,14 +44,12 @@ it('renders context as the compacted used count when no window is known', () => 
         context: { usedTokens: 14_500, windowTokens: null },
       }),
     ),
-  ).toBe(
-    'Context usage 14.5k | Token usage: total=28.6k input=28.5k output=69',
-  );
+  ).toBe('ctx 14.5k | total=28.6k in=28.5k out=69');
 });
 
 it('renders context as n/a when the runtime reports no context at all', () => {
   expect(tokenUsageSummary(event({ inputTokens: 10, outputTokens: 5 }))).toBe(
-    'Context usage n/a | Token usage: total=15 input=10 output=5',
+    'ctx n/a | total=15 in=10 out=5',
   );
 });
 
@@ -69,9 +67,7 @@ it.each([
 ])('compacts %i tokens as %s', (count, formatted) => {
   expect(
     tokenUsageSummary(event({ inputTokens: count, outputTokens: 0 })),
-  ).toBe(
-    `Context usage n/a | Token usage: total=${formatted} input=${formatted} output=0`,
-  );
+  ).toBe(`ctx n/a | total=${formatted} in=${formatted} out=0`);
 });
 
 it('appends compact speed and cache hit rate when present', () => {
@@ -85,9 +81,7 @@ it('appends compact speed and cache hit rate when present', () => {
         cache: { cachedTokens: 830, cacheBaseTokens: 1_000 },
       }),
     ),
-  ).toBe(
-    'Context usage 8% | Token usage: total=2.1m input=2.1m output=24.4k | 42.3 tok/s | Cache 83%',
-  );
+  ).toBe('ctx 8% | total=2.1m in=2.1m out=24.4k | 42.3 tok/s | cache 83%');
 });
 
 it('drops trailing .0 on integer tok/s and renders only whichever optional metric is valid', () => {
@@ -99,9 +93,7 @@ it('drops trailing .0 on integer tok/s and renders only whichever optional metri
         speed: { outputTokens: 200, generationMs: 5_000 },
       }),
     ),
-  ).toBe(
-    'Context usage n/a | Token usage: total=1.2k input=1k output=200 | 40 tok/s',
-  );
+  ).toBe('ctx n/a | total=1.2k in=1k out=200 | 40 tok/s');
 
   expect(
     tokenUsageSummary(
@@ -111,9 +103,7 @@ it('drops trailing .0 on integer tok/s and renders only whichever optional metri
         cache: { cachedTokens: 0, cacheBaseTokens: 1_000 },
       }),
     ),
-  ).toBe(
-    'Context usage n/a | Token usage: total=1.2k input=1k output=200 | Cache 0%',
-  );
+  ).toBe('ctx n/a | total=1.2k in=1k out=200 | cache 0%');
 });
 
 it('rounds exact half-up speed and cache ties without floating-point drift', () => {
@@ -127,9 +117,7 @@ it('rounds exact half-up speed and cache ties without floating-point drift', () 
         cache: { cachedTokens: 14_720, cacheBaseTokens: 25_600 },
       }),
     ),
-  ).toBe(
-    'Context usage n/a | Token usage: total=25.6k input=25.6k output=34 | 31.3 tok/s | Cache 58%',
-  );
+  ).toBe('ctx n/a | total=25.6k in=25.6k out=34 | 31.3 tok/s | cache 58%');
 });
 
 it('omits speed or cache segments when their denominator is zero', () => {
@@ -142,5 +130,5 @@ it('omits speed or cache segments when their denominator is zero', () => {
         cache: { cachedTokens: 0, cacheBaseTokens: 0 },
       }),
     ),
-  ).toBe('Context usage n/a | Token usage: total=15 input=10 output=5');
+  ).toBe('ctx n/a | total=15 in=10 out=5');
 });

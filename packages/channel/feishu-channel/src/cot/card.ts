@@ -114,9 +114,9 @@ export function inputDisplayContent(event: TeammateInputEvent): string {
 type CotTokenUsage = Extract<RuntimeActivity, { kind: 'token.usage' }>;
 
 /**
- * The turn's cumulative token counters, on this recipient's card. The card
- * shows the same one-line summary runtimes used to emit as a message; the
- * structured counters themselves are not conversation content.
+ * The turn's cumulative token counters, formatted as a compact one-line summary
+ * on this recipient's card; the structured counters themselves are not
+ * conversation content.
  */
 export function tokenUsageSummary(event: CotTokenUsage): string {
   const context = event.context;
@@ -129,8 +129,8 @@ export function tokenUsageSummary(event: CotTokenUsage): string {
   }
   const total = event.inputTokens + event.outputTokens;
   const parts = [
-    `Context usage ${contextUsage}`,
-    `Token usage: total=${formatTokenCount(total)} input=${formatTokenCount(event.inputTokens)} output=${formatTokenCount(event.outputTokens)}`,
+    `ctx ${contextUsage}`,
+    `total=${formatTokenCount(total)} in=${formatTokenCount(event.inputTokens)} out=${formatTokenCount(event.outputTokens)}`,
   ];
   if (event.speed !== undefined && event.speed.generationMs > 0) {
     const rate =
@@ -143,7 +143,7 @@ export function tokenUsageSummary(event: CotTokenUsage): string {
     const hitPercent = Math.round(
       (event.cache.cachedTokens * 100) / event.cache.cacheBaseTokens,
     );
-    parts.push(`Cache ${hitPercent}%`);
+    parts.push(`cache ${hitPercent}%`);
   }
   return parts.join(' | ');
 }
