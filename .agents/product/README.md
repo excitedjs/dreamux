@@ -911,7 +911,7 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   cannot decode, a submission it cannot attribute — fails that submission and
   does not recolour the card. A runtime torn down deliberately (`stop()` or
   lease revocation) while it was running reports that end itself as 已中断; an
-  unexpected process crash, transport drop, or turn timeout reports it as
+  unexpected process crash or transport drop reports it as
   任务失败 with the failure reason; a failed startup emits no native end so
   Core closes the card as 任务失败 with the real startup error. On Feishu COT
   cards, failure terminals deliver strictly monotonic event timestamps followed

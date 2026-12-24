@@ -135,8 +135,6 @@ class FakeSession implements ClaudeCodeSession {
         sessionId: spec.sessionId,
         events: spec.events,
         outputSchemaEnabled: spec.outputSchemaEnabled,
-        turnTimeoutMs: spec.turnTimeoutMs,
-        reapOnTimeout: (error) => this.fail(error),
         onProtocolEvent: spec.onProtocolEvent,
       },
     );

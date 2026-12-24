@@ -9,8 +9,8 @@
  *  - emits `started`, `system/init` (once), then an `assistant` snapshot;
  *  - answers a Remote Control `control_request` with a synthetic URL;
  *  - mode `echo`   → also emits a terminal `result` (a normal, completed turn);
- *  - mode `stall`  → omits `result` after `completed` to exercise the idle
- *    deadline; this synthetic stall is not an observed native sequence.
+ *  - mode `stall`  → omits `result` after `completed` to test silent pending
+ *    requests waiting for explicit stop; not an observed native sequence.
  */
 
 import { createInterface } from 'node:readline';

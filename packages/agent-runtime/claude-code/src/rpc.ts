@@ -31,9 +31,7 @@ export interface ClaudeCodeStreamRpcOptions {
   sessionId: string | null;
   events: AgentRuntimeEventSink;
   outputSchemaEnabled?: boolean | undefined;
-  turnTimeoutMs: number;
   logger?: DreamuxLogger | undefined;
-  reapOnTimeout: (error: Error) => void;
   onRemoteControlUrl?: ((url: string) => void) | undefined;
   onProtocolEvent?:
     import('./types.js').ClaudeCodeSessionSpec['onProtocolEvent'] | undefined;
@@ -65,7 +63,6 @@ export class ClaudeCodeStreamRpc {
   private readonly consumed = new Set<string>();
   /** True once native turn envelopes arrived for a turn that has not yet emitted `result`. */
   private nativeTurnActive = false;
-  private timer: NodeJS.Timeout | null = null;
   private closed = false;
   private readonly control: ClaudeCodeControlRpc;
   /**
@@ -108,7 +105,6 @@ export class ClaudeCodeStreamRpc {
       // or answer this message before the stdin write returns or invokes its
       // callback.
       this.requests.set(commandUuid, request);
-      this.armIdleTimer();
       try {
         this.stdin.write(
           `${buildUserMessage(prompt, commandUuid, envelope)}\n`,
@@ -135,7 +131,6 @@ export class ClaudeCodeStreamRpc {
     request.admit({ status: 'ambiguous', error });
     request.admit = null;
     request.settle({ kind: 'failed', error });
-    this.clearIdleIfEmpty();
   }
 
   onStdoutChunk(chunk: string): void {
@@ -179,7 +174,6 @@ export class ClaudeCodeStreamRpc {
     this.consumed.clear();
     this.nativeTurnActive = false;
     this.aggregator.discard();
-    this.clearIdleIfEmpty();
     // The session ended before claude answered the ask, so the ask is answered
     // here instead: teardown interrupted the work, a transport loss did not.
     if (this.interruptRequested) {
@@ -215,32 +209,7 @@ export class ClaudeCodeStreamRpc {
     this.control.enableRemoteControl();
   }
 
-  private clearIdleIfEmpty(): void {
-    if (this.requests.size === 0 && this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-  }
-
-  /** Outstanding work has a max-idle deadline; pure background work has none. */
-  private armIdleTimer(): void {
-    if (this.requests.size === 0) return;
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      const error = new Error(
-        `claude resident requests stalled: no stream activity for ${this.options.turnTimeoutMs}ms`,
-      );
-      this.options.logger?.error(
-        { err: error, timeout_ms: this.options.turnTimeoutMs },
-        'claude resident requests stalled; reaping resident child',
-      );
-      this.fail(error);
-      this.options.reapOnTimeout(error);
-    }, this.options.turnTimeoutMs);
-  }
-
   private onLine(line: ParsedLine): void {
-    this.armIdleTimer();
     switch (line.kind) {
       case 'init':
         this.aggregator.accept(line);
@@ -281,7 +250,6 @@ export class ClaudeCodeStreamRpc {
               kind: 'failed',
               error,
             });
-            this.clearIdleIfEmpty();
             // Core only synthesizes `turn.ended` for non-`submitted`
             // admissions; when an admitted command is rejected before entering
             // any native turn and no other request, consumed turn, or active
@@ -319,7 +287,6 @@ export class ClaudeCodeStreamRpc {
           this.requests.delete(id);
           answered.push(request);
         }
-        this.clearIdleIfEmpty();
         // What ended this turn is the turn's own fact. An aborted turn reports
         // one of the two `terminal_reason` values the Agent SDK documents for
         // it, distinct from every failure reason, so an interrupt is read here

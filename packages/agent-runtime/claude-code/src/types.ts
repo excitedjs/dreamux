@@ -162,12 +162,6 @@ export interface ClaudeCodeSessionSpec {
   events: AgentRuntimeEventSink;
   outputSchemaEnabled?: boolean;
   /**
-   * Maximum idle interval (ms) while submitted requests await settlement. Every
-   * inbound stream line resets it; silence for the entire interval fails the
-   * pending commands and reaps the child. Must be > 0.
-   */
-  turnTimeoutMs: number;
-  /**
    * Enable Claude Code Remote Control for this resident session at startup.
    * Implemented as a stream-json control request, not as a user turn.
    */

@@ -10,8 +10,8 @@ The provider it contributes implements the public `AgentRuntimeProvider`
 contract from
 [`@excitedjs/dreamux-types`](../../dreamux-types) against a resident `claude`
 stream-json child: process supervision, the stream-json wire protocol (line
-framing, result aggregation, control-request replies), pending-request idle
-deadlines, MCP config translation (`--mcp-config`), teammate completion delivery
+framing, result aggregation, control-request replies), MCP config translation
+(`--mcp-config`), teammate completion delivery
 as a plain user turn, bounded native transcript pagination, and Claude Code
 doctor diagnostics.
 
@@ -141,9 +141,9 @@ that failure for subsequent admission, even after cleanup calls `stop()`.
 
 `ClaudeCodeStreamRpcOptions` now requires `sessionId` (a pinned native ID or
 `null`) and accepts optional `outputSchemaEnabled` for result validation.
-`reapOnTimeout(error)` receives the failure `Error`. Protocol callbacks are
-observation only, as described above. Parsed `ResultEnvelope` and `TurnOutcome`
-also expose `terminalReason`, a string or `null`, for native terminal diagnostics.
+Protocol callbacks are observation only, as described above. Parsed
+`ResultEnvelope` and `TurnOutcome` also expose `terminalReason`, a string or
+`null`, for native terminal diagnostics.
 Direct RPC consumers follow this same request and settlement contract.
 
 The default adapter uses consumption events because the observed background

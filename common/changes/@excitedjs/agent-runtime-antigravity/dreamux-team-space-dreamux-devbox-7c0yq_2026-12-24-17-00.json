@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Remove the host-enforced 600s per-turn wire-inactivity watchdog from Antigravity ACP so long-running silent turns (such as native background commands or subagents) are not reaped, aligning with Codex, unAgent, and Pi.",
+      "type": "patch",
+      "packageName": "@excitedjs/agent-runtime-antigravity"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-antigravity",
+  "email": "053700@gmail.com"
+}

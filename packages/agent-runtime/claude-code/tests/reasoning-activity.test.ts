@@ -28,9 +28,7 @@ function harness() {
     }),
     {
       sessionId: 'session',
-      turnTimeoutMs: 10_000,
       events: sink,
-      reapOnTimeout: () => {},
       onProtocolEvent: (event) => handleProtocolEvent(event, context),
     },
   );
