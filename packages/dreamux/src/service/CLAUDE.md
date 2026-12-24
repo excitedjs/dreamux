@@ -175,16 +175,31 @@ the Team.
   publishes the preceding `teammate.state`. The Team itself is the stable
   completion recipient
   and FIFO key. It also owns its write-closed-then-destroy-children
-  dissolve sequence (R62: worktree precheck, write `closed`, destroy every
-  child service in turn — Workflows, scheduler, members, leader — aggregating
-  failures, then worktree cleanup; a failure after the `closed` write is
-  logged, never rolled back), the abandoned-creation cleanup (the same
-  destroy routine, reached after abandonment's own `closed` write), and the
+  dissolve sequence (R62: worktree precheck over the Team's checkout and every
+  member checkout; cancel and await an unfinished Team checkout creation;
+  write `closed`; destroy every child service in turn, that is Workflows,
+  scheduler, members (`closeAll`), and leader, aggregating failures; only then
+  reclaim every closed member's remaining checkout with the dissolve's `force`
+  (`reclaimWorktrees`) and settle the Team's own checkout; a failure after the
+  `closed` write is logged, never rolled back), the abandoned-creation cleanup
+  (the same destroy routine and post-destroy reclaim without `force`, reached
+  after abandonment's own `closed` write), and the
   host sweep. The module-level `settleTeamWorktreeCleanup` accepts the loaded
-  Team record handle and worktree manager; live dissolve, abandonment, and the
-  collection's background recovery sweep all call it. A retained-error leaves
-  cleanup pending without writing a second fact. The pre-record checkout
-  rollback stays with collection creation. Child destruction takes the held
+  Team record handle and worktree manager; live dissolve, abandonment, the
+  first-turn recovery of an interrupted creation, and the collection's
+  background recovery sweep all call it. A closed Team still owes a reclaim
+  while its worktree reads `cleanup-pending` or `preparing`
+  (`owesTeamWorktreeCleanup`), and its record owner is retained until that
+  settles. A retained-error leaves cleanup pending without writing a second
+  fact. A Team record is published with its managed worktree fact saying
+  `deleted` (no checkout yet); `materializeWorktree` creates the checkout,
+  joined by every caller while in flight, from `startCreated` before the
+  leader runtime starts and from `submitInput` for a Team rebuilt from an
+  interrupted creation (rebuild itself runs no Git). `startCreated` checks the
+  dispatcher fence itself so a shutdown after publication abandons the
+  creation. Dissolve and the host stop cancel and await it. Dissolve and
+  abandoned creation build their closed record with the one
+  `closedTeamRecordPatch`, which leaves `preparing` as it is. Child destruction takes the held
   TeamLeader directly rather than through a leader-holder callback — the Team
   holds its leader for its whole life once `createNew`/`rebuild` succeed, so
   there is no lazy rebuild path.
@@ -203,13 +218,17 @@ the Team.
   `mcp.ts` serves dispatcher Team operations (`create`, `send`, `list`,
   `status`, `last`, `history`, `dissolve`). `worktree-cleanup.ts` owns
   `settleTeamWorktreeCleanup`, shared by live dissolve, abandonment, and
-  collection startup recovery (keeping `service.ts` under the 700-line cap;
+  collection startup recovery, plus the joint dissolve precheck
+  (`assertTeamWorktreesCleanForDissolve`) and `closedTeamRecordPatch`
+  (keeping `service.ts` under the 700-line cap;
   `TeamService` sits near that cap at ~695 code lines and is a candidate for a
   focused follow-up decomposition).
   The member collection binds `{ id, workspace }` once for a Team, or `null`
-  for dispatcher members. Ordinary and Workflow creation both use that scope;
-  Team members always record a reuse-cwd workspace and never reclaim the Team
-  checkout. The collection tier (`index.ts`, `commands.ts`, `mcp.ts`) is
+  for dispatcher members. Ordinary and Workflow creation both use that scope.
+  A member that omits `repo` records a reuse-cwd loan of the Team directory
+  and never reclaims the Team checkout; a member that asks for a managed
+  worktree owns its own checkout on its own identity. The collection tier
+  (`index.ts`, `commands.ts`, `mcp.ts`) is
   `TeamCollection`: one materialization cache (construction dedup,
   live-instance eviction, and the closed-Team worktree recovery sweep) plus a
   private not-materialized Team list/summary/history projection and the Team
@@ -273,7 +292,9 @@ the Team.
   and logger once. Create/open/upsert bind location and role before committing
   or reading; their construction handle builds from plain options after the
   caller consumes the identity. It also closes unmaterialized members without
-  launch hooks. The collection store owns live sibling occupancy reads.
+  launch hooks. There is no sibling worktree occupancy read: managed paths
+  derive from dispatcher-global names, and `materialize` refuses a path that
+  already exists or that Git already lists.
 
   `AgentIdentityStore.committed` emits create/upsert after successful writes
   and status-changing updates from the transactional after-commit hook. Reads
@@ -297,10 +318,16 @@ the Team.
   constructs, subscribes to, caches, resolves, and reads ordinary-TeamMate
   entities only — never the dispatcher agent or a Team's leader — and owns
   the Team-scoped bulk member shutdown a dissolve needs, one scope-neutral
-  `stop()` shared with a host stop plus a Team-only `destroy(note)` that
+  `stop()` shared with a host stop plus the Team-only `closeAll(note)` that
   closes every held member through the Agent's own close and marks every
-  never-built member closed through the factory's construction handle, both declared
-  directly in `index.ts` (no separate bulk-close file); it
+  never-built member closed through the factory's `UnbuiltAgent` construction
+  handle, the Team-only `reclaimWorktrees(force)` the dissolve runs after the
+  leader stopped (each member opened by name inside its own failure boundary),
+  and the Team-only `assessWorktrees()` the dissolve precheck reads, all
+  declared directly in `index.ts` (no separate bulk-close file). A closed
+  record resolves to its `UnbuiltAgent`, so `send` reopens it without a
+  second identity read; `close` on an already-closed member stays a pure
+  record read and never reclaims, so it cannot race that reopen. It
   does not own an entity's close state machine. `identity.json` keeps its
   schema and field meanings. `completion-router/` keeps no Turn registry or
   terminal cache; it reads the dispatcher fence before queueing delivery and
@@ -329,8 +356,31 @@ the Team.
 
 - **`worktree/`** — `WorktreeManager` (default work dir, reuse-cwd, and managed
   modes), repository-root `.dreamux-worktree.json` post-checkout setup script
-  execution (`setup.ts`), workspace resolution, and the repository-request
-  reader that says what a caller may ask for a working directory.
+  execution (`setup.ts`), the foreground command runner both
+  `git worktree add` and the foreground setup script run through
+  (`foreground.ts`, over `@excitedjs/dreamux-utils` `SupervisedChild`: a clean
+  exit awaits `detach()` so a setup script's daemonized descendants survive
+  across platforms; a failed or cancelled run stops the whole tree, and a stop
+  that cannot prove termination raises `WorktreeTerminationUnproven`),
+  workspace resolution, and the
+  repository-request reader that says what a caller may ask for a working
+  directory. `prepare()` only computes and validates a managed spec, returned
+  with `cleanup_state: "deleted"`; a pathless Team-member request resolves a
+  new branch's `base_ref` (default `HEAD`) in the Team directory.
+  `materialize(owner, signal, persist)` refuses a path that exists (`lstat`)
+  or that Git lists, persists `preparing`, runs the add and the foreground
+  setup, and persists `managed-active`; any failure or cancellation after
+  proven termination reclaims and persists `deleted`, and unproven termination
+  leaves `preparing`. `cleanup()` is the one reclaim and the only reader of
+  `preparing`: it removes, with Git only, any registration at the recorded
+  path (including one a killed add left detached and `locked initializing`),
+  regardless of `force` or `keep`; `deleted` is
+  terminal and owns nothing. Creation and reopen share `materialize`
+  (`TeamService.materializeWorktree` for a Team,
+  `RuntimeGeneration.startFromRecord` for a member, which first reclaims a
+  `preparing` record and re-derives the spec from current configuration, and
+  whose `stopRuntime` aborts it); close, dissolve, failed creation, and
+  startup recovery share `cleanup`.
 - **`scheduler/`** — one directory, the per-domain template plus two
   scheduler-specific files. `index.ts` is `SchedulerService`, implementing
   `SchedulerCommands` directly (no `.commands` adapter object): it owns the
@@ -449,8 +499,10 @@ the Team.
   draft (`teammateLaunch`) puts an `await` before the entity exists — and
   self-close it (`stopForHost()`) right there, before it is handed back for
   its first submission, and throws so the caller never submits. A created
-  Team is held in the collection's `starting` set, and checked, before
-  `TeamService.startCreated` submits its initial prompt: `createNew` stops
+  Team is held in the collection's `starting` set, and `TeamService.startCreated`
+  checks the dispatcher fence itself before materializing its checkout or
+  submitting its initial prompt, abandoning the published record when the
+  host is closing: `createNew` stops
   once the record and the leader exist, so the leader's first runtime start
   always happens inside something a host stop reaches. This closes the gap for a brand-new entity's first submission
   only. It is not a substitute for the dispatcher's own two-pass runtime sweep
@@ -471,26 +523,45 @@ the Team.
   second owner of the same Team.
 - **Dissolve is a submission, and the closed commit is the point of no return
   (R62).** The receipt says accepted and nothing more, before anything has
-  stopped. A non-forced worktree precheck (existing force rules) is the one
-  refusal this operation still offers; once it passes (or `force` skips it),
+  stopped. A non-forced worktree precheck (existing force rules) over the
+  Team's own checkout and every member checkout is the one refusal this
+  operation still offers; once it passes (or `force` skips it),
   dissolve writes the record `closed` — the commit boundary, and the only step
-  this operation can still take back: a write that fails clears the fence and
+  this operation can still take back (an unfinished Team checkout creation is
+  cancelled and awaited first, so the closed patch reads its final state): a
+  write that fails clears the fence and
   leaves the Team exactly as it was, so it can be asked again. Once `closed`
   lands the Team is over for good: destroying every child service in turn
-  (Workflows' `stopAll()`, the scheduler's own `destroy()` — which deletes its
-  own cron store file — the member collection's `destroy()`, the leader's
-  `close()`) and reclaiming the worktree are both best-effort from there —
-  every step is attempted, a failure is only logged, and none of it is rolled
-  back, because a `closed` Team is never rebuilt. A member that dirties the
-  worktree after the precheck no longer refuses the dissolve; a non-forced
-  cleanup then only keeps the directory. `worktree.cleanup_state`
-  plus `worktree_cleanup_force` is the only restart-recovery authority; there
-  is no persisted dissolve state machine.
-- **A Team lends its directory, never its checkout.** The Team record is the
-  single owner of the managed checkout and of what happened to it. A member
-  that runs in that directory records a plain reuse-cwd workspace, so it can
-  neither clean the Team's checkout nor hold a drifting copy of its state. The
-  attempt that created a checkout is the only one that may discard it.
+  (Workflows' `stopAll()`, the scheduler's own `destroy()`, which deletes its
+  own cron store file, the member collection's `closeAll(note)`,
+  and the leader's `close()`) and then reclaiming member checkouts with the
+  dissolve's `force` and settling the Team checkout are
+  best-effort from there: every step is attempted, a failure is only logged,
+  and none of it is rolled back, because a `closed` Team is never rebuilt.
+  Forced member reclaim starts only after every runtime stop was attempted;
+  a member's own ordinary close keeps its non-forced inline cleanup, which
+  never discards work. A
+  member that dirties a worktree after the precheck no longer refuses the
+  dissolve; a non-forced cleanup then only keeps the directory. The Team record's
+  `worktree.cleanup_state` plus `worktree_cleanup_force` is the only
+  restart-recovery authority; there is no persisted dissolve state machine,
+  and a member checkout the process did not reach stays recorded on that
+  member's identity under the closed Team.
+- **Every managed checkout has one owning record, written first.** The Team
+  record owns the Team's checkout; a member's identity owns that member's own
+  checkout. A member that omits `repo` borrows the Team directory as a plain
+  reuse-cwd workspace, so it can neither clean the Team's checkout nor hold a
+  drifting copy of its state: a Team lends its directory, never its checkout.
+  The record exists before the checkout and says `deleted` until
+  `materialize` persists `preparing` right before `git worktree add` and
+  `managed-active` after setup, so there is no unclaimed checkout to discard
+  and no claim, lock, or occupancy query. A failed or stopped creation
+  reclaims through Git and leaves the record `deleted` (closed for a failed
+  creation); a crash in between leaves `preparing`, which the next ordinary
+  access (member send/reopen, live member close, Team turn, dissolve,
+  closed-Team recovery) reclaims; closing an already-closed member does not.
+  Team records and member identities treat these states
+  identically.
 - **A settled turn is reported unless its owner ended it.** Completion
   delivery folds on the provider's own completion token when there is one,
   delivers an independently failed or stopped turn without inventing one, and
@@ -577,8 +648,9 @@ handle. Construction transfers its hold to the tracked service; the detached
 dissolve and startup cleanup each hold until settlement. Release drains the
 captured record queue before dropping its holder. A pure read of an already
 retained entry joins initialization and returns the committed snapshot without
-waiting for queued writes or acquiring a write-lifetime hold. Nonclosed and cleanup-pending
-records stay authoritative; ownerless completed history is discarded from
+waiting for queued writes or acquiring a write-lifetime hold. Nonclosed
+records, and closed records whose worktree reads `cleanup-pending` or
+`preparing`, stay authoritative; ownerless completed history is discarded from
 memory and the next access reads disk. `closed` still signals child destruction
 attempted before physical Git cleanup, so service eviction alone cannot retire
 the record owner. Generic TransactionalStore has no Team lifetime policy.

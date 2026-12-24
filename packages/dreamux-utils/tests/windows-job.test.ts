@@ -536,5 +536,34 @@ console.log(await job.containsCurrentProcess());
         await rm(root, { recursive: true, force: true });
       }
     });
+
+    it('detach clears kill-on-close before closing handles so assigned members keep running', async () => {
+      const job = await WindowsJob.create();
+      let member: ChildProcess | undefined;
+      let closed: Promise<void> | undefined;
+      let held: ReturnType<typeof retainProcesses> | undefined;
+      try {
+        member = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+          windowsHide: true,
+          stdio: ['pipe', 'ignore', 'ignore'],
+        });
+        closed = new Promise<void>((resolve) => {
+          member!.once('close', () => resolve());
+        });
+        await once(member, 'spawn');
+        held = retainProcesses([member.pid!]);
+        await job.openRoot(member.pid!);
+        await job.assign();
+        expect(await job.containsProcess(member.pid!)).toBe(true);
+        await job.detach();
+        expect(held.states()).toEqual([258]);
+      } finally {
+        job.close();
+        if (member?.exitCode === null && member.signalCode === null)
+          member.kill();
+        await closed;
+        await held?.dispose();
+      }
+    });
   },
 );

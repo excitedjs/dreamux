@@ -14,6 +14,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
 
 import {
   SupervisedChild,
@@ -351,12 +352,51 @@ describe('SupervisedChild', () => {
     10_000,
   );
 
+  it('detach() releases a finished command without terminating its descendants', async () => {
+    // Windows libuv places non-detached children in a parent-owned kill-on-close
+    // Job, whereas POSIX detached creates a separate process group. Keep the
+    // descendant inside SupervisedChild's own tree on every platform.
+    const child = makeChild(
+      `
+      const { spawn } = require('node:child_process');
+      const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        detached: process.platform === 'win32',
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      grandchild.once('spawn', () => {
+        console.log(grandchild.pid);
+        grandchild.unref();
+      });
+      `,
+    );
+    const proc = await child.start();
+    const exited = once(proc, 'exit');
+    const pid = Number(await text(proc.stdout!));
+    try {
+      expect(await exited).toEqual([0, null]);
+      await child.detach();
+      expect(child.pid).toBeNull();
+      await expect(child.start()).rejects.toThrow(
+        'SupervisedChild.start: already stopped',
+      );
+      await child.stop();
+      expect(isProcessAlive(pid)).toBe(true);
+    } finally {
+      if (isProcessAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }, 10_000);
+
   it.each([false, true])(
     'stop() terminates the grandchild when parent exited = %s',
     async (exitParent) => {
       const child = makeChild(`
       const { spawn } = require('node:child_process');
-      const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
+      const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        detached: process.platform === 'win32',
+        stdio: 'ignore',
+        windowsHide: true,
+      });
       grandchild.once('spawn', () => {
         console.log(JSON.stringify({ pid: grandchild.pid }));
         ${exitParent ? 'process.exit(0);' : ''}
@@ -378,15 +418,16 @@ describe('SupervisedChild', () => {
         expect(isProcessAlive(grandchildPid)).toBe(true);
         if (exitParent) {
           await new Promise<void>((resolve) => {
-            if (!isProcessAlive(parentPid)) resolve();
+            if (proc.exitCode !== null || proc.signalCode !== null) resolve();
             else proc.once('exit', () => resolve());
           });
+          expect(isProcessAlive(grandchildPid)).toBe(true);
         }
         await child.stop();
         expect(isProcessAlive(parentPid)).toBe(false);
         expect(isProcessAlive(grandchildPid)).toBe(false);
       } finally {
-        if (process.platform !== 'win32' && isProcessAlive(grandchildPid))
+        if (isProcessAlive(grandchildPid))
           process.kill(grandchildPid, 'SIGKILL');
       }
     },

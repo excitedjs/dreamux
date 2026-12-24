@@ -62,17 +62,11 @@ export interface TeamMateSharedWorkspace {
   sourceCwd: string;
   sourceRepo: string | null;
   runtimeCwd: string;
-  worktree: AgentEntityWorktreeIdentity;
   /**
-   * This preparation is what created the managed checkout.
-   *
-   * Whoever prepared it is the only one who may undo it: a checkout that was
-   * already there belongs to whatever put it there, and an attempt that fails
-   * must not reclaim it. The fact lives and dies with this in-memory result —
-   * once the owning record exists, that record is the authority on the
-   * checkout's fate, so persisting a second copy would only let the two drift.
+   * A managed worktree here says `deleted`: the checkout is created only after
+   * the record that stores this fact exists, by that record's owner.
    */
-  createdCheckout: boolean;
+  worktree: AgentEntityWorktreeIdentity;
 }
 
 /**

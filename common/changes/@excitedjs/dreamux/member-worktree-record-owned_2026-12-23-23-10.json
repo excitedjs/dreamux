@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Team members and Workflow agent() calls in both scopes can request managed Git worktrees through repo. Workflow also accepts isolation: 'worktree'. Without an explicit path, a Team member starts a new branch at the Team directory's HEAD or the specified base_ref there. Dreamux records preparing during checkout and setup, refuses occupied paths and Git registrations, and recovers interrupted creation on next access. Member close, Team dissolve, workflow_stop and host shutdown can cancel git worktree add and foreground setup. Non-forced Team dissolve names every dirty or unmerged delete-on-close checkout, including closed members' worktrees. Forced removal waits for child shutdown and preserves branches and commits. Existing records remain readable. An older daemon cannot read a record left in preparing.",
+      "type": "minor",
+      "packageName": "@excitedjs/dreamux"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux"
+}

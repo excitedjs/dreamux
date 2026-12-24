@@ -19,10 +19,7 @@ import type {
   AgentEntityCloseResult,
   AgentEntityIdentity,
 } from './identity.js';
-import type {
-  AgentEntityCollectionStore,
-  AgentIdentityStore,
-} from './store.js';
+import type { AgentIdentityStore } from './store.js';
 import type { TurnAdmission } from './turn.js';
 
 export interface TeammateServiceDeps {
@@ -33,8 +30,6 @@ export interface TeammateServiceDeps {
    * `AgentServiceFactory`. The service never composes a path itself.
    */
   identities: AgentIdentityStore;
-  /** Live sibling occupancy; absent for an Agent at its owner's root. */
-  siblings: Pick<AgentEntityCollectionStore, 'findManagedWorktreeOwner'> | null;
   completionDelivery: CompletionDeliveryPolicy;
   /**
    * The one dispatcher-lifetime duplicate ledger. Required: dedupe has to

@@ -45,9 +45,13 @@ shape first; the script structure follows from it.
   coverage caveats.
 - **Migrate** — discover sites → transform each → verify each. Scout the
   work-list first (see below), then `pipeline` items through
-  transform-then-verify stages. Keep concurrent edits on clearly independent
-  paths, or serialize the write stage — workflow TeamMates share the Team
-  workspace.
+  transform-then-verify stages. In a shared workspace keep concurrent edits
+  on independent paths or serialize the writes. In either Team or Dispatcher
+  workflows, give each parallel writer `isolation: 'worktree'` for a separate
+  checkout. Have each writer verify its own edits or return a commit for the
+  next stage. To verify that commit in a fresh checkout, pass
+  `repo: { mode: 'managed', base_ref: commit }` alone. A separate agent
+  cannot see another worktree's uncommitted changes in its own checkout.
 
 ## Scout before you orchestrate
 

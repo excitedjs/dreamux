@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Add SupervisedChild.detach() so callers can release supervision after a successful command while leaving surviving descendants running across platforms. Explicit stop() still terminates the process tree.",
+      "type": "minor",
+      "packageName": "@excitedjs/dreamux-utils"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux-utils"
+}

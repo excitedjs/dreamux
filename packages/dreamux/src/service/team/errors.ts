@@ -1,5 +1,8 @@
 import { DreamuxError, StatedFailure } from '../../platform/errors.js';
-import type { WorktreeCleanupBlockedReason } from '../worktree/manager.js';
+import type {
+  BlockedMemberWorktree,
+  WorktreeCleanupBlockedReason,
+} from '../worktree/manager.js';
 
 /**
  * The Team does not exist.
@@ -62,19 +65,30 @@ export class IdempotencyConflictError extends StatedFailure {
  * newly dirty checkout, but it does not reopen the closed Team.
  */
 export class TeamDissolveBlockedError extends DreamuxError {
-  constructor(reason: WorktreeCleanupBlockedReason) {
+  constructor(
+    teamReason: WorktreeCleanupBlockedReason | null,
+    blockedMembers: readonly BlockedMemberWorktree[],
+  ) {
+    const targets = [
+      ...(teamReason !== null ? [`the Team worktree (${teamReason})`] : []),
+      ...blockedMembers.map(
+        (member) =>
+          `TeamMate ${JSON.stringify(member.name)} (${member.reason})`,
+      ),
+    ];
     super(
       'TEAM_DISSOLVE_BLOCKED',
-      `Team dissolve is blocked because the managed worktree is ${reason}. ` +
-        'Commit or move that work, or dissolve with force to discard the checkout.',
+      'Team dissolve is blocked because managed worktrees hold uncommitted ' +
+        `or unmerged work: ${targets.join(', ')}. Commit or move that work, ` +
+        'or dissolve with force to discard those delete-on-close checkouts.',
     );
   }
 }
 
 /**
  * Worktree assessment failed before the terminal Team record was committed.
- * The same assessment runs during precheck and behind an accepted receipt;
- * the latter failure is reported in the operator log.
+ * This failure reaches the caller. Cleanup failures after acceptance are
+ * reported in the operator log.
  */
 export class TeamDissolveFailedError extends DreamuxError {
   constructor(message: string) {

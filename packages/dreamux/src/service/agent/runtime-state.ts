@@ -121,18 +121,8 @@ export class AgentRuntimeStateStore {
     return this.runtimeDegraded || this.lastRuntimeStatus === 'degraded';
   }
 
-  /**
-   * Merge a patch onto the identity, or compute one from the current value —
-   * a lease re-check or a recovered worktree needs the store's own serialized
-   * read to decide what to write, never a snapshot held before calling.
-   */
-  update(
-    patch:
-      | AgentIdentityUpdateInput
-      | ((
-          current: AgentEntityIdentity,
-        ) => AgentIdentityUpdateInput | Promise<AgentIdentityUpdateInput>),
-  ): Promise<AgentEntityIdentity> {
+  /** Merge an owner patch onto the store's latest committed identity. */
+  update(patch: AgentIdentityUpdateInput): Promise<AgentEntityIdentity> {
     return this.store.update(patch);
   }
 

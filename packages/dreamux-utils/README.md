@@ -77,7 +77,9 @@ directly; operating-system libraries load only when a Windows operation runs.
   handles, then terminates the Job and waits for those objects to finish exiting,
   including descendants whose parents already exited. The Job's active count
   alone can reach zero before process resources are released. Kernel
-  kill-on-close also cleans the tree if its owning host dies. No PID ancestry
+  kill-on-close also cleans the tree if its owning host dies, while `detach()`
+  releases supervision after a clean exit without terminating surviving
+  descendants (clearing kill-on-close on Windows before closing handles). No PID ancestry
   discovery or command-line termination is used.
   A failed launch rejects `start()` without also notifying `onError`; that
   subscription observes errors emitted by an established child. Callers still

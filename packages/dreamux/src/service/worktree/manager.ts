@@ -1,19 +1,21 @@
 import {
-  access,
+  lstat,
   mkdir,
   readFile,
   realpath,
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 
 import type { DreamuxLogger } from '@excitedjs/dreamux-types';
 import { errorInfo } from '@excitedjs/dreamux-utils';
 import { execa } from 'execa';
 
+import { ValidationError } from '../../platform/errors.js';
 import { isNotFound } from '../../platform/fs-errors.js';
 import {
+  canonicalPath,
   isRealPathUnderDreamuxRoot,
   teamMateNameSegment,
 } from '../../platform/paths.js';
@@ -24,6 +26,11 @@ import {
   managedWorkspaceGitignorePath,
   managedWorktreePath,
 } from './paths.js';
+import {
+  describeCommandExit,
+  runForeground,
+  WorktreeTerminationUnproven,
+} from './foreground.js';
 import { readWorktreeSetup, runWorktreeSetup } from './setup.js';
 import type {
   AgentEntityWorktreeCleanupState,
@@ -37,6 +44,12 @@ export interface WorktreeManagerOptions {
 }
 
 export type WorktreeCleanupBlockedReason = 'dirty' | 'unmerged';
+
+/** One Team member whose managed checkout refuses a non-forced dissolve. */
+export interface BlockedMemberWorktree {
+  readonly name: string;
+  readonly reason: WorktreeCleanupBlockedReason;
+}
 
 export type WorktreeCleanupAssessment =
   | {
@@ -104,6 +117,8 @@ export class WorktreeManager {
      * reuse-cwd spawn never forces the dispatcher cwd contract).
      */
     dispatcherWorkspace?: string;
+    /** Resolve a new branch's base in the borrowing Team's own checkout. */
+    baseRefCwd?: string;
     request?: TeamMateWorktreeRequest | undefined;
   }): Promise<TeamMateSharedWorkspace> {
     const sourceCwd = resolve(input.cwd);
@@ -115,8 +130,6 @@ export class WorktreeManager {
         sourceRepo: await this.tryRepoRoot(sourceCwd),
         runtimeCwd: sourceCwd,
         worktree: reuseCwdWorktree(sourceCwd, input.request?.cleanup ?? 'keep'),
-        // Borrowed, never created: the directory had to exist to be used.
-        createdCheckout: false,
       };
     }
 
@@ -143,60 +156,42 @@ export class WorktreeManager {
           `(~/.dreamux); dispatcher workspace resolves there: ${dispatcherWorkspace}`,
       );
     }
-    const sourceRepo = await this.repoRoot(sourceCwd);
+    const sourceRepo =
+      input.baseRefCwd === undefined
+        ? await this.repoRoot(sourceCwd)
+        : await this.tryRepoRoot(sourceCwd);
+    if (sourceRepo === null) {
+      throw new ValidationError(
+        `a managed repo needs a Git repository at ${sourceCwd}; pass repo.path`,
+      );
+    }
     const canonicalRepoRoot = await realpath(sourceRepo);
     const slug = validateWorktreeSlug(input.teammateName);
     const branch =
       input.request?.branch ?? `dreamux/${teamMateNameSegment(slug)}`;
-    const baseRef = input.request?.base_ref ?? 'HEAD';
+    let baseRef = input.request?.base_ref ?? 'HEAD';
+    if (
+      input.baseRefCwd !== undefined &&
+      !(await hasBranch(sourceRepo, branch))
+    ) {
+      const result = await git(input.baseRefCwd, [
+        'rev-parse',
+        '--verify',
+        '--end-of-options',
+        `${baseRef}^{commit}`,
+      ]);
+      baseRef = result.stdout.trim();
+    }
     const path = managedWorktreePath({
       dispatcherWorkspace,
       canonicalRepoRoot,
       slug,
     });
-    const exists = await pathExists(path);
-    if (!exists) {
-      const setup = await readWorktreeSetup(sourceRepo);
-      await this.ensureWorkspaceBoundary(dispatcherWorkspace);
-      await mkdir(dirname(path), { recursive: true });
-      const branchExists = await gitOk(sourceRepo, [
-        'rev-parse',
-        '--verify',
-        `refs/heads/${branch}`,
-      ]);
-      await git(sourceRepo, [
-        'worktree',
-        'add',
-        ...(branchExists ? [] : ['-b', branch]),
-        path,
-        branchExists ? branch : baseRef,
-      ]);
-      if (setup !== null) {
-        try {
-          await runWorktreeSetup({
-            setup,
-            sourceRepo,
-            worktreePath: path,
-            log: this.log,
-          });
-        } catch (error) {
-          await this.rollbackCreatedWorktree(sourceRepo, path);
-          throw error;
-        }
-      }
-    } else {
-      await this.ensureWorkspaceBoundary(dispatcherWorkspace);
-      await assertRegisteredWorktree({
-        repo: sourceRepo,
-        path,
-        branch,
-      });
-    }
+    await this.ensureWorkspaceBoundary(dispatcherWorkspace);
     return {
       sourceCwd,
       sourceRepo,
       runtimeCwd: path,
-      createdCheckout: !exists,
       worktree: {
         mode: 'managed',
         slug,
@@ -204,7 +199,9 @@ export class WorktreeManager {
         branch,
         base_ref: baseRef,
         cleanup: input.request?.cleanup ?? 'delete-on-close',
-        cleanup_state: 'managed-active',
+        // No checkout yet: the record is written first, and `materialize`
+        // creates the checkout that record then owns.
+        cleanup_state: 'deleted',
         cleanup_error: null,
       },
     };
@@ -243,9 +240,90 @@ export class WorktreeManager {
       sourceRepo: null,
       runtimeCwd: path,
       worktree: reuseCwdWorktree(path),
-      // A plain work directory, not a checkout: there is nothing to reclaim.
-      createdCheckout: false,
     };
+  }
+
+  /**
+   * The owner records an empty path before Git can populate it. Until the
+   * activation write succeeds all failures, including a failed post-checkout
+   * hook, leave exactly the same reclaim as a crash during creation.
+   */
+  async materialize(
+    owner: {
+      source_repo: string | null;
+      worktree: AgentEntityWorktreeIdentity;
+    },
+    signal: AbortSignal,
+    persist: (worktree: AgentEntityWorktreeIdentity) => Promise<unknown>,
+  ): Promise<void> {
+    const { worktree, source_repo: sourceRepo } = owner;
+    const { branch, base_ref: baseRef, path } = worktree;
+    if (
+      worktree.mode !== 'managed' ||
+      sourceRepo === null ||
+      branch === null ||
+      baseRef === null
+    ) {
+      throw new Error(`not a managed worktree record: ${path}`);
+    }
+    const setup = await readWorktreeSetup(sourceRepo);
+    if (
+      (await pathExists(path)) ||
+      (await isRegisteredWorktree(sourceRepo, path))
+    ) {
+      throw new Error(
+        `managed worktree path already exists or is registered and is not this record's checkout: ${path}`,
+      );
+    }
+    signal.throwIfAborted();
+    const preparing = {
+      ...worktree,
+      cleanup_state: 'preparing' as const,
+      cleanup_error: null,
+    };
+    await persist(preparing);
+    try {
+      const exists = await hasBranch(sourceRepo, branch);
+      await gitTree(
+        sourceRepo,
+        [
+          'worktree',
+          'add',
+          ...(exists ? [] : ['-b', branch]),
+          path,
+          exists ? branch : baseRef,
+        ],
+        signal,
+      );
+      if (setup !== null) {
+        await runWorktreeSetup({
+          setup,
+          sourceRepo,
+          worktreePath: path,
+          signal,
+          log: this.log,
+        });
+      }
+      signal.throwIfAborted();
+      await persist({ ...preparing, cleanup_state: 'managed-active' });
+      signal.throwIfAborted();
+    } catch (error) {
+      if (error instanceof WorktreeTerminationUnproven) throw error;
+      try {
+        const deleted = await this.cleanup({
+          source_cwd: sourceRepo,
+          source_repo: sourceRepo,
+          worktree: preparing,
+        });
+        await persist(deleted);
+      } catch (rollbackError) {
+        this.log?.warn(
+          { worktree_path: path, err: errorInfo(rollbackError) },
+          'failed to roll back unfinished worktree creation',
+        );
+      }
+      throw error;
+    }
   }
 
   async cleanup(
@@ -257,14 +335,36 @@ export class WorktreeManager {
     options: WorktreeCleanupOptions = {},
   ): Promise<AgentEntityWorktreeIdentity> {
     const worktree = identity.worktree;
-    const force = options.force === true;
-    try {
-      const assessment = await this.assessCleanup(identity);
-      if (assessment.status === 'terminal') return assessment.worktree;
-      if (assessment.status === 'blocked' && !force) return assessment.worktree;
+    // No runtime ever used a preparing checkout. Even a keep request must
+    // discard that failed attempt, but only Git can identify what it created.
+    // On failure propagate the error so the caller retains preparing.
+    if (worktree.mode === 'managed' && worktree.cleanup_state === 'preparing') {
       const repo =
         identity.source_repo ?? (await this.repoRoot(identity.source_cwd));
-      await this.removeRegisteredWorktree(repo, worktree.path, force);
+      if (await isRegisteredWorktree(repo, worktree.path)) {
+        // The path was free before preparing. A killed add may still be
+        // locked and detached before Git sets HEAD. Double force clears it.
+        await git(await commonGitDir(repo), [
+          'worktree',
+          'remove',
+          '--force',
+          '--force',
+          worktree.path,
+        ]);
+      }
+      return { ...worktree, cleanup_state: 'deleted', cleanup_error: null };
+    }
+    const force = options.force === true;
+    try {
+      const target = await this.resolveCleanupTarget(identity);
+      if (target.status === 'terminal') return target.worktree;
+      if (!force) {
+        const blocked = await retainedState(worktree);
+        if (blocked !== null) {
+          return { ...worktree, cleanup_state: blocked, cleanup_error: null };
+        }
+      }
+      await this.removeRegisteredWorktree(target.repo, worktree.path, force);
       return { ...worktree, cleanup_state: 'deleted', cleanup_error: null };
     } catch (err) {
       // Git's non-forced removal is the final authority. Re-read the cheap
@@ -287,16 +387,44 @@ export class WorktreeManager {
 
   /**
    * Assess automatic cleanup without mutating Git, the filesystem, or Dreamux
-   * state. Team dissolve uses this authoritative capability before admission
-   * and repeats it after every already-admitted shared-worktree writer is idle.
+   * state. Team dissolve runs this precheck before accepting the request.
    */
   async assessCleanup(identity: {
     source_cwd: string;
     source_repo: string | null;
     worktree: AgentEntityWorktreeIdentity;
   }): Promise<WorktreeCleanupAssessment> {
+    if (
+      identity.worktree.mode === 'managed' &&
+      identity.worktree.cleanup_state === 'preparing'
+    ) {
+      return { status: 'eligible' };
+    }
+    const target = await this.resolveCleanupTarget(identity);
+    if (target.status === 'terminal') return target;
+    const blocked = await retainedState(identity.worktree);
+    if (blocked === null) return { status: 'eligible' };
+    return {
+      status: 'blocked',
+      reason: blockedReason(blocked),
+      worktree: {
+        ...identity.worktree,
+        cleanup_state: blocked,
+        cleanup_error: null,
+      },
+    };
+  }
+
+  private async resolveCleanupTarget(identity: {
+    source_cwd: string;
+    source_repo: string | null;
+    worktree: AgentEntityWorktreeIdentity;
+  }): Promise<
+    | { status: 'terminal'; worktree: AgentEntityWorktreeIdentity }
+    | { status: 'active'; repo: string }
+  > {
     const worktree = identity.worktree;
-    if (worktree.mode !== 'managed') {
+    if (worktree.mode !== 'managed' || worktree.cleanup_state === 'deleted') {
       return { status: 'terminal', worktree };
     }
     if (worktree.cleanup !== 'delete-on-close') {
@@ -307,28 +435,20 @@ export class WorktreeManager {
     }
     const repo =
       identity.source_repo ?? (await this.repoRoot(identity.source_cwd));
-    if (!(await pathExists(worktree.path))) {
-      const registered = (await listWorktrees(repo)).some(
-        (entry) => resolve(entry.path) === resolve(worktree.path),
-      );
-      if (!registered) {
-        return {
-          status: 'terminal',
-          worktree: {
-            ...worktree,
-            cleanup_state: 'deleted',
-            cleanup_error: null,
-          },
-        };
-      }
+    if (
+      !(await pathExists(worktree.path)) &&
+      !(await isRegisteredWorktree(repo, worktree.path))
+    ) {
+      return {
+        status: 'terminal',
+        worktree: {
+          ...worktree,
+          cleanup_state: 'deleted',
+          cleanup_error: null,
+        },
+      };
     }
-    const blocked = await retainedState(worktree);
-    if (blocked === null) return { status: 'eligible' };
-    return {
-      status: 'blocked',
-      reason: blockedReason(blocked),
-      worktree: { ...worktree, cleanup_state: blocked, cleanup_error: null },
-    };
+    return { status: 'active', repo };
   }
 
   /**
@@ -350,29 +470,6 @@ export class WorktreeManager {
   }
 
   /**
-   * Remove a checkout just created by this `prepare()` call when its setup
-   * failed. Always removes the newly created checkout regardless of requested
-   * `cleanup` policy, and never touches the source repo or deletes Git branches.
-   */
-  private async rollbackCreatedWorktree(
-    sourceRepo: string,
-    path: string,
-  ): Promise<void> {
-    try {
-      await this.removeRegisteredWorktree(sourceRepo, path, true);
-    } catch (rollbackError) {
-      this.log?.warn(
-        {
-          source_repo: sourceRepo,
-          worktree_path: path,
-          err: errorInfo(rollbackError),
-        },
-        'failed to remove newly created worktree after setup failure',
-      );
-    }
-  }
-
-  /**
    * Remove one registered worktree from the shared Git directory so removal
    * never holds the checkout open as the subprocess cwd (Windows refuses to
    * remove a directory in use).
@@ -383,12 +480,7 @@ export class WorktreeManager {
     force: boolean,
   ): Promise<void> {
     if (force) await assertRemovableWorktree({ repo, path });
-    const commonDir = await git(repo, [
-      'rev-parse',
-      '--path-format=absolute',
-      '--git-common-dir',
-    ]);
-    await git(commonDir.stdout.trim(), [
+    await git(await commonGitDir(repo), [
       'worktree',
       'remove',
       ...(force ? ['--force'] : []),
@@ -491,8 +583,7 @@ async function assertRemovableWorktree(input: {
         input.path,
     );
   }
-  const entries = await listWorktrees(input.repo);
-  if (!entries.some((entry) => entry.path === target)) {
+  if (!(await isRegisteredWorktree(input.repo, target))) {
     throw new Error(
       'refusing to force-remove a path that is not a registered worktree of ' +
         `${input.repo}: ${input.path}`,
@@ -500,60 +591,65 @@ async function assertRemovableWorktree(input: {
   }
 }
 
-async function assertRegisteredWorktree(input: {
-  repo: string;
-  path: string;
-  branch: string;
-}): Promise<void> {
-  const entries = await listWorktrees(input.repo);
-  const expectedPath = await realpath(input.path);
-  const matched = entries.find((entry) => entry.path === expectedPath);
-  if (matched === undefined) {
-    throw new Error(
-      `managed worktree path already exists but is not registered for source repo: ${input.path}`,
-    );
-  }
-  const expectedBranch = `refs/heads/${input.branch}`;
-  if (matched.branch !== expectedBranch) {
-    throw new Error(
-      `managed worktree path already exists with unexpected branch: ` +
-        `${input.path} has ${matched.branch ?? 'detached HEAD'}, expected ${expectedBranch}`,
-    );
+/** A missing checkout can still be registered, including through a symlinked parent. */
+async function canonicalWorktreePath(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+    return resolve(await canonicalPath(dirname(path)), basename(path));
   }
 }
 
-async function listWorktrees(
+async function isRegisteredWorktree(
   repo: string,
-): Promise<Array<{ path: string; branch: string | null }>> {
+  path: string,
+): Promise<boolean> {
+  const target = await canonicalWorktreePath(path);
   const result = await git(repo, ['worktree', 'list', '--porcelain']);
-  const entries: Array<{ path: string; branch: string | null }> = [];
-  let current: { path: string; branch: string | null } | null = null;
-  for (const line of result.stdout.split('\n')) {
-    if (line.startsWith('worktree ')) {
-      if (current !== null) entries.push(current);
-      const listedPath = line.slice('worktree '.length);
-      current = {
-        path: await realpath(listedPath).catch((err: unknown) => {
-          if (isNotFound(err)) return resolve(listedPath);
-          throw err;
-        }),
-        branch: null,
-      };
-    } else if (line.startsWith('branch ') && current !== null) {
-      current.branch = line.slice('branch '.length);
-    }
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (!line.startsWith('worktree ')) continue;
+    const listed = line.slice('worktree '.length);
+    if ((await canonicalWorktreePath(listed)) === target) return true;
   }
-  if (current !== null) entries.push(current);
-  return entries;
+  return false;
 }
 
 async function git(cwd: string, args: string[]): Promise<{ stdout: string }> {
   return execa('git', args, { cwd });
 }
 
-async function gitOk(cwd: string, args: string[]): Promise<boolean> {
+async function commonGitDir(repo: string): Promise<string> {
+  const result = await git(repo, [
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-common-dir',
+  ]);
+  return result.stdout.trim();
+}
+
+/** One Git command whose process tree `signal` can end. */
+async function gitTree(
+  cwd: string,
+  args: string[],
+  signal: AbortSignal,
+): Promise<void> {
+  const outcome = await runForeground({
+    command: 'git',
+    args,
+    cwd,
+    signal,
+  });
+  if (outcome.code !== 0) {
+    throw new Error(
+      `git ${args.join(' ')} failed ${describeCommandExit(outcome)}`,
+    );
+  }
+}
+
+async function hasBranch(repo: string, branch: string): Promise<boolean> {
   try {
-    await git(cwd, args);
+    await git(repo, ['rev-parse', '--verify', `refs/heads/${branch}`]);
     return true;
   } catch {
     return false;
@@ -562,7 +658,7 @@ async function gitOk(cwd: string, args: string[]): Promise<boolean> {
 
 async function pathExists(path: string): Promise<boolean> {
   try {
-    await access(path);
+    await lstat(path);
     return true;
   } catch (err) {
     if (isNotFound(err)) return false;

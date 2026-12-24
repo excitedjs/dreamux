@@ -14,7 +14,11 @@ import {
   assertUniqueMcpServerNames,
   mcpServerDescriptor,
 } from '../../mcp/launch.js';
-import { reprepareDeletedManagedWorktree } from '../worktree/workspaces.js';
+import { ensureDispatcherWorkspace } from '../dispatcher-workspace.js';
+import {
+  worktreeNeedsMaterialize,
+  type AgentEntityIdentity,
+} from './identity.js';
 import type {
   AgentRuntimeGenerationLease,
   AgentRuntimeStateStore,
@@ -65,6 +69,11 @@ export class RuntimeGeneration {
    * after teardown has started (which would deadlock `stopRuntime()`).
    */
   private stopGeneration = 0;
+  /**
+   * The checkout creation a start is waiting on, if any. A stop aborts it, which
+   * ends the `git worktree add` or setup process tree instead of waiting for it.
+   */
+  private materializing: AbortController | null = null;
   /**
    * The MCP lease tokens the current generation's servers were minted with.
    *
@@ -193,6 +202,11 @@ export class RuntimeGeneration {
    */
   async stopRuntime(): Promise<void> {
     this.stopGeneration += 1;
+    this.materializing?.abort(
+      new Error(
+        `${agentRoleNoun(this.options.role, this.state.current().name)} stopped while its worktree was being created`,
+      ),
+    );
     const failures: unknown[] = [];
     const attempted = new Set<AgentRuntime>();
     try {
@@ -248,26 +262,20 @@ export class RuntimeGeneration {
     if (this.live?.runtime === runtime) this.live = null;
   }
 
-  /** Starting a closed Agent reopens it: that is what starting one means. */
+  /**
+   * Starting a closed Agent reopens it: that is what starting one means.
+   *
+   * A first start and a reopen both need an active checkout before the
+   * identity can reopen or a runtime can acquire its lease.
+   */
   private async startFromRecord(stopGen: number): Promise<void> {
     let identity = this.state.current();
+    if (worktreeNeedsMaterialize(identity.worktree)) {
+      if (stopGen !== this.stopGeneration) return;
+      await this.materializeWorktree(identity);
+      identity = this.state.current();
+    }
     if (identity.status === 'closed') {
-      if (
-        identity.worktree.mode === 'managed' &&
-        identity.worktree.cleanup_state === 'deleted'
-      ) {
-        identity = await this.state.update((current) =>
-          reprepareDeletedManagedWorktree({
-            config: this.deps.config.current(),
-            // Asked fresh, not a snapshot taken at construction: a sibling's
-            // managed worktree occupancy can change between construction
-            // and this reopen.
-            siblings: this.deps.siblings,
-            worktrees: this.deps.worktrees,
-            identity: current,
-          }),
-        );
-      }
       identity = await this.state.update({
         status: 'starting',
         closedAt: null,
@@ -361,6 +369,54 @@ export class RuntimeGeneration {
       }
       this.state.revokeRuntimeGeneration();
       throw error;
+    }
+  }
+
+  /**
+   * Reclaim an interrupted checkout at its recorded path first. The dispatcher
+   * workspace may have moved since creation, so derive the new location from
+   * current config and commit it with the worktree before Git starts.
+   */
+  private async materializeWorktree(
+    identity: AgentEntityIdentity,
+  ): Promise<void> {
+    const { worktrees, config } = this.deps;
+    const { worktree } = identity;
+    const creation = new AbortController();
+    this.materializing = creation;
+    try {
+      if (worktree.cleanup_state === 'preparing') {
+        await this.state.update({
+          worktree: await worktrees.cleanup(identity),
+        });
+      }
+      const workspace = await worktrees.prepare({
+        dispatcherId: this.dispatcherId,
+        teammateName: identity.name,
+        cwd: identity.source_cwd,
+        dispatcherWorkspace: await ensureDispatcherWorkspace(
+          config.current(),
+          this.dispatcherId,
+        ),
+        request: {
+          mode: 'managed',
+          branch: worktree.branch ?? undefined,
+          base_ref: worktree.base_ref ?? undefined,
+          cleanup: worktree.cleanup,
+        },
+      });
+      await worktrees.materialize(
+        { source_repo: workspace.sourceRepo, worktree: workspace.worktree },
+        creation.signal,
+        (next) =>
+          this.state.update({
+            ...workspace,
+            cwd: workspace.runtimeCwd,
+            worktree: next,
+          }),
+      );
+    } finally {
+      this.materializing = null;
     }
   }
 

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Add preparing to TeamWorktreeCleanupState so Team summaries can report checkout creation in progress or interrupted before activation.",
+      "type": "minor",
+      "packageName": "@excitedjs/dreamux-types"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux-types"
+}

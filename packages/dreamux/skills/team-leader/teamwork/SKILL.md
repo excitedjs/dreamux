@@ -7,8 +7,9 @@ description: "Guide TeamMate delegation and follow-up work. Consult when needed 
 
 TeamMates are Dreamux's durable collaboration mechanism: independent agents with
 their own runtimes and context, resumable conversations, and standing identities.
-Members of this Team work in the same shared workspace and can use different
-models for complementary perspectives. These capabilities make TeamMates a
+Members of this Team share the Team workspace by default, can each get an
+isolated git worktree instead, and can use different models for complementary
+perspectives. These capabilities make TeamMates a
 better fit for team collaboration than native subagents.
 
 Use TeamMates proactively whenever delegation can save time or improve quality.
@@ -35,11 +36,23 @@ Put constraints needed for the current task in `prompt`, with their reasons;
 keep them focused on actual requirements and coordination needs. Avoid an edit
 plan or extra prohibitions that prevent the member from following the evidence.
 
-Shared files make parallel reading straightforward. For parallel edits, assign
-paths to each writer and identify other active writers. A member that needs to
-edit someone else's paths should raise the overlap before writing. Sequence
-handoffs when edits depend on one another. These assignments belong in the
-turn's task prompt.
+Shared files make parallel reading straightforward. For parallel edits in the
+shared workspace, assign paths to each writer and identify other active
+writers; a member that needs to edit someone else's paths should raise the
+overlap before writing. When parallel writers would collide anyway (concurrent
+builds, Git operations, or overlapping directories), spawn them with
+`repo: { mode: "managed" }` so each works in its own worktree. The spawn
+receipt gives you the path and branch. Sequence handoffs when edits depend on
+one another. These assignments belong in the turn's task prompt.
+
+Without `path`, Dreamux uses the Team's source repository or finds the
+repository containing the Team directory. For a new branch it resolves
+`base_ref` in the Team directory. The default is the Team's committed `HEAD`,
+so uncommitted edits stay behind. For example, `base_ref: "HEAD~1"` starts
+one commit back on the Team's history. An existing branch ignores `base_ref`.
+Pass `path` to select a source explicitly, including when the Team directory
+is outside Git. Use `repo: { mode: "reuse-cwd", path }` to work directly in an
+existing directory.
 
 ## Choose Identity for the Member's Whole Life
 
@@ -71,20 +84,21 @@ is needed.
 
 ## TeamMate Tools
 
-The `teammate` MCP server manages this Team's members; `spawn` inherits the
-shared workspace rather than selecting a repository. Tool schemas describe
-accepted parameters and result fields.
+The `teammate` MCP server manages this Team's members. `spawn` without `repo`
+inherits the shared workspace; with `repo` it selects another directory or
+creates the member's own managed worktree. Tool schemas describe accepted
+parameters and result fields.
 
 | Tool | Use |
 | --- | --- |
 | `get_capabilities` | Choose an available `agent_runtime` from its declared capabilities. |
-| `spawn` | Create a member with its first `prompt`, a requested `name_prefix`, a recovery subject `intent`, and optional standing `identity`. |
+| `spawn` | Create a member with its first `prompt`, a requested `name_prefix`, a recovery subject `intent`, optional standing `identity`, and optional `repo`. |
 | `send` | Continue an existing member; a closed member reopens with its recorded session and identity. Optional `intent` updates its recovery subject. |
 | `list` | See members and their status and intent summaries. |
 | `history` | Find members for recovery, including closed ones. |
 | `status` | Check one member's identity and live runtime status. |
 | `last` | Inspect recent messages and tool activity, including an in-progress turn, without starting or resuming the member. |
-| `close` | Close a member with an explanatory `note`, retaining its history for recovery. |
+| `close` | Close a member with an explanatory `note`, retaining its history for recovery. It deletes the member's managed `delete-on-close` worktree when that worktree is clean, so call it only once the member is no longer needed. |
 
 Use the concrete, never-reused name returned by `spawn` for later calls.
 `spawn` and `send` return submission receipts; completion is pushed later as a
@@ -98,7 +112,14 @@ when writing or running the script.
 Continue with the same member for related follow-ups, preserving its context.
 Use another member when the work calls for a different standing role or an
 independent perspective; keep implementation and independent review separate.
-Close a member when its role is finished.
+Close a member when its role is finished and nobody needs it any more. For a
+member in its own managed worktree, integrate its committed branch first:
+closing removes a clean `delete-on-close` worktree, including ignored local
+files such as `.env` or build output, while its branch and commits stay. A
+dirty or unmerged worktree retained at close can still block a non-forced
+`team.dissolve`. Check each named member before authorizing `force`, which
+discards local changes across all affected `delete-on-close` worktrees.
+Use `cleanup: "keep"` at spawn to retain the checkout even on forced dissolve.
 
 When a report is surprising or blocked, read its evidence and ask what led to
 it before redirecting the work. A contradiction in the brief may require a

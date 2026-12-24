@@ -47,6 +47,7 @@ export class SupervisedChild {
   private pid_: number | null = null;
   private stopping = false;
   private stopPromise: Promise<void> | null = null;
+  private detachPromise: Promise<void> | null = null;
   private startPromise: Promise<ChildProcess> | null = null;
   private windowsJob: WindowsJob | null = null;
   private readonly exitHandlers = new Set<ExitHandler>();
@@ -75,7 +76,7 @@ export class SupervisedChild {
     if (this.child_ !== null || this.startPromise !== null) {
       throw new Error('SupervisedChild.start: already started');
     }
-    if (this.stopping) {
+    if (this.stopping || this.detachPromise !== null) {
       throw new Error('SupervisedChild.start: already stopped');
     }
     const attempt = this.doStart();
@@ -118,6 +119,32 @@ export class SupervisedChild {
     return child;
   }
 
+  /** Release supervision after a clean exit without terminating surviving descendants. */
+  detach(): Promise<void> {
+    if (this.stopping) return Promise.resolve();
+    if (this.detachPromise !== null) return this.detachPromise;
+    const attempt = this.doDetach();
+    this.detachPromise = attempt;
+    void attempt.catch(() => {
+      if (this.detachPromise === attempt) this.detachPromise = null;
+    });
+    return attempt;
+  }
+
+  private async doDetach(): Promise<void> {
+    await this.startPromise?.catch(() => undefined);
+    if (this.stopping) return;
+    await this.windowsJob?.detach();
+    this.release();
+  }
+
+  private release(): void {
+    this.windowsJob?.close();
+    this.windowsJob = null;
+    this.child_ = null;
+    this.pid_ = null;
+  }
+
   stop(): Promise<void> {
     if (this.stopPromise !== null) return this.stopPromise;
     const attempt = this.doStop();
@@ -131,12 +158,10 @@ export class SupervisedChild {
   private async doStop(): Promise<void> {
     this.stopping = true;
     await this.startPromise?.catch(() => undefined);
+    await this.detachPromise?.catch(() => undefined);
     if (process.platform === 'win32') {
       await this.windowsJob?.terminate();
-      this.windowsJob?.close();
-      this.windowsJob = null;
-      this.child_ = null;
-      this.pid_ = null;
+      this.release();
       return;
     }
     const pid = this.pid_;
@@ -163,8 +188,7 @@ export class SupervisedChild {
         );
       }
     }
-    this.child_ = null;
-    this.pid_ = null;
+    this.release();
   }
 
   private notifyExit(exit: SupervisedChildExit): void {

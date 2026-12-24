@@ -41,6 +41,7 @@ import {
 } from './admission.js';
 import { buildCompletionTurnText } from './completion-renderer.js';
 import {
+  hasWorktreeToReclaim,
   requireLifecycleText,
   type AgentEntityCloseResult,
   type AgentEntityIdentity,
@@ -791,10 +792,7 @@ export class AgentService {
       await this.convergeRuntimeWork();
 
       const identity = this.current();
-      const shouldCleanup =
-        identity.worktree.mode === 'managed' &&
-        identity.worktree.cleanup === 'delete-on-close';
-      const worktree = shouldCleanup
+      const worktree = hasWorktreeToReclaim(identity)
         ? await this.deps.worktrees.cleanup(identity)
         : identity.worktree;
       const closedAt = Date.now();

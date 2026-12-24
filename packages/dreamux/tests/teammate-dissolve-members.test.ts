@@ -1,6 +1,9 @@
-import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { LegacyStateError } from '../src/platform/errors.js';
 import { TeammateCollection } from '../src/service/agent/index.js';
 import { AgentIdentityStore } from '../src/service/agent/store.js';
 import type { TeammateOps } from '../src/service/agent/types.js';
@@ -65,7 +68,8 @@ describe('Team member destruction through the current collection owner', () => {
     expect(held).toHaveLength(1);
     const close = vi.spyOn(held[0]!, 'close');
     const stop = vi.spyOn(f.provider.runtimes[0]!.runtime, 'stop');
-    await f.members.destroy('Team dissolved');
+    await f.members.closeAll('Team dissolved');
+    await f.members.reclaimWorktrees(false);
     expect(close).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledWith({ note: 'Team dissolved' });
     expect(stop).toHaveBeenCalledOnce();
@@ -79,7 +83,8 @@ describe('Team member destruction through the current collection owner', () => {
     await f.seed('cold-two', 'degraded');
     const launch = vi.fn();
     f.host.hooks.teammateLaunch.tap('observe-unbuilt', launch);
-    await f.members.destroy('Team dissolved');
+    await f.members.closeAll('Team dissolved');
+    await f.members.reclaimWorktrees(false);
     for (const name of ['cold-one', 'cold-two']) {
       expect(await f.read(name)).toMatchObject({
         status: 'closed',
@@ -96,7 +101,8 @@ describe('Team member destruction through the current collection owner', () => {
     const f = await membersFixture();
     await f.seed('already-closed', 'closed');
     const before = await readFile(f.identityPath('already-closed'), 'utf8');
-    await f.members.destroy('New note must not replace old note');
+    await f.members.closeAll('New note must not replace old note');
+    await f.members.reclaimWorktrees(false);
     expect(await readFile(f.identityPath('already-closed'), 'utf8')).toBe(
       before,
     );
@@ -112,11 +118,80 @@ describe('Team member destruction through the current collection owner', () => {
       intent: 'Stop failure ownership',
     });
     await f.seed('cold-survivor');
-    await expect(f.members.destroy('Team dissolved')).rejects.toThrow(
+    await expect(f.members.closeAll('Team dissolved')).rejects.toThrow(
       'runtime stop failed',
     );
+    await f.members.reclaimWorktrees(false);
     expect((await f.read(held.teammate.name)).status).not.toBe('closed');
     expect((await f.read('cold-survivor')).status).toBe('closed');
+  });
+
+  it('reports an unreadable identity without stranding later members or their checkouts', async () => {
+    const f = await membersFixture();
+    const cwd = f.host.cwd;
+    const git = (...args: string[]) =>
+      promisify(execFile)('git', args, { cwd });
+    await git('init', '-q');
+    await git('config', 'user.email', 'test@example.com');
+    await git('config', 'user.name', 'Test');
+    await git('commit', '--allow-empty', '-qm', 'initial');
+    const { teammate } = await f.members.spawn({
+      name: 'retained',
+      prompt: 'Work',
+      intent: 'Test member cleanup',
+      cwd,
+      worktree: { mode: 'managed' },
+    });
+    const dirty = join(teammate.repo.path, 'dirty');
+    await writeFile(dirty, 'uncommitted');
+    await f.seed('a-broken');
+    await f.seed('cold-survivor');
+    // This shape makes the real loader throw instead of skipping the file.
+    await writeFile(
+      f.identityPath('a-broken'),
+      JSON.stringify({ provider_ref: 'builtin:controlled' }),
+    );
+    // An inert directory without identity.json (such as legacy turn.jsonl
+    // residue) is not a member and must never block assessment or teardown.
+    const residueDir = join(
+      f.teamRoot,
+      f.team.id,
+      'teammate',
+      'a-inert-residue',
+    );
+    await mkdir(residueDir, { recursive: true });
+    await writeFile(join(residueDir, 'turn.jsonl'), '{}\n');
+
+    await expect(f.members.assessWorktrees()).rejects.toBeInstanceOf(
+      LegacyStateError,
+    );
+    await expect(f.members.closeAll('Team dissolved')).rejects.toBeInstanceOf(
+      LegacyStateError,
+    );
+    expect((await f.read('cold-survivor')).status).toBe('closed');
+    expect(await f.read(teammate.name)).toMatchObject({
+      status: 'closed',
+      worktree: { cleanup_state: 'retained-dirty' },
+    });
+    expect(await readFile(dirty, 'utf8')).toBe('uncommitted');
+    await expect(f.members.reclaimWorktrees(true)).rejects.toBeInstanceOf(
+      LegacyStateError,
+    );
+    expect((await f.read(teammate.name)).worktree.cleanup_state).toBe(
+      'deleted',
+    );
+    await expect(access(teammate.repo.path)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    const { stdout } = await git('worktree', 'list', '--porcelain');
+    expect(stdout).not.toContain(`branch refs/heads/${teammate.repo.branch}`);
+
+    // Once the legacy file is removed, inert directories without identity.json
+    // neither block precheck nor throw not-found during closeAll or reclaim.
+    await writeFile(f.identityPath('a-broken'), '{ malformed residue');
+    await expect(f.members.assessWorktrees()).resolves.toEqual([]);
+    await expect(f.members.closeAll('Team dissolved')).resolves.toBeUndefined();
+    await expect(f.members.reclaimWorktrees(false)).resolves.toBeUndefined();
   });
 
   it('refuses bulk destruction of a dispatcher-scoped member collection', async () => {
@@ -124,7 +199,10 @@ describe('Team member destruction through the current collection owner', () => {
     const members = f.host.teammates;
     if (!(members instanceof TeammateCollection))
       throw new Error('expected concrete dispatcher members');
-    await expect(members.destroy('Forbidden bulk close')).rejects.toThrow(
+    await expect(members.closeAll('Forbidden bulk close')).rejects.toThrow(
+      'bulk member dissolve is a Team capability',
+    );
+    await expect(members.reclaimWorktrees(true)).rejects.toThrow(
       'bulk member dissolve is a Team capability',
     );
     expect(f.provider.runtimes).toHaveLength(0);
@@ -134,7 +212,11 @@ describe('Team member destruction through the current collection owner', () => {
     expectTypeOf<
       Extract<
         keyof TeammateOps,
-        'destroy' | 'closeAllForDissolve' | 'stopAllForDissolve'
+        | 'destroy'
+        | 'closeAll'
+        | 'reclaimWorktrees'
+        | 'closeAllForDissolve'
+        | 'stopAllForDissolve'
       >
     >().toEqualTypeOf<never>();
     const f = await dispatcherFixture();

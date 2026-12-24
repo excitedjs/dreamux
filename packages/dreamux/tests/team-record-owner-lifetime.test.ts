@@ -438,7 +438,7 @@ describe('R74 record holds through actual Team owners', () => {
         name: 'dissolve',
         arguments: { note: 'Clean workspace complete', force: false },
       });
-    await expect(call()).rejects.toThrow('managed worktree is dirty');
+    await expect(call()).rejects.toThrow('the Team worktree (dirty)');
     expect(hold.children).toHaveLength(1);
     await hold.children[0]!.released.promise;
     expect(hold.children[0]!.releases).toBe(1);
@@ -495,7 +495,7 @@ describe('R74 record holds through actual Team owners', () => {
     }
   });
 
-  it('releases a construction that fails before the factory inner try only after its unclaimed Git checkout is discarded', async () => {
+  it('releases a construction that fails before publishing its record without ever creating a checkout', async () => {
     const fixture = await dispatcherFixture();
     const holds = observeConstruction();
     const request = await managedRequest(fixture, 'early-name-failure');
@@ -505,41 +505,62 @@ describe('R74 record holds through actual Team owners', () => {
     const allocate = vi
       .spyOn(AgentNameRegistry.prototype, 'allocate')
       .mockRejectedValueOnce(failed);
-    const cleanupStarted = deferred<string>();
-    const finishCleanup = deferred<void>();
-    fixture.releases.push(() => finishCleanup.resolve());
-    const cleanup = WorktreeManager.prototype.cleanup;
-    vi.spyOn(WorktreeManager.prototype, 'cleanup').mockImplementation(
-      async function (this: WorktreeManager, input, options) {
-        if (typeof input.worktree.path !== 'string')
-          throw new Error('expected managed checkout');
-        cleanupStarted.resolve(input.worktree.path);
-        await finishCleanup.promise;
-        return cleanup.call(this, input, options);
-      },
-    );
-    const creating = fixture.teams.createFromRequest(request).then(
-      () => ({ error: null }),
-      (error) => ({ error }),
-    );
-    const checkout = await cleanupStarted.promise;
+    const materialize = vi.spyOn(WorktreeManager.prototype, 'materialize');
+    const cleanup = vi.spyOn(WorktreeManager.prototype, 'cleanup');
+    await expect(fixture.teams.createFromRequest(request)).rejects.toBe(failed);
     const hold = holds[0]!;
-    expect(hold.record.current).toBeNull();
-    expect(hold.releases).toBe(0);
-    expect(hold.children).toHaveLength(0);
-    expect(await access(checkout)).toBeUndefined();
-    expect(fixture.provider.runtimes).toHaveLength(0);
-    finishCleanup.resolve();
-    expect((await creating).error).toBe(failed);
     await hold.released.promise;
     expect(hold.releases).toBe(1);
-    await expect(access(checkout)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(hold.record.current).toBeNull();
+    // The checkout is created only behind a published record, so a creation
+    // that never published one has nothing to discard.
+    expect(materialize).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(fixture.provider.runtimes).toHaveLength(0);
     expect(await fixture.teams.list()).toEqual([]);
     allocate.mockRestore();
     expect(await fixture.teams.createFromRequest(request)).toMatchObject({
       status: 'running',
     });
+    expect(materialize).toHaveBeenCalledTimes(1);
     expect(fixture.provider.runtimes).toHaveLength(1);
+  });
+
+  it('abandons a managed creation when the host closes after publication but before startup', async () => {
+    const fixture = await dispatcherFixture();
+    const holds = observeConstruction();
+    const request = await managedRequest(fixture, 'shutdown-after-publication');
+    fixture.host.hooks.team.tap('close-after-publication', (team) => {
+      team.hooks.leaderLaunch.tapPromise('stop-before-start', async () => {
+        fixture.host.fence.close();
+      });
+    });
+    await expect(
+      fixture.teams.createFromRequest(request),
+    ).rejects.toMatchObject({
+      code: 'SERVER_SHUTTING_DOWN',
+    });
+    const hold = holds[0]!;
+    await hold.released.promise;
+    expect(hold.releases).toBe(1);
+    expect(hold.record.current).toMatchObject({
+      status: 'closed',
+      worktree: { cleanup_state: 'deleted' },
+    });
+    await expect(
+      access(hold.record.current!.runtime_cwd),
+    ).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await fixture.host.close();
+    expect(
+      await fixture.build().teams.createFromRequest(request),
+    ).toMatchObject({
+      status: 'closed',
+      team_name: hold.record.current!.team_id,
+      worktree_cleanup: 'deleted',
+    });
+    expect(fixture.provider.runtimes).toHaveLength(0);
   });
 
   it('does not release twice when the dispatcher closes after construction transfers its hold to the tracked service', async () => {

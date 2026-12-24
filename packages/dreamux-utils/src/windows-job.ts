@@ -419,6 +419,22 @@ export class WindowsJob {
     }
   }
 
+  /** Clear kill-on-close before releasing handles so surviving members keep running. */
+  async detach(): Promise<void> {
+    if (this.job !== null) {
+      checked(
+        await promisify(this.api.setInformation.async)(
+          this.job,
+          9,
+          { BasicLimitInformation: { LimitFlags: 0 } },
+          this.api.extendedLimitsSize,
+        ),
+        'SetInformationJobObject',
+      );
+    }
+    this.close();
+  }
+
   close(): void {
     if (this.root !== null) this.api.closeHandle(this.root);
     if (this.job !== null) this.api.closeHandle(this.job);

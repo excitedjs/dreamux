@@ -184,25 +184,28 @@ describe('Team record lifetime', () => {
     );
   });
 
-  it('unfinished cleanup survives a settled failed attempt until ordinary recovery finishes', async () => {
-    const f = await fixture();
-    const owner = await f.store.acquire('team');
-    await owner.create({
-      ...f.input,
-      status: 'closed',
-      worktree: { ...f.input.worktree, cleanup_state: 'cleanup-pending' },
-    });
-    await owner.release();
-    await f.edit('Foreign edit');
-    const recovery = await f.store.acquire('team');
-    expect(recovery.current?.name).toBe('Team');
-    await recovery.update({
-      worktree: { ...f.input.worktree, cleanup_state: 'deleted' },
-    });
-    await recovery.release();
-    await f.edit('Retired');
-    expect((await f.store.get('team'))?.name).toBe('Retired');
-  });
+  it.each(['cleanup-pending', 'preparing'] as const)(
+    'retains a closed %s record until ordinary recovery finishes',
+    async (state) => {
+      const f = await fixture();
+      const owner = await f.store.acquire('team');
+      await owner.create({
+        ...f.input,
+        status: 'closed',
+        worktree: { ...f.input.worktree, cleanup_state: state },
+      });
+      await owner.release();
+      await f.edit('Foreign edit');
+      const recovery = await f.store.acquire('team');
+      expect(recovery.current?.name).toBe('Team');
+      await recovery.update({
+        worktree: { ...f.input.worktree, cleanup_state: 'deleted' },
+      });
+      await recovery.release();
+      await f.edit('Retired');
+      expect((await f.store.get('team'))?.name).toBe('Retired');
+    },
+  );
 
   it('release drains late queued writes and an acquisition during drain keeps authority', async () => {
     const f = await fixture();

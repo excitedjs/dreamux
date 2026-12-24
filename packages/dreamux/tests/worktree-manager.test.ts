@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { TeamMateSharedWorkspace } from '../src/service/agent/types.js';
 import { WorktreeManager } from '../src/service/worktree/manager.js';
 import { TeamStore } from '../src/service/team/store.js';
 import { settleTeamWorktreeCleanup } from '../src/service/team/worktree-cleanup.js';
@@ -30,6 +31,22 @@ const execFileAsync = promisify(execFile);
  * not exercise (it proves git call SHAPE at repository scale; this proves git
  * outcome CORRECTNESS against a real checkout).
  */
+
+/** Prepare a managed spec and create its checkout, as a record owner does. */
+async function createCheckout(
+  manager: WorktreeManager,
+  input: Parameters<WorktreeManager['prepare']>[0],
+): Promise<TeamMateSharedWorkspace> {
+  const spec = await manager.prepare(input);
+  await manager.materialize(
+    { source_repo: spec.sourceRepo, worktree: spec.worktree },
+    new AbortController().signal,
+    async (worktree) => {
+      spec.worktree = worktree;
+    },
+  );
+  return spec;
+}
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync('git', args, { cwd });
@@ -77,7 +94,7 @@ describe('WorktreeManager.prepare(): create-failure ownership', () => {
     const manager = new WorktreeManager();
 
     await expect(
-      manager.prepare({
+      createCheckout(manager, {
         dispatcherId: 'flow',
         teammateName: 'reviewer',
         cwd: repo,
@@ -86,10 +103,8 @@ describe('WorktreeManager.prepare(): create-failure ownership', () => {
       }),
     ).rejects.toThrow();
 
-    // Nothing durable survives the failed attempt: no identity was ever
-    // written (WorktreeManager itself persists nothing — that is the caller's
-    // job, and the caller never got a result to persist), Git created no
-    // branch, and it registered no worktree.
+    // A bad base ref fails before Git creates a branch or checkout. The
+    // owning record is free to try materialization again.
     const worktreeList = await git(repo, ['worktree', 'list', '--porcelain']);
     expect(worktreeList).not.toMatch(/dreamux\/reviewer/);
     const branches = await git(repo, ['branch', '--list']);
@@ -103,7 +118,7 @@ describe('WorktreeManager.prepare(): create-failure ownership', () => {
     const manager = new WorktreeManager();
 
     await expect(
-      manager.prepare({
+      createCheckout(manager, {
         dispatcherId: 'flow',
         teammateName: 'reviewer',
         cwd: repo,
@@ -115,14 +130,13 @@ describe('WorktreeManager.prepare(): create-failure ownership', () => {
     // A clean retry with a valid base_ref succeeds without any special
     // recovery step from the caller: the failed attempt left nothing behind
     // that a retry must first undo.
-    const result = await manager.prepare({
+    const result = await createCheckout(manager, {
       dispatcherId: 'flow',
       teammateName: 'reviewer',
       cwd: repo,
       dispatcherWorkspace: workspace,
       request: { mode: 'managed', base_ref: 'HEAD' },
     });
-    expect(result.createdCheckout).toBe(true);
     expect(result.worktree.cleanup_state).toBe('managed-active');
     expect(await pathIsDirectory(result.worktree.path)).toBe(true);
   });
@@ -145,7 +159,7 @@ describe('WorktreeManager.prepare(): entity-based naming', () => {
         const repo = await initRepo(root);
         const workspace = join(root, 'workspace');
         await mkdir(workspace);
-        const result = await new WorktreeManager().prepare({
+        const result = await createCheckout(new WorktreeManager(), {
           dispatcherId: 'test-dispatcher',
           teammateName: name,
           cwd: repo,
@@ -216,7 +230,7 @@ describe('settleTeamWorktreeCleanup(): cleanup-pending is record-only recovery',
     const workspace = join(root, 'workspace');
     await mkdir(workspace, { recursive: true });
     const manager = new WorktreeManager();
-    const prepared = await manager.prepare({
+    const prepared = await createCheckout(manager, {
       dispatcherId: 'flow',
       teammateName: 'team-alpha',
       cwd: repo,
@@ -290,7 +304,7 @@ describe('settleTeamWorktreeCleanup(): cleanup-pending is record-only recovery',
     const workspace = join(root, 'workspace');
     await mkdir(workspace);
     const manager = new WorktreeManager();
-    const prepared = await manager.prepare({
+    const prepared = await createCheckout(manager, {
       dispatcherId: 'flow',
       teammateName: 'team-force',
       cwd: repo,
@@ -451,7 +465,7 @@ describe('WorktreeManager: force cleanup bounds', () => {
     const workspace = join(root, 'workspace');
     await mkdir(workspace, { recursive: true });
     const manager = new WorktreeManager();
-    const prepared = await manager.prepare({
+    const prepared = await createCheckout(manager, {
       dispatcherId: 'flow',
       teammateName: 'reviewer',
       cwd: repo,

@@ -1,5 +1,15 @@
-import type { JsonSchema } from '@excitedjs/dreamux-types';
+import type {
+  JsonSchema,
+  TeamCreateRepoRequest,
+} from '@excitedjs/dreamux-types';
 import { isPlainObject } from '@excitedjs/dreamux-utils';
+import { validateJsonSchema } from '../../command/validate.js';
+import type { SpawnTeamMateInput } from '../agent/types.js';
+import {
+  REPO_REQUEST_SCHEMA,
+  repoRequest,
+  repoWorktree,
+} from '../worktree/repo-request.js';
 
 export interface WorkflowAgentOptions {
   label?: string;
@@ -9,6 +19,10 @@ export interface WorkflowAgentOptions {
   agentType?: string;
   intent?: string;
   identity?: string;
+  /** Shorthand for `repo: { mode: 'managed' }`. Mutually exclusive with `repo`. */
+  isolation?: 'worktree';
+  /** Canonical repository/worktree policy, symmetric with `teammate.spawn`. */
+  repo?: TeamCreateRepoRequest;
 }
 
 export interface WorkflowRunStartMessage {
@@ -83,7 +97,46 @@ export function normalizeAgentOptions(
     }
     normalized.schema = options.schema;
   }
+  if (options.isolation !== undefined && options.repo !== undefined) {
+    throw new Error(
+      'workflow agent options isolation and repo cannot both be set',
+    );
+  }
+  if (options.isolation !== undefined) {
+    if (options.isolation !== 'worktree') {
+      throw new Error("workflow agent option isolation must be 'worktree'");
+    }
+    normalized.repo = { mode: 'managed' };
+  } else if (options.repo !== undefined) {
+    validateJsonSchema(options.repo, REPO_REQUEST_SCHEMA);
+    const parsed = repoRequest({ repo: options.repo }, 'repo');
+    if (parsed !== null) normalized.repo = parsed;
+  }
   return normalized;
+}
+
+/** Project normalized workflow agent options onto the TeamMate spawn input. */
+export function workflowAgentSpawnInput(input: {
+  runId: string;
+  index: number;
+  prompt: string;
+  options: WorkflowAgentOptions;
+}): SpawnTeamMateInput {
+  const { runId, index, prompt, options } = input;
+  const label =
+    options.label !== undefined && options.label.trim() !== ''
+      ? options.label
+      : null;
+  const requestedRepo = repoWorktree(options.repo ?? null);
+  return {
+    name: label ?? `workflow-${runId}-${index + 1}`,
+    prompt,
+    intent: options.intent ?? `Workflow ${runId} agent ${index + 1}`,
+    agentRuntime: options.agentType,
+    identity: options.identity,
+    ...(requestedRepo?.cwd != null ? { cwd: requestedRepo.cwd } : {}),
+    ...(requestedRepo !== null ? { worktree: requestedRepo.worktree } : {}),
+  };
 }
 
 /** The child decoder: validates a message the parent process receives from

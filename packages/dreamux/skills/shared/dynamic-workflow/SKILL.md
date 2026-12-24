@@ -10,9 +10,13 @@ investigations, repeated work over a list, or multiple stages that should run in
 the background and return one combined result. Use ordinary `spawn` and `send`
 when the next instruction depends on an interactive review of the previous turn.
 
-Within a Team, workflow agents share the Team workspace. Keep concurrent prompts
-read-only, or assign clearly independent edit paths. Use one agent at a time for
-overlapping writes.
+Without `repo` or `isolation`, workflow agents inside a Team share the Team
+workspace, and at Dispatcher root they follow the Dispatcher's default
+workspace policy. Keep concurrent prompts in a shared directory read-only or on
+clearly independent edit paths, use one agent at a time for overlapping writes,
+or give each parallel writer its own git worktree with `isolation: 'worktree'`.
+A worktree costs a checkout and its setup script per agent, so reserve it for
+parallel edits or explicit repository targeting.
 
 ## Run Tools
 
@@ -113,7 +117,30 @@ Options are:
 - `label` and `phase` for readable progress;
 - `agentType` for an agent-runtime id from `get_capabilities`;
 - `intent` and `identity` for the TeamMate's task and persona;
-- `schema` for a JSON Schema object handled by the selected runtime.
+- `schema` for a JSON Schema object handled by the selected runtime;
+- `repo` for the same working directory request as `teammate.spawn`. Use
+  `{ mode: 'reuse-cwd', path? }` for an existing directory or
+  `{ mode: 'managed', path?, base_ref?, branch?, cleanup? }` for a worktree.
+- `isolation: 'worktree'` as shorthand for `repo: { mode: 'managed' }` in both
+  Team and Dispatcher workflows. Never combine `isolation` with `repo`.
+
+A managed request without `path` uses the Dispatcher workspace at Dispatcher
+root. Inside a Team it uses the Team's source repository or the repository
+containing its directory. A new branch starts at `base_ref` (default `HEAD`),
+resolved in the Team directory for that Team request. An existing branch
+ignores `base_ref`. Supply `path` to select a specific source repository.
+
+Dreamux waits for checkout and foreground setup before launching the agent.
+`workflow_stop` cancels an in-progress checkout or foreground setup. Background
+setup continues independently. The default `cleanup: 'delete-on-close'`
+removes clean worktrees on run completion or stop, including ignored files
+such as `.env` or build output. The branch and commits survive. Dirty or
+unmerged worktrees remain and can block a later `team.dissolve`. Set
+`cleanup: 'keep'` to retain an active checkout through both close and dissolve.
+
+Read an agent's `name` from `workflow_status`, then use `status({ name })`
+to find its path, branch and cleanup state. `send({ name, prompt })` reopens
+the member and creates a fresh checkout if the previous one was removed.
 
 Without `schema`, `agent()` returns final text or `null` when the turn fails.
 With `schema`, Dreamux passes the schema through the runtime's native

@@ -2,6 +2,7 @@ import type {
   AgentActivityRecord,
   AgentRuntimeSkillSource,
   AgentRuntimeStatus,
+  TeamWorktreeCleanupState,
 } from '@excitedjs/dreamux-types';
 import { RuleViolation } from '@excitedjs/dreamux-utils';
 
@@ -115,16 +116,25 @@ export interface AgentEntityRuntimeStatus {
   close_note: string | null;
 }
 
-export type AgentEntityWorktreeCleanupState =
-  | 'not-managed'
-  | 'managed-active'
-  | 'cleanup-pending'
-  | 'kept'
-  | 'deleted'
-  | 'retained-dirty'
-  | 'retained-unmerged'
-  | 'retained-unique-commits'
-  | 'retained-error';
+export type AgentEntityWorktreeCleanupState = TeamWorktreeCleanupState;
+
+/** Team records and Agent identities persist the same worktree states. */
+export function isWorktreeCleanupState(
+  value: unknown,
+): value is AgentEntityWorktreeCleanupState {
+  return (
+    value === 'not-managed' ||
+    value === 'preparing' ||
+    value === 'managed-active' ||
+    value === 'cleanup-pending' ||
+    value === 'kept' ||
+    value === 'deleted' ||
+    value === 'retained-dirty' ||
+    value === 'retained-unmerged' ||
+    value === 'retained-unique-commits' ||
+    value === 'retained-error'
+  );
+}
 
 export interface AgentEntityWorktreeIdentity {
   mode: 'reuse-cwd' | 'managed';
@@ -135,6 +145,29 @@ export interface AgentEntityWorktreeIdentity {
   cleanup: 'keep' | 'delete-on-close';
   cleanup_state: AgentEntityWorktreeCleanupState;
   cleanup_error: string | null;
+}
+
+/** Managed records start `deleted` and enter `preparing` until activated. */
+export function worktreeNeedsMaterialize(
+  worktree: AgentEntityWorktreeIdentity,
+): boolean {
+  return (
+    worktree.mode === 'managed' &&
+    (worktree.cleanup_state === 'deleted' ||
+      worktree.cleanup_state === 'preparing')
+  );
+}
+
+/** Even a keep request must release a checkout that was never activated. */
+export function hasWorktreeToReclaim({
+  worktree,
+}: AgentEntityIdentity): boolean {
+  return (
+    worktree.mode === 'managed' &&
+    worktree.cleanup_state !== 'deleted' &&
+    (worktree.cleanup === 'delete-on-close' ||
+      worktree.cleanup_state === 'preparing')
+  );
 }
 
 export interface AgentEntitySubmissionResult {
