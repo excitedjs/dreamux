@@ -542,12 +542,13 @@ and omitted or empty scripts skip setup. Platform overrides are `darwin`,
 `background: true`, a successful spawn proceeds immediately and logs the
 outcome later. Background scripts run independently of cancellation.
 
-`git worktree add` and foreground setup run through `SupervisedChild`
-using a POSIX process group or a Windows Job with `killOnClose: false`.
-The helper calls `detach()` when the direct child exits with code zero,
-preserving daemonized descendants. On failure, signal or cancellation it
-calls `stop()` on the tree. Member close, Team dissolve, `workflow_stop`
-(via locked handles) and host shutdown reach this same path.
+`git worktree add` and foreground setup run through `SupervisedChild`,
+which encapsulates POSIX process groups and Windows Jobs internally with no
+platform-specific caller options. The helper awaits `detach()` when the direct
+child exits with code zero, preserving daemonized descendants (clearing Job
+kill-on-close on Windows before closing handles). On failure, signal or
+cancellation it calls `stop()` on the tree. Member close, Team dissolve,
+`workflow_stop` (via locked handles) and host shutdown reach this same path.
 
 A failed add (including a failing post-checkout hook), setup failure,
 cancellation or failed activation write all use `cleanup`. If termination

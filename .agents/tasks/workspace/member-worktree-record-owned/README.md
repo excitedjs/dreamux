@@ -13,7 +13,7 @@
 - Blockers: None.
 - Implementation boundary: the approved final solution (linked above), on top of the first record-owned commit of PR #524.
 - Knowledge closeout: done — `service/CLAUDE.md`, `.agents/domains` (dispatcher-orchestration, state-config-and-files, service-topology), `.agents/product/README.md`, the `teamwork`, `dynamic-workflow` and `dreamux-maintenance` skills, and change files for `@excitedjs/dreamux`, `@excitedjs/dreamux-utils` and `@excitedjs/dreamux-types`.
-- Next action: Force-push the revision over PR #524, wait for required CI, then request operator merge authorization.
+- Next action: Push the reviewed revision to PR #524, confirm required CI (including `windows-latest`), and obtain operator merge authorization.
 
 ## Operator decisions
 
@@ -35,3 +35,5 @@
 - 2026-12-24 (interactive card) — Crash window: "采用 preparing，团队和成员同构 (Recommended)" — a persisted `preparing` worktree state shared by Team records and Agent identities; no startup scan of closed Teams' members.
 - 2026-12-24 (interactive card) — Final solution approval and development authorization: the operator answered the approval card with "开发换成 gpt-astra", approving the recorded solution and assigning development to a `gpt-astra` TeamMate.
 - 2026-12-24 (interactive card, review finding) — Unproven setup termination followed by an immediate close that reclaims `preparing`: "接受现状，只改文档 (Recommended)".
+- 2026-12-24 (interactive card, PR #524 review & Windows CI) — `@excitedjs/dreamux-utils` is a cross-platform process manager ("你应该把他看作是进程管理器的概念，类似 cross-spawn 这样的包，内部去做不同 os 的兼容，而不是让上层使用者去考虑兼容性"); encapsulate cross-platform `SupervisedChild.detach()` internally and delete `killOnClose`: "utils 内部封装跨平台 detach (Recommended)".
+- 2026-12-24 (interactive card, PR #524 review) — Non-forced `team.dissolve` member precheck keeps `rosterList()` (`AgentIdentityStore.read()` already throws real I/O errors and `LegacyStateError`), while `closeAll` and `reclaimWorktrees` likewise skip `null` inert directories without `identity.json`: "保持 assessWorktrees，仅对齐空目录跳过 (Recommended)".

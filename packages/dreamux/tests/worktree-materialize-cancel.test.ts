@@ -339,7 +339,11 @@ exec ${nodeEval(`require("node:fs").writeFileSync(${JSON.stringify(startedFile)}
     const pidFile = join(root, 'descendant.pid');
     const script = nodeEval(`
       const cp = require('node:child_process');
-      const child = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      const child = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        detached: process.platform === 'win32',
+        stdio: 'ignore',
+        windowsHide: true,
+      });
       child.once('spawn', () => {
         require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
         child.unref();

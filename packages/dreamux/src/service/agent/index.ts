@@ -524,8 +524,8 @@ export class TeammateCollection implements TeammateOps {
     for (const name of await this.store.names()) {
       if (heldNames.has(name)) continue;
       await collectShutdownFailure(failures, async () => {
-        const unbuilt = await this.openUnbuilt(name);
-        if (unbuilt.identity.status === 'closed') return;
+        const unbuilt = await this.openCollectionMember(name);
+        if (unbuilt === null || unbuilt.identity.status === 'closed') return;
         const closed = await unbuilt.close(note);
         this.events.emit('state', closed);
       });
@@ -546,7 +546,8 @@ export class TeammateCollection implements TeammateOps {
     const failures: unknown[] = [];
     for (const name of await this.store.names()) {
       await collectShutdownFailure(failures, async () => {
-        const unbuilt = await this.openUnbuilt(name);
+        const unbuilt = await this.openCollectionMember(name);
+        if (unbuilt === null) return;
         const { identity } = unbuilt;
         if (identity.status === 'closed' && hasWorktreeToReclaim(identity)) {
           await unbuilt.reclaimWorktree(force);
@@ -576,13 +577,22 @@ export class TeammateCollection implements TeammateOps {
     return blocked;
   }
 
-  private async openUnbuilt(name: string): Promise<UnbuiltAgent> {
+  private async openCollectionMember(
+    name: string,
+  ): Promise<UnbuiltAgent | null> {
     const unbuilt = await this.opts.agentServiceFactory.open({
       location: { dir: this.store.entityDir(name), expectedName: name },
       role: 'teammate',
     });
+    if (unbuilt === null || !this.assertInCollection(unbuilt.identity, false)) {
+      return null;
+    }
+    return unbuilt;
+  }
+
+  private async openUnbuilt(name: string): Promise<UnbuiltAgent> {
+    const unbuilt = await this.openCollectionMember(name);
     if (unbuilt === null) throw teamMateNotFound(name);
-    this.assertInCollection(unbuilt.identity);
     return unbuilt;
   }
 

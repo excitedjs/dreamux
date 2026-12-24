@@ -13,6 +13,7 @@ import {
 import { isNotFound } from '../../platform/fs-errors.js';
 import {
   type CommandExit,
+  describeCommandExit,
   runForeground,
   waitForCommand,
   WorktreeTerminationUnproven,
@@ -184,10 +185,6 @@ export async function runWorktreeSetup(input: {
   const reportOutcome = (outcome: CommandExit): string | null => {
     const tail = outcome.output.trim();
     if (outcome.code !== 0) {
-      const exitDetail =
-        outcome.code !== null
-          ? `exit code ${outcome.code}`
-          : `signal ${outcome.signal ?? 'unknown'}`;
       log?.warn(
         {
           ...baseFields,
@@ -197,10 +194,7 @@ export async function runWorktreeSetup(input: {
         },
         `${modeLabel} setup script failed`,
       );
-      return (
-        `worktree setup script failed in ${worktreePath} (${exitDetail})` +
-        (tail !== '' ? `: ${tail}` : '')
-      );
+      return `worktree setup script failed in ${worktreePath} ${describeCommandExit(outcome)}`;
     }
     log?.info(baseFields, `${modeLabel} setup script completed`);
     return null;

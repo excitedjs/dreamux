@@ -44,33 +44,42 @@ export async function assertTeamWorktreesCleanForDissolve(input: {
 /**
  * The closed record a dissolve or an abandoned creation commits.
  *
- * A managed checkout the record still says exists becomes `cleanup-pending`
- * with the close's `force`, which is the whole authorization
- * {@link settleTeamWorktreeCleanup} later acts on, now or after a restart.
- * A checkout still preparing was never activated. Preserve that fact so
- * cleanup only removes its matching Git registration, even after restart.
+ * A `delete-on-close` checkout the record still says exists becomes
+ * `cleanup-pending` with the close's `force`, which is the whole authorization
+ * {@link settleTeamWorktreeCleanup} later acts on, now or after a restart; an
+ * active `keep` checkout settles directly to `kept`. A checkout still preparing
+ * was never activated: preserve that fact so cleanup removes its matching Git
+ * registration regardless of `cleanup`, even after restart.
  */
 export function closedTeamRecordPatch(
   record: TeamRecord,
   note: string,
   force: boolean,
 ): TeamRecordUpdate {
-  const needsAssessment =
+  const activeManaged =
     record.worktree.mode === 'managed' &&
     record.worktree.cleanup_state !== 'deleted' &&
     !owesTeamWorktreeCleanup(record);
+  const pendingReclaim =
+    activeManaged && record.worktree.cleanup === 'delete-on-close';
   return {
     status: 'closed',
     closedAt: Date.now(),
     closeNote: note,
-    worktree: needsAssessment
-      ? {
-          ...record.worktree,
-          cleanup_state: 'cleanup-pending',
-          cleanup_error: null,
-        }
-      : record.worktree,
-    cleanupForce: needsAssessment && force,
+    worktree: !activeManaged
+      ? record.worktree
+      : pendingReclaim
+        ? {
+            ...record.worktree,
+            cleanup_state: 'cleanup-pending',
+            cleanup_error: null,
+          }
+        : {
+            ...record.worktree,
+            cleanup_state: 'kept',
+            cleanup_error: null,
+          },
+    cleanupForce: pendingReclaim && force,
   };
 }
 

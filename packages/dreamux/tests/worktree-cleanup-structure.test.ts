@@ -98,4 +98,46 @@ describe('repository-scale worktree-only cleanup', () => {
       expect(call[1]).not.toContain('-D');
     }
   });
+
+  it('skips dirty and unmerged scans during forced removal', async () => {
+    const worktreePath = join(process.cwd(), 'src');
+    const forcedIdentity = {
+      ...identity,
+      worktree: { ...identity.worktree, path: worktreePath },
+    };
+    mocks.execa.mockImplementation(
+      async (command: unknown, rawArgs: unknown) => {
+        const args = rawArgs as string[];
+        switch (args[0]) {
+          case 'worktree':
+            return {
+              stdout: args[1] === 'list' ? `worktree ${worktreePath}\n` : '',
+            };
+          case 'rev-parse':
+            if (args.includes('--git-common-dir')) {
+              return { stdout: commonGitDir };
+            }
+            throw new Error('cleanup must not resolve repository refs');
+          default:
+            throw new Error(
+              `unexpected git command during forced cleanup: ${String(command)} ${args.join(' ')}`,
+            );
+        }
+      },
+    );
+
+    await expect(
+      new WorktreeManager().cleanup(forcedIdentity, { force: true }),
+    ).resolves.toEqual({
+      ...forcedIdentity.worktree,
+      cleanup_state: 'deleted',
+      cleanup_error: null,
+    });
+
+    expect(mocks.execa.mock.calls.map((call) => call[1])).toEqual([
+      ['worktree', 'list', '--porcelain'],
+      ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+      ['worktree', 'remove', '--force', worktreePath],
+    ]);
+  });
 });

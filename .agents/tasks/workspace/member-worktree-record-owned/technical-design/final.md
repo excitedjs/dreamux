@@ -134,10 +134,12 @@ setup script run through one helper over `@excitedjs/dreamux-utils`
 `SupervisedChild` (operator ruling, 2026-12-23, Item 1: reuse
 `SupervisedChild` + `WindowsJob`):
 
-- Clean exit (code 0): `detach()` releases supervision without terminating
-  descendants, so a setup script's daemonized children keep running
-  (existing test). On Windows the Job is created without kill-on-close for
-  this helper (`killOnClose: false`), so releasing it kills nothing.
+- Clean exit (code 0): `await detach()` releases supervision without
+  terminating descendants, so a setup script's daemonized children keep running
+  across platforms (existing test). `SupervisedChild` keeps all OS differences
+  internal: on Windows the Job keeps kill-on-close active while the command
+  runs, and `WindowsJob.detach()` clears `LimitFlags` (`0`) before closing its
+  handles, with no platform-specific option on `SupervisedChildOptions`.
 - Non-zero exit, signal, or abort: `stop()` ends the whole tree, then the error
   propagates and materialize rolls back.
 - A `stop()` that cannot prove termination raises a termination error;
@@ -153,8 +155,9 @@ daemon crash (operator decision).
 implementation.
 
 - Member close (`AgentService.transitionToClosed`) keeps its non-forced inline
-  cleanup: a tracked-clean checkout with no unique commits is removed whenever a
-  member closes, which is the documented `teammate.close` behavior. That
+  cleanup: a checkout with no uncommitted or unmerged changes is removed
+  whenever a member closes (preserving its branch and commits), which is the
+  documented `teammate.close` behavior. That
   includes a close racing a dissolve or a `workflow_stop`; a non-forced removal
   never discards work, so its timing relative to other runtimes does not need
   coordination.
@@ -170,14 +173,17 @@ implementation.
   member's remaining managed checkout (`TeammateCollection.reclaimWorktrees`),
   followed by the Team's own pending cleanup. Forced removal therefore never
   races a live runtime of the Team. Members are enumerated by name and each is
-  opened and reclaimed inside its own failure boundary, so one unreadable
-  identity does not strand the rest.
+  opened and reclaimed inside its own failure boundary (skipping inert
+  directories without a valid identity), so one unreadable identity does not
+  strand the rest.
 - Abandoned creation uses the same order.
 - On the Team side, "this closed record still owes a reclaim" is one
   predicate, `cleanup-pending` or `preparing`, read by the closed-record patch
-  (which leaves `preparing` as it is), the post-close settle, startup
-  recovery, and record eviction. `worktree_cleanup_force` keeps its meaning:
-  it applies to `cleanup-pending`; `preparing` needs no authorization.
+  (which leaves `preparing` as it is, maps active `keep` checkouts directly to
+  `kept`, and marks active `delete-on-close` checkouts `cleanup-pending`), the
+  post-close settle, startup recovery, and record eviction.
+  `worktree_cleanup_force` keeps its meaning: it applies to `cleanup-pending`;
+  `preparing` needs no authorization.
 - A `destroyChildren` failure is logged and the post-destroy step still runs,
   as `origin/next` already does for the Team checkout.
 
@@ -253,6 +259,9 @@ reference that owns the worktree state is updated in the same change.
 | Malformed setup config leaves an empty `.workspace` boundary | Rejected | Cosmetic; the boundary is Dreamux-owned and self-ignoring. |
 | Another checkout registered at the target path in the window between materialize's free-path check and its own `git worktree add` | Rejected | Needs an actor creating a worktree at Dreamux's private `.workspace/worktree/<repo>/<slug>` path within that window; no caller does this (whitepaper §1). A sequential collision is refused by the precheck before `preparing` is written. |
 | A forced dissolve's member reclaim that ends `retained-error` is not logged | Rejected | The outcome is persisted on the member identity (`cleanup_state` and `cleanup_error`) and visible through status and history; dissolve teardown is best-effort by contract. |
+| Enumerate `store.names()` and throw on `null` in `TeammateCollection.assessWorktrees()` | Rejected | `AgentIdentityStore.read()` already throws real I/O errors and `LegacyStateError` (failing precheck closed), and `TransactionalStore` writes atomically to disk before updating memory; `null` represents an inert directory without a valid `identity.json` (such as legacy `turn.jsonl` residue, which `state-config-and-files.md` forbids from blocking `team.dissolve`). `closeAll` and `reclaimWorktrees` are aligned to skip `null` directories as well (operator ruling: "保持 assessWorktrees，仅对齐空目录跳过"). |
+| Thread Team worktree materialization inside `AgentService` input admission so a recovered `starting` Team bound to Feishu closes its receipt card if lazy setup fails | Rejected | Compound 3-fault scenario (host crash mid-creation + Feishu bind to a `starting` Team + failing setup on the recovery turn, whitepaper §1), and threading a Team-checkout hook into `AgentService` adds a reverse callback across the Team/Agent boundary (whitepaper §6). |
+| Member B passing `repo.path` pointing inside Member A's disposable managed checkout fails cleanup after A closes | Rejected | Explicit `repo.path` inherits Dispatcher-scope behavior (`requirement.md` #1); pointing a source repository path at another disposable checkout is an unsupported caller topology on `next` (whitepaper §1). |
 
 ## Verification
 

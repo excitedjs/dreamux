@@ -358,11 +358,11 @@ the Team.
   modes), repository-root `.dreamux-worktree.json` post-checkout setup script
   execution (`setup.ts`), the foreground command runner both
   `git worktree add` and the foreground setup script run through
-  (`foreground.ts`, over `@excitedjs/dreamux-utils` `SupervisedChild` and a
-  Windows Job created without kill-on-close: a clean exit detaches so a setup
-  script's daemonized descendants survive; a failed or cancelled run stops the
-  whole tree, and a stop that cannot prove termination raises
-  `WorktreeTerminationUnproven`), workspace resolution, and the
+  (`foreground.ts`, over `@excitedjs/dreamux-utils` `SupervisedChild`: a clean
+  exit awaits `detach()` so a setup script's daemonized descendants survive
+  across platforms; a failed or cancelled run stops the whole tree, and a stop
+  that cannot prove termination raises `WorktreeTerminationUnproven`),
+  workspace resolution, and the
   repository-request reader that says what a caller may ask for a working
   directory. `prepare()` only computes and validates a managed spec, returned
   with `cleanup_state: "deleted"`; a pathless Team-member request resolves a

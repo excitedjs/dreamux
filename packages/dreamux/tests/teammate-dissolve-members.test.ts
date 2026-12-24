@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { access, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
@@ -151,7 +151,20 @@ describe('Team member destruction through the current collection owner', () => {
       f.identityPath('a-broken'),
       JSON.stringify({ provider_ref: 'builtin:controlled' }),
     );
+    // An inert directory without identity.json (such as legacy turn.jsonl
+    // residue) is not a member and must never block assessment or teardown.
+    const residueDir = join(
+      f.teamRoot,
+      f.team.id,
+      'teammate',
+      'a-inert-residue',
+    );
+    await mkdir(residueDir, { recursive: true });
+    await writeFile(join(residueDir, 'turn.jsonl'), '{}\n');
 
+    await expect(f.members.assessWorktrees()).rejects.toBeInstanceOf(
+      LegacyStateError,
+    );
     await expect(f.members.closeAll('Team dissolved')).rejects.toBeInstanceOf(
       LegacyStateError,
     );
@@ -172,6 +185,13 @@ describe('Team member destruction through the current collection owner', () => {
     });
     const { stdout } = await git('worktree', 'list', '--porcelain');
     expect(stdout).not.toContain(`branch refs/heads/${teammate.repo.branch}`);
+
+    // Once the legacy file is removed, inert directories without identity.json
+    // neither block precheck nor throw not-found during closeAll or reclaim.
+    await writeFile(f.identityPath('a-broken'), '{ malformed residue');
+    await expect(f.members.assessWorktrees()).resolves.toEqual([]);
+    await expect(f.members.closeAll('Team dissolved')).resolves.toBeUndefined();
+    await expect(f.members.reclaimWorktrees(false)).resolves.toBeUndefined();
   });
 
   it('refuses bulk destruction of a dispatcher-scoped member collection', async () => {

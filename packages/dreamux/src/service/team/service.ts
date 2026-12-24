@@ -25,6 +25,7 @@ import { toSubmissionResult } from '../agent/admission.js';
 import {
   optionalLifecycleText,
   requireLifecycleText,
+  worktreeNeedsMaterialize,
   type AgentEntityIdentity,
 } from '../agent/identity.js';
 import { TeammateCollection } from '../agent/index.js';
@@ -391,13 +392,7 @@ export class TeamService implements Team {
    */
   private async materializeWorktree(): Promise<void> {
     if (this.creatingWorktree !== null) return this.creatingWorktree.task;
-    const { worktree } = this.mustRecord();
-    if (
-      worktree.mode !== 'managed' ||
-      (worktree.cleanup_state !== 'deleted' &&
-        worktree.cleanup_state !== 'preparing')
-    )
-      return;
+    if (!worktreeNeedsMaterialize(this.mustRecord().worktree)) return;
     const controller = new AbortController();
     const task = this.createWorktree(controller.signal).finally(() => {
       this.creatingWorktree = null;

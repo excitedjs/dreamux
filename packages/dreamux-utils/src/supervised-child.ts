@@ -32,12 +32,6 @@ export type SupervisedChildLaunch =
 export interface SupervisedChildOptions {
   stopTimeoutMs?: number;
   pollIntervalMs?: number;
-  /**
-   * Windows only: set `false` when intentionally daemonized descendants should
-   * survive a clean `detach()` instead of terminating on Job handle close.
-   * Defaults to `true`. `stop()` still terminates the entire Job.
-   */
-  killOnClose?: boolean;
 }
 
 type ExitHandler = (exit: SupervisedChildExit) => void;
@@ -53,6 +47,7 @@ export class SupervisedChild {
   private pid_: number | null = null;
   private stopping = false;
   private stopPromise: Promise<void> | null = null;
+  private detachPromise: Promise<void> | null = null;
   private startPromise: Promise<ChildProcess> | null = null;
   private windowsJob: WindowsJob | null = null;
   private readonly exitHandlers = new Set<ExitHandler>();
@@ -81,7 +76,7 @@ export class SupervisedChild {
     if (this.child_ !== null || this.startPromise !== null) {
       throw new Error('SupervisedChild.start: already started');
     }
-    if (this.stopping) {
+    if (this.stopping || this.detachPromise !== null) {
       throw new Error('SupervisedChild.start: already stopped');
     }
     const attempt = this.doStart();
@@ -97,7 +92,7 @@ export class SupervisedChild {
     let child: ChildProcess;
     if (process.platform === 'win32') {
       const { launchWindowsChild } = await import('./windows-child.js');
-      const launched = await launchWindowsChild(this.launch, this.options);
+      const launched = await launchWindowsChild(this.launch);
       child = launched.child;
       this.windowsJob = launched.job;
     } else {
@@ -124,12 +119,23 @@ export class SupervisedChild {
     return child;
   }
 
-  /**
-   * Release supervision after a clean exit. On Windows, launch with
-   * `killOnClose: false` to leave surviving descendants running.
-   */
-  detach(): void {
-    if (!this.stopping) this.release();
+  /** Release supervision after a clean exit without terminating surviving descendants. */
+  detach(): Promise<void> {
+    if (this.stopping) return Promise.resolve();
+    if (this.detachPromise !== null) return this.detachPromise;
+    const attempt = this.doDetach();
+    this.detachPromise = attempt;
+    void attempt.catch(() => {
+      if (this.detachPromise === attempt) this.detachPromise = null;
+    });
+    return attempt;
+  }
+
+  private async doDetach(): Promise<void> {
+    await this.startPromise?.catch(() => undefined);
+    if (this.stopping) return;
+    await this.windowsJob?.detach();
+    this.release();
   }
 
   private release(): void {
@@ -152,6 +158,7 @@ export class SupervisedChild {
   private async doStop(): Promise<void> {
     this.stopping = true;
     await this.startPromise?.catch(() => undefined);
+    await this.detachPromise?.catch(() => undefined);
     if (process.platform === 'win32') {
       await this.windowsJob?.terminate();
       this.release();

@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Add SupervisedChild.detach() and a Windows killOnClose option. Callers can release supervision after a successful command while leaving descendants running. Explicit stop() still terminates the process tree.",
+      "comment": "Add SupervisedChild.detach() so callers can release supervision after a successful command while leaving surviving descendants running across platforms. Explicit stop() still terminates the process tree.",
       "type": "minor",
       "packageName": "@excitedjs/dreamux-utils"
     }

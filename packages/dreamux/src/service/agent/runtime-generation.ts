@@ -15,7 +15,10 @@ import {
   mcpServerDescriptor,
 } from '../../mcp/launch.js';
 import { ensureDispatcherWorkspace } from '../dispatcher-workspace.js';
-import type { AgentEntityIdentity } from './identity.js';
+import {
+  worktreeNeedsMaterialize,
+  type AgentEntityIdentity,
+} from './identity.js';
 import type {
   AgentRuntimeGenerationLease,
   AgentRuntimeStateStore,
@@ -267,11 +270,7 @@ export class RuntimeGeneration {
    */
   private async startFromRecord(stopGen: number): Promise<void> {
     let identity = this.state.current();
-    if (
-      identity.worktree.mode === 'managed' &&
-      (identity.worktree.cleanup_state === 'deleted' ||
-        identity.worktree.cleanup_state === 'preparing')
-    ) {
+    if (worktreeNeedsMaterialize(identity.worktree)) {
       if (stopGen !== this.stopGeneration) return;
       await this.materializeWorktree(identity);
       identity = this.state.current();

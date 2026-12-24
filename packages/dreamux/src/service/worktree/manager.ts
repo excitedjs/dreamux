@@ -26,7 +26,11 @@ import {
   managedWorkspaceGitignorePath,
   managedWorktreePath,
 } from './paths.js';
-import { runForeground, WorktreeTerminationUnproven } from './foreground.js';
+import {
+  describeCommandExit,
+  runForeground,
+  WorktreeTerminationUnproven,
+} from './foreground.js';
 import { readWorktreeSetup, runWorktreeSetup } from './setup.js';
 import type {
   AgentEntityWorktreeCleanupState,
@@ -352,12 +356,15 @@ export class WorktreeManager {
     }
     const force = options.force === true;
     try {
-      const assessment = await this.assessCleanup(identity);
-      if (assessment.status === 'terminal') return assessment.worktree;
-      if (assessment.status === 'blocked' && !force) return assessment.worktree;
-      const repo =
-        identity.source_repo ?? (await this.repoRoot(identity.source_cwd));
-      await this.removeRegisteredWorktree(repo, worktree.path, force);
+      const target = await this.resolveCleanupTarget(identity);
+      if (target.status === 'terminal') return target.worktree;
+      if (!force) {
+        const blocked = await retainedState(worktree);
+        if (blocked !== null) {
+          return { ...worktree, cleanup_state: blocked, cleanup_error: null };
+        }
+      }
+      await this.removeRegisteredWorktree(target.repo, worktree.path, force);
       return { ...worktree, cleanup_state: 'deleted', cleanup_error: null };
     } catch (err) {
       // Git's non-forced removal is the final authority. Re-read the cheap
@@ -387,11 +394,39 @@ export class WorktreeManager {
     source_repo: string | null;
     worktree: AgentEntityWorktreeIdentity;
   }): Promise<WorktreeCleanupAssessment> {
+    if (
+      identity.worktree.mode === 'managed' &&
+      identity.worktree.cleanup_state === 'preparing'
+    ) {
+      return { status: 'eligible' };
+    }
+    const target = await this.resolveCleanupTarget(identity);
+    if (target.status === 'terminal') return target;
+    const blocked = await retainedState(identity.worktree);
+    if (blocked === null) return { status: 'eligible' };
+    return {
+      status: 'blocked',
+      reason: blockedReason(blocked),
+      worktree: {
+        ...identity.worktree,
+        cleanup_state: blocked,
+        cleanup_error: null,
+      },
+    };
+  }
+
+  private async resolveCleanupTarget(identity: {
+    source_cwd: string;
+    source_repo: string | null;
+    worktree: AgentEntityWorktreeIdentity;
+  }): Promise<
+    | { status: 'terminal'; worktree: AgentEntityWorktreeIdentity }
+    | { status: 'active'; repo: string }
+  > {
     const worktree = identity.worktree;
     if (worktree.mode !== 'managed' || worktree.cleanup_state === 'deleted') {
       return { status: 'terminal', worktree };
     }
-    if (worktree.cleanup_state === 'preparing') return { status: 'eligible' };
     if (worktree.cleanup !== 'delete-on-close') {
       return {
         status: 'terminal',
@@ -413,13 +448,7 @@ export class WorktreeManager {
         },
       };
     }
-    const blocked = await retainedState(worktree);
-    if (blocked === null) return { status: 'eligible' };
-    return {
-      status: 'blocked',
-      reason: blockedReason(blocked),
-      worktree: { ...worktree, cleanup_state: blocked, cleanup_error: null },
-    };
+    return { status: 'active', repo };
   }
 
   /**
@@ -612,14 +641,8 @@ async function gitTree(
     signal,
   });
   if (outcome.code !== 0) {
-    const detail =
-      outcome.code !== null
-        ? `exit code ${outcome.code}`
-        : `signal ${outcome.signal ?? 'unknown'}`;
-    const tail = outcome.output.trim();
     throw new Error(
-      `git ${args.join(' ')} failed (${detail})` +
-        (tail !== '' ? `: ${tail}` : ''),
+      `git ${args.join(' ')} failed ${describeCommandExit(outcome)}`,
     );
   }
 }

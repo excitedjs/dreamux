@@ -128,11 +128,8 @@ export class WindowsJob {
     private readonly api: Awaited<ReturnType<typeof loadApi>>,
   ) {}
 
-  static async create(
-    name?: string,
-    options?: { killOnClose?: boolean },
-  ): Promise<WindowsJob> {
-    return WindowsJob.createHandle(name, false, options?.killOnClose);
+  static async create(name?: string): Promise<WindowsJob> {
+    return WindowsJob.createHandle(name, false);
   }
 
   /** Hold a service's existing Job, or reserve its name before startup can launch work. */
@@ -143,7 +140,6 @@ export class WindowsJob {
   private static async createHandle(
     name: string | undefined,
     acceptExisting: boolean,
-    killOnClose = true,
   ): Promise<WindowsJob> {
     const api = await native();
     return withWindowsOwnerOnlySecurityDescriptor(async (descriptor) => {
@@ -167,7 +163,6 @@ export class WindowsJob {
         throw new Error(`Windows Job already exists: ${name}`);
       }
       const job = new WindowsJob(handle, api);
-      if (!killOnClose) return job;
       try {
         checked(
           await promisify(api.setInformation.async)(
@@ -422,6 +417,22 @@ export class WindowsJob {
           : buffer.readUInt32LE(8 + index * pointerSize),
       );
     }
+  }
+
+  /** Clear kill-on-close before releasing handles so surviving members keep running. */
+  async detach(): Promise<void> {
+    if (this.job !== null) {
+      checked(
+        await promisify(this.api.setInformation.async)(
+          this.job,
+          9,
+          { BasicLimitInformation: { LimitFlags: 0 } },
+          this.api.extendedLimitsSize,
+        ),
+        'SetInformationJobObject',
+      );
+    }
+    this.close();
   }
 
   close(): void {

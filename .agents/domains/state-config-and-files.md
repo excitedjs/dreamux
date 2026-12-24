@@ -403,12 +403,14 @@ creation if this write fails. The Team remains open in that case. Once the
 write lands, a crash leaves any remaining children (such as an open member
 identity or a cron store) inert under the closed Team.
 
-Closing a managed Team preserves `deleted` and `preparing`. An active checkout
-becomes `cleanup-pending` with the caller's `worktree_cleanup_force`. The
-same two outstanding states, `cleanup-pending` and `preparing`, govern
-post-close cleanup, startup recovery and record retention. Only
-`cleanup-pending` uses the stored force authorization. Settlement clears it,
-while a failed cleanup leaves the record available for the next start.
+Closing a managed Team preserves `deleted` and `preparing`. An active
+`delete-on-close` checkout becomes `cleanup-pending` with the caller's
+`worktree_cleanup_force`, while an active `keep` checkout settles directly to
+`kept` (`worktree_cleanup_force: false`). The same two outstanding states,
+`cleanup-pending` and `preparing`, govern post-close cleanup, startup recovery
+and record retention. Only `cleanup-pending` uses the stored force
+authorization. Settlement clears it, while a failed cleanup leaves the record
+available for the next start.
 Recovery reads the Team record alone. It never rebuilds a closed Team or
 scans its members' identities for remaining checkouts.
 

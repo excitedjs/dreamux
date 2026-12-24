@@ -15,6 +15,15 @@ export interface CommandExit extends SupervisedChildExit {
   output: string;
 }
 
+export function describeCommandExit(outcome: CommandExit): string {
+  const detail =
+    outcome.code !== null
+      ? `exit code ${outcome.code}`
+      : `signal ${outcome.signal ?? 'unknown'}`;
+  const tail = outcome.output.trim();
+  return `(${detail})${tail !== '' ? `: ${tail}` : ''}`;
+}
+
 /** Both Git and foreground setup must release all writers before rollback. */
 export async function runForeground(input: {
   command: string;
@@ -25,20 +34,17 @@ export async function runForeground(input: {
   signal?: AbortSignal | undefined;
 }): Promise<CommandExit> {
   input.signal?.throwIfAborted();
-  const tree = new SupervisedChild(
-    {
-      kind: 'spawn',
-      command: input.command,
-      args: input.args ?? [],
-      options: {
-        cwd: input.cwd,
-        shell: input.shell ?? false,
-        env: input.env ?? process.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
+  const tree = new SupervisedChild({
+    kind: 'spawn',
+    command: input.command,
+    args: input.args ?? [],
+    options: {
+      cwd: input.cwd,
+      shell: input.shell ?? false,
+      env: input.env ?? process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
     },
-    { killOnClose: false },
-  );
+  });
   let exit;
   try {
     exit = await waitForCommand(await tree.start(), input.signal);
@@ -47,7 +53,7 @@ export async function runForeground(input: {
     input.signal?.throwIfAborted();
     throw error;
   }
-  if (exit.code === 0) tree.detach();
+  if (exit.code === 0) await tree.detach();
   else await stopTree(tree);
   return exit;
 }

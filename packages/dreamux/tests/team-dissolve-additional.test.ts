@@ -271,6 +271,50 @@ describe('Team dissolve through actual owners and Git worktrees', () => {
       assessment.mockRestore();
     }
   });
+
+  it('commits active keep checkouts directly as kept without transient cleanup-pending', async () => {
+    const fixture = await dispatcherFixture();
+    const repo = join(fixture.host.cwd, 'keep-repo');
+    await mkdir(repo);
+    await git(repo, ['init', '-q']);
+    await git(repo, ['config', 'core.autocrlf', 'false']);
+    await git(repo, ['config', 'user.name', 'Test']);
+    await git(repo, ['config', 'user.email', 'test@example.com']);
+    await writeFile(join(repo, 'tracked.txt'), 'initial\n');
+    await git(repo, ['add', 'tracked.txt']);
+    await git(repo, ['commit', '-q', '-m', 'initial']);
+    const request = teamRequest('managed-keep');
+    const command = {
+      ...request.command,
+      repo: {
+        mode: 'managed' as const,
+        path: repo,
+        cleanup: 'keep' as const,
+      },
+    };
+    const created = await fixture.teams.createFromRequest({
+      ...request,
+      command,
+      payloadHash: teamCreatePayloadHash(command),
+    });
+    const service = await fixture.teams.open(created.team_name);
+    const cleanupSpy = vi.spyOn(WorktreeManager.prototype, 'cleanup');
+    try {
+      await service.dissolve({ note: 'Keep checkout', force: true });
+      await service.closed;
+      expect(await diskRecord(fixture, created.team_name)).toMatchObject({
+        status: 'closed',
+        worktree: { cleanup: 'keep', cleanup_state: 'kept' },
+        worktree_cleanup_force: false,
+      });
+      expect(cleanupSpy).not.toHaveBeenCalled();
+      expect(
+        await readFile(join(created.runtime_cwd, 'tracked.txt'), 'utf8'),
+      ).toBe('initial\n');
+    } finally {
+      cleanupSpy.mockRestore();
+    }
+  });
 });
 
 /**

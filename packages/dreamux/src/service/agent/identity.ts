@@ -147,6 +147,17 @@ export interface AgentEntityWorktreeIdentity {
   cleanup_error: string | null;
 }
 
+/** Managed records start `deleted` and enter `preparing` until activated. */
+export function worktreeNeedsMaterialize(
+  worktree: AgentEntityWorktreeIdentity,
+): boolean {
+  return (
+    worktree.mode === 'managed' &&
+    (worktree.cleanup_state === 'deleted' ||
+      worktree.cleanup_state === 'preparing')
+  );
+}
+
 /** Even a keep request must release a checkout that was never activated. */
 export function hasWorktreeToReclaim({
   worktree,
