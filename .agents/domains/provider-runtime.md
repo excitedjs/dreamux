@@ -817,7 +817,11 @@ state. The adapter does not guess that an unbound result belongs to that request
 
 No host-side per-turn inactivity timer is armed for pending requests or
 background work; pending requests wait until a native result/rejection arrives,
-the child/stdout transport closes, or explicit `interrupt()`/`stop()` is called.
+the child exits or its stdout transport closes, or explicit `interrupt()`/`stop()`
+is called. Note that while unexpected child exit converges on every platform,
+parent-side stdout EOF from a still-live target that closes fd 1 applies directly
+on POSIX; on Windows, `SupervisedChild`'s Job-assignment bootstrap wrapper holds
+fd 1 open until target exit (matching Codex, Antigravity ACP, and Pi).
 
 Custom ClaudeCodeSession factories implement submit returning RuntimeAdmission,
 with settlement owned by the session. The spec supplies sessionId and optional
@@ -849,8 +853,10 @@ Source:
 - `/packages/agent-runtime/claude-code/src/rpc.ts`
 - `/packages/agent-runtime/claude-code/src/runtime-activity.ts`
 - `/packages/agent-runtime/claude-code/src/runtime.ts`
+- `/packages/agent-runtime/claude-code/src/supervisor.ts`
 - `/packages/agent-runtime/claude-code/src/types.ts`
 - `/packages/agent-runtime/claude-code/tests/rpc.test.ts`
+- `/packages/agent-runtime/claude-code/tests/session.test.ts`
 
 ### Claude Code Stream-Json Envelopes On The Display Line
 

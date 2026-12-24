@@ -1140,6 +1140,31 @@ describe('native ACP runtime', () => {
     ).toBe(false);
   });
 
+  it('stops cleanly after an extended silent pending prompt without degrading', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const instance = create();
+    await instance.start();
+    const admission = await submitted(instance.submit({ text: 'LONG-STOP' }));
+    await waitPrompts(1);
+
+    vi.advanceTimersByTime(3_600_000);
+    expect(
+      states.some(
+        (state) => state.kind === 'status' && state.status === 'degraded',
+      ),
+    ).toBe(false);
+
+    await instance.stop();
+    await expect(admission.submission.settled).resolves.toEqual({
+      kind: 'stopped',
+    });
+    expect(
+      states.some(
+        (state) => state.kind === 'status' && state.status === 'degraded',
+      ),
+    ).toBe(false);
+  });
+
   it('stops a pending admitted submission and rejects later admissions', async () => {
     const instance = create();
     await instance.start();
