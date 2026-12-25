@@ -25,7 +25,7 @@ import {
   defaultAntigravityConfig,
   type AntigravityConfig,
 } from '../src/config.js';
-import { ACP_TURN_IDLE_TIMEOUT_MS, AcpRuntime } from '../src/acp/runtime.js';
+import { AcpRuntime } from '../src/acp/runtime.js';
 
 const mock = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -1103,91 +1103,66 @@ describe('native ACP runtime', () => {
     );
   });
 
-  it('degrades stalled turns that produce no wire progress after the idle timeout and resets the timer on updates', async () => {
+  it('keeps silent long-running prompts alive without degrading until wire completion arrives', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const instance = create();
     await instance.start();
-    const admission = await submitted(instance.submit({ text: 'STALLED' }));
+    const admission = await submitted(instance.submit({ text: 'LONG-SILENT' }));
     await waitPrompts(1);
 
-    // Wire activity resets the inactivity watchdog.
-    vi.advanceTimersByTime(ACP_TURN_IDLE_TIMEOUT_MS - 1_000);
-    await peer.prompts[0]!.ctx.client.notify('session/update', {
-      sessionId: 'native-session',
-      update: {
-        sessionUpdate: 'agent_thought_chunk',
-        content: { type: 'text', text: 'still alive' },
-      },
-    });
-    await vi.waitFor(() =>
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          kind: 'assistant.reasoning',
-          text: 'still alive',
-        }),
-      ),
-    );
-
-    vi.advanceTimersByTime(ACP_TURN_IDLE_TIMEOUT_MS - 1_000);
+    // Silence far beyond the former 10-minute watchdog must neither fail nor degrade the runtime.
+    vi.advanceTimersByTime(3_600_000);
     expect(
       states.some(
         (state) => state.kind === 'status' && state.status === 'degraded',
       ),
     ).toBe(false);
 
-    // After a full idle window with no wire updates, the watchdog triggers transportLost().
-    vi.advanceTimersByTime(1_000);
-    await expect(admission.submission.settled).resolves.toEqual({
-      kind: 'failed',
-      error: expect.objectContaining({
-        message: expect.stringContaining('timed out'),
-      }),
+    await peer.prompts[0]!.ctx.client.notify('session/update', {
+      sessionId: 'native-session',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'finished after long silence' },
+      },
     });
-    await vi.waitFor(() =>
-      expect(states).toContainEqual(
-        expect.objectContaining({ kind: 'status', status: 'degraded' }),
+    peer.prompts[0]!.result.resolve({ stopReason: 'end_turn' });
+    await expect(admission.submission.settled).resolves.toEqual({
+      kind: 'completion',
+      completion: {
+        status: 'completed',
+        resultText: 'finished after long silence',
+      },
+    });
+    expect(
+      states.some(
+        (state) => state.kind === 'status' && state.status === 'degraded',
       ),
-    );
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        kind: 'turn.ended',
-        status: 'failed',
-        reason: expect.stringContaining('timed out'),
-      }),
-    );
+    ).toBe(false);
   });
 
-  it('does not postpone the inactivity watchdog on periodic local submits when no wire progress arrives', async () => {
+  it('stops cleanly after an extended silent pending prompt without degrading', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const instance = create();
     await instance.start();
-    const first = await submitted(instance.submit({ text: 'STALLED-1' }));
+    const admission = await submitted(instance.submit({ text: 'LONG-STOP' }));
     await waitPrompts(1);
 
-    // Periodic local submits (e.g. cron) with zero inbound wire frames must not
-    // reset the watchdog indefinitely.
-    vi.advanceTimersByTime(ACP_TURN_IDLE_TIMEOUT_MS / 2);
-    const second = await submitted(instance.submit({ text: 'STALLED-2' }));
-    await waitPrompts(2);
-    vi.advanceTimersByTime(ACP_TURN_IDLE_TIMEOUT_MS / 2);
-
-    await expect(first.submission.settled).resolves.toEqual({
-      kind: 'failed',
-      error: expect.objectContaining({
-        message: expect.stringContaining('timed out'),
-      }),
-    });
-    await expect(second.submission.settled).resolves.toEqual({
-      kind: 'failed',
-      error: expect.objectContaining({
-        message: expect.stringContaining('timed out'),
-      }),
-    });
-    await vi.waitFor(() =>
-      expect(states).toContainEqual(
-        expect.objectContaining({ kind: 'status', status: 'degraded' }),
+    vi.advanceTimersByTime(3_600_000);
+    expect(
+      states.some(
+        (state) => state.kind === 'status' && state.status === 'degraded',
       ),
-    );
+    ).toBe(false);
+
+    await instance.stop();
+    await expect(admission.submission.settled).resolves.toEqual({
+      kind: 'stopped',
+    });
+    expect(
+      states.some(
+        (state) => state.kind === 'status' && state.status === 'degraded',
+      ),
+    ).toBe(false);
   });
 
   it('stops a pending admitted submission and rejects later admissions', async () => {

@@ -29,9 +29,6 @@ import type { AntigravityConfig } from '../config.js';
 import type { AntigravityRuntimeOptions } from '../runtime-options.js';
 import { AcpActivity } from './activity.js';
 
-/** Per-turn wire-inactivity timeout (ms) before reaping a stalled ACP child. */
-export const ACP_TURN_IDLE_TIMEOUT_MS = 600_000;
-
 type Terminal = PromptResponse['stopReason'];
 
 interface Prompt {
@@ -78,7 +75,6 @@ export class AcpRuntime implements AgentRuntime {
   private startTask: Promise<AgentRuntimeStartOutcome> | null = null;
   private stopTask: Promise<void> | null = null;
   private readonly prompts = new Map<PromptRequest, Prompt>();
-  private idleTimer: NodeJS.Timeout | null = null;
   private writeSeq = 0;
   private responseOrder = 0;
 
@@ -349,9 +345,6 @@ export class AcpRuntime implements AgentRuntime {
       responseOrder: 0,
     };
     this.prompts.set(params, prompt);
-    // Start the watchdog on the first pending prompt without letting periodic
-    // local submissions (e.g. cron) infinitely extend a stalled turn.
-    this.ensureIdleTimer();
     const request = this.connection.agent.request('session/prompt', params);
     void request.then(
       (response) => this.onTerminal(prompt, response),
@@ -382,7 +375,6 @@ export class AcpRuntime implements AgentRuntime {
       notification.sessionId !== this.sessionId
     )
       return;
-    if (this.prompts.size > 0) this.resetIdleTimer();
     this.activity.update(notification);
   }
 
@@ -434,11 +426,9 @@ export class AcpRuntime implements AgentRuntime {
       } else {
         this.finishNativeTerminal(written, reason);
       }
-      this.syncIdleTimer(true);
       return;
     }
     this.maybeFinishWave();
-    this.syncIdleTimer(true);
   }
 
   private writtenPrompts(): Prompt[] {
@@ -486,7 +476,6 @@ export class AcpRuntime implements AgentRuntime {
     }
     if (!this.ready || this.stopped || !prompt.writeStarted) {
       this.finish(prompt, { kind: 'failed', error }, null);
-      this.syncIdleTimer(error instanceof RequestError);
       return;
     }
     const otherWritten = this.writtenPrompts().filter(
@@ -504,7 +493,6 @@ export class AcpRuntime implements AgentRuntime {
       );
       this.activity.discardTextBefore(minRemainingWriteSeq);
       this.finish(prompt, { kind: 'failed', error }, null);
-      this.syncIdleTimer(error instanceof RequestError);
       return;
     }
     if (otherWritten.length > 0) {
@@ -516,7 +504,6 @@ export class AcpRuntime implements AgentRuntime {
         this.finish(item, { kind: 'failed', error }, null);
       }
       this.finish(prompt, { kind: 'failed', error }, null);
-      this.syncIdleTimer(error instanceof RequestError);
       return;
     }
     if (wasAdmitted) {
@@ -526,7 +513,6 @@ export class AcpRuntime implements AgentRuntime {
       this.activity.finishFailed(error.message);
     }
     this.finish(prompt, { kind: 'failed', error }, null);
-    this.syncIdleTimer(error instanceof RequestError);
   }
 
   private finish(
@@ -540,36 +526,6 @@ export class AcpRuntime implements AgentRuntime {
     prompt.end(terminal);
     prompt.settle(settlement);
     if (this.prompts.size === 0) this.activity.reset();
-  }
-
-  private ensureIdleTimer(): void {
-    if (this.idleTimer !== null) return;
-    this.resetIdleTimer();
-  }
-
-  private resetIdleTimer(): void {
-    this.clearIdleTimer();
-    if (!this.ready || this.stopped || this.prompts.size === 0) return;
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = null;
-      if (!this.ready || this.stopped || this.prompts.size === 0) return;
-      this.transportLost(
-        new Error('Antigravity ACP turn timed out without wire progress'),
-      );
-    }, ACP_TURN_IDLE_TIMEOUT_MS);
-    this.idleTimer.unref();
-  }
-
-  private syncIdleTimer(wireProgress: boolean): void {
-    if (this.prompts.size === 0) this.clearIdleTimer();
-    else if (wireProgress) this.resetIdleTimer();
-    else this.ensureIdleTimer();
-  }
-
-  private clearIdleTimer(): void {
-    if (this.idleTimer === null) return;
-    clearTimeout(this.idleTimer);
-    this.idleTimer = null;
   }
 
   async interrupt(): Promise<AgentRuntimeInterruptOutcome> {
@@ -603,7 +559,6 @@ export class AcpRuntime implements AgentRuntime {
     const wasReady = this.ready;
     this.stopped = true;
     this.ready = false;
-    this.clearIdleTimer();
     this.convergePrompts();
     if (wasReady)
       this.context.events({
@@ -635,7 +590,6 @@ export class AcpRuntime implements AgentRuntime {
   private async terminateForFence(): Promise<void> {
     this.stopped = true;
     this.ready = false;
-    this.clearIdleTimer();
     this.convergePrompts();
     this.connection?.close();
     await this.child?.stop();
@@ -661,7 +615,6 @@ export class AcpRuntime implements AgentRuntime {
   private transportLost(error: Error): void {
     if (this.stopped || !this.ready) return;
     this.ready = false;
-    this.clearIdleTimer();
     for (const prompt of [...this.prompts.values()]) {
       if (!prompt.admitted) {
         prompt.admit(

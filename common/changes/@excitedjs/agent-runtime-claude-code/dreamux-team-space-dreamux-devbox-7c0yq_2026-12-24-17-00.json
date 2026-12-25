@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Remove the host-enforced 600s per-turn stream-inactivity timeout from Claude Code so long-running silent turns are not reaped, aligning with Codex, unAgent, and Pi.",
+      "type": "patch",
+      "packageName": "@excitedjs/agent-runtime-claude-code"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-claude-code",
+  "email": "053700@gmail.com"
+}

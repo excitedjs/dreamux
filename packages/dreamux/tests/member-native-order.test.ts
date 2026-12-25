@@ -55,8 +55,6 @@ class ReplayProvider extends ControlledRuntimeProvider {
       {
         sessionId: null,
         events,
-        turnTimeoutMs: 5000,
-        reapOnTimeout: () => undefined,
       },
     );
     const client = new CodexNativeReplay();

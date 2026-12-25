@@ -29,7 +29,6 @@ function harness(options: Partial<ClaudeCodeStreamRpcOptions> = {}) {
   const controls: ControlFrame[] = [];
   const events: ClaudeProtocolEvent[] = [];
   const published: RuntimeCompletion[] = [];
-  const reap = vi.fn();
   const stdin = {
     writable: true,
     onWrite: (_input: Input, callback: WriteCallback) => callback(),
@@ -52,8 +51,6 @@ function harness(options: Partial<ClaudeCodeStreamRpcOptions> = {}) {
     events: (event) => {
       if (event.kind === 'turn.result') published.push(event.completion);
     },
-    turnTimeoutMs: 1_000,
-    reapOnTimeout: reap,
     onProtocolEvent: (event) => events.push(event),
     ...options,
   });
@@ -110,7 +107,6 @@ function harness(options: Partial<ClaudeCodeStreamRpcOptions> = {}) {
     controls,
     events,
     published,
-    reap,
     emit,
     lifecycle,
     init,
@@ -277,7 +273,6 @@ describe('resident request admission and settlement', () => {
     expect(second).toEqual(first);
     expect(second).not.toBe(first);
     expect(h.writes.map((input) => input.uuid)).toEqual(['A', 'B']);
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -334,7 +329,6 @@ describe('resident request admission and settlement', () => {
     expect(await completion(a)).toMatchObject({ resultText: 'early' });
     callback(new Error('late write failure'));
     expect(await completion(a)).toMatchObject({ resultText: 'early' });
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it('treats native consumption as admission even if the write callback later fails', async () => {
@@ -498,7 +492,6 @@ describe('interrupting outstanding work', () => {
     await expect(a.settled).resolves.toEqual({ kind: 'stopped' });
     expect(h.events.map((event) => event.kind)).toContain('interrupted');
     expect(h.results()).toEqual([]);
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it('reads the artifact as the answer even when no control response arrives', async () => {
@@ -513,7 +506,6 @@ describe('interrupting outstanding work', () => {
     await expect(interrupted).resolves.toBe(true);
     await expect(a.settled).resolves.toEqual({ kind: 'stopped' });
     expect(h.results()).toEqual([]);
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it('keeps a turn that died of its own error a failure, ask outstanding or not', async () => {
@@ -533,7 +525,6 @@ describe('interrupting outstanding work', () => {
     expect(await completion(a)).toMatchObject({ status: 'failed' });
     expect(h.events.some((event) => event.kind === 'interrupted')).toBe(false);
     expect(h.results()).toHaveLength(1);
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -667,7 +658,6 @@ describe('native failure and transport lifetime', () => {
       await expect(h.rpc.submit('A')).resolves.toMatchObject({
         status: 'ambiguous',
       });
-      expect(h.reap).not.toHaveBeenCalled();
     },
   );
 
@@ -681,18 +671,32 @@ describe('native failure and transport lifetime', () => {
   });
 });
 
-describe('idle policy and result contract', () => {
-  it('reaps genuinely silent outstanding requests, including queued input', async () => {
+describe('result contract and silent pending requests', () => {
+  it('keeps silent outstanding and queued requests pending without timing out until result arrives', async () => {
     vi.useFakeTimers();
-    const h = harness();
-    h.init();
-    const a = await h.send('A');
-    const b = await h.send('B');
-    h.lifecycle('B', 'queued');
-    vi.advanceTimersByTime(1_000);
-    await expect(a.settled).resolves.toMatchObject({ kind: 'failed' });
-    await expect(b.settled).resolves.toMatchObject({ kind: 'failed' });
-    expect(h.reap).toHaveBeenCalledTimes(1);
+    try {
+      const h = harness();
+      h.init();
+      const a = await h.send('A');
+      const b = await h.send('B');
+      h.lifecycle('B', 'queued');
+      const settledA = vi.fn();
+      const settledB = vi.fn();
+      void a.settled.then(settledA);
+      void b.settled.then(settledB);
+      vi.advanceTimersByTime(3_600_000);
+      await Promise.resolve();
+      expect(settledA).not.toHaveBeenCalled();
+      expect(settledB).not.toHaveBeenCalled();
+      h.lifecycle('A', 'started');
+      h.result('A answer', 'A');
+      h.lifecycle('B', 'started');
+      h.result('B answer', 'B');
+      expect(await completion(a)).toMatchObject({ resultText: 'A answer' });
+      expect(await completion(b)).toMatchObject({ resultText: 'B answer' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -816,7 +820,6 @@ it.each(['before', 'after'] as const)(
       resultText: null,
     });
     expect(await completion(a)).toBe(failed);
-    expect(h.reap).not.toHaveBeenCalled();
   },
 );
 
@@ -866,7 +869,6 @@ it('reports setup failure without guessing a queued owner, then fails the named 
   h.lifecycle('B', 'started');
   h.result('B answer');
   expect(await completion(b)).toMatchObject({ resultText: 'B answer' });
-  expect(h.reap).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -919,26 +921,6 @@ it.each([
     expect(await completion(a)).toBe(failed);
   },
 );
-
-it('resets idle time on every native line and clears it as soon as requests are answered', async () => {
-  vi.useFakeTimers();
-  const h = harness();
-  const a = await h.send('A');
-  h.lifecycle('A', 'started');
-  for (let i = 0; i < 5; i++) {
-    vi.advanceTimersByTime(800);
-    h.assistant('working');
-  }
-  expect(h.reap).not.toHaveBeenCalled();
-  h.result('done');
-  await completion(a);
-  // No completed frame is needed to release the request's deadline.
-  vi.advanceTimersByTime(10_000);
-  h.assistant('background');
-  h.result('background');
-  vi.advanceTimersByTime(10_000);
-  expect(h.reap).not.toHaveBeenCalled();
-});
 
 describe('ordered native result publication', () => {
   it('publishes bound, folded and unbound results synchronously with identical settlement objects', async () => {

@@ -47,7 +47,6 @@ describe('resident session over real pipes', () => {
   });
   function makeSession(
     mode: 'echo' | 'stall',
-    timeout = 5_000,
     onRemoteControlUrl?: (url: string) => void,
   ) {
     const session = createDefaultClaudeCodeSession({
@@ -58,8 +57,6 @@ describe('resident session over real pipes', () => {
       stderrLogPath: join(dir, 'stderr.log'),
       sessionId: 'fake-sess-1',
       events: () => undefined,
-      turnTimeoutMs: timeout,
-
       remoteControl: onRemoteControlUrl !== undefined,
       onRemoteControlUrl,
       onProtocolEvent: (event) => events.push(event),
@@ -119,7 +116,7 @@ describe('resident session over real pipes', () => {
     const url = new Promise<string>((resolve) => {
       resolveUrl = resolve;
     });
-    const session = makeSession('echo', 5_000, resolveUrl);
+    const session = makeSession('echo', resolveUrl);
     await session.start();
     await expect(url).resolves.toBe('https://example.invalid/session/fake');
     expect(events.filter((event) => event.kind === 'result')).toEqual([]);
@@ -130,24 +127,17 @@ describe('resident session over real pipes', () => {
     });
   });
 
-  it('fails silent requests, reports the timeout once and reaps the child', async () => {
-    const session = makeSession('stall', 200);
+  it('keeps a silent session alive without reaping until explicitly stopped', async () => {
+    const session = makeSession('stall');
     const failures: Error[] = [];
     session.setOnExit((error) => failures.push(error));
     await session.start();
     const request = await accepted(session.submit('stall'));
-    await expect(request.settled).resolves.toMatchObject({
-      kind: 'failed',
-      error: expect.objectContaining({
-        message: expect.stringContaining('no stream activity'),
-      }),
-    });
-    expect(failures).toHaveLength(1);
-    expect(session.isAlive()).toBe(false);
-    await expect(session.submit('after timeout')).resolves.toMatchObject({
-      status: 'failed',
-      error: failures[0],
-    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(failures).toHaveLength(0);
+    expect(session.isAlive()).toBe(true);
+    await session.stop();
+    await expect(request.settled).resolves.toEqual({ kind: 'stopped' });
     expect(events.filter((event) => event.kind === 'result')).toEqual([]);
   });
   it.each(['exit', 'stop'] as const)(

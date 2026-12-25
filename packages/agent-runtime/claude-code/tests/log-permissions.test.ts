@@ -145,7 +145,6 @@ describe('provider log permissions', () => {
         env: process.env,
         stderrLogPath: stderr,
         sessionId: 'fixture',
-        turnTimeoutMs: 5_000,
         remoteControl: false,
         events: () => undefined,
       });

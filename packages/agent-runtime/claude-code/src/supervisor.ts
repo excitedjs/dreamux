@@ -109,14 +109,7 @@ class LiveClaudeCodeSession implements ClaudeCodeSession {
       sessionId: this.spec.sessionId,
       events: this.spec.events,
       outputSchemaEnabled: this.spec.outputSchemaEnabled,
-      turnTimeoutMs: this.spec.turnTimeoutMs,
       logger: this.spec.logger,
-      reapOnTimeout: (error) => {
-        this.onChildExit(error);
-        void this.stop().catch(() => {
-          /* reap is best-effort */
-        });
-      },
       onRemoteControlUrl: this.spec.onRemoteControlUrl,
       onProtocolEvent: this.spec.onProtocolEvent,
     });

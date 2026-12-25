@@ -815,10 +815,9 @@ details. A setup error can omit both started and UUID evidence; its failed end
 retains the details, but a later named cancelled request fails with its protocol
 state. The adapter does not guess that an unbound result belongs to that request.
 
-The configured max-idle timer exists while requests await settlement and resets
-on native stream activity. It clears as soon as no request remains; a late
-completed frame is not required. A genuinely silent outstanding request still
-fails and triggers process teardown. Pure background work arms no such timer.
+No host-side per-turn inactivity timer is armed for pending requests or
+background work; pending requests wait until a native result/rejection arrives,
+the child exits, or explicit `interrupt()`/`stop()` is called.
 
 Custom ClaudeCodeSession factories implement submit returning RuntimeAdmission,
 with settlement owned by the session. The spec supplies sessionId and optional
@@ -829,8 +828,8 @@ it answered — no production consumer reads that attribution, only the result's
 own reported end. The public interrupted variant remains available for
 independently established interruption; cancelled alone no longer emits that
 boundary. Direct ClaudeCodeStreamRpc
-consumers also use submit, fail and stop; its options require sessionId and its
-timeout callback receives the failure Error. Protocol callbacks alone do not
+consumers also use submit, fail and stop; its options require sessionId.
+Protocol callbacks alone do not
 settle requests. This is a breaking Claude extension-seam change; the neutral
 runtime ABI is unchanged.
 
@@ -850,8 +849,10 @@ Source:
 - `/packages/agent-runtime/claude-code/src/rpc.ts`
 - `/packages/agent-runtime/claude-code/src/runtime-activity.ts`
 - `/packages/agent-runtime/claude-code/src/runtime.ts`
+- `/packages/agent-runtime/claude-code/src/supervisor.ts`
 - `/packages/agent-runtime/claude-code/src/types.ts`
 - `/packages/agent-runtime/claude-code/tests/rpc.test.ts`
+- `/packages/agent-runtime/claude-code/tests/session.test.ts`
 
 ### Claude Code Stream-Json Envelopes On The Display Line
 
@@ -879,8 +880,7 @@ Every other stdout line — `init`, `command_lifecycle`, control traffic,
 every other `system` notice, `rate_limit_event` — is excluded from Core display
 activity.
 RPC still uses protocol events for lifecycle, session setup and control handling,
-and exposes its Claude-specific observation callback. Incoming lines also
-refresh the idle deadline while requests remain unanswered. Core displays the operator's
+and exposes its Claude-specific observation callback. Core displays the operator's
 own input through `teammate.input`, not through this line.
 
 Source:
@@ -1280,10 +1280,9 @@ All five runtime providers (`codex`, `claude-code`, `pi`, `unagent`, and
 - **Deliberate stop or lease revocation** (`stop()`, lease-fence teardown, or
   explicit `interrupt()`) emits `turn.ended` with `status: 'interrupted'` once
   startup has completed.
-- **Unexpected runtime failure** (child crash, socket/transport EOF, or turn
-  inactivity timeout) emits `turn.ended` with `status: 'failed'` and the error
-  message as `reason`, once — never `interrupted` and never duplicated by a
-  subsequent `stop()`.
+- **Unexpected runtime failure** (child crash or socket/transport EOF) emits
+  `turn.ended` with `status: 'failed'` and the error message as `reason`, once
+  — never `interrupted` and never duplicated by a subsequent `stop()`.
 - **Incomplete startup rollback** (any failure, exit, stop, or state-publish
   fence error before `start()` finishes durable `ready` publication) emits no
   `turn.ended`, leaving the open card for Core's `projectFailedEnd` carrying
@@ -1359,11 +1358,10 @@ so `AcpRuntime` settles written prompts as a wire wave while isolating
 unwritten prompts, settling confirmed non-`end_turn` stop reasons immediately
 without wiping a still-open prompt's accumulated answer or tool boundaries,
 closing sole-admitted `RequestError` turns with `turn.ended('failed')` (no
-`turn.result`), clearing pre-tool narration on first observation of any
-`toolCallId` regardless of name or initial status, and guarding stalled turns
-with a 10-minute wire-inactivity watchdog (`ACP_TURN_IDLE_TIMEOUT_MS`) started
-on the first pending prompt and reset only on inbound wire progress (never on
-periodic local submits). ACP tool, compaction, and
+`turn.result`), and clearing pre-tool narration on first observation of any
+`toolCallId` regardless of name or initial status. Like `codex`, `unagent`, and
+`pi`, neither Antigravity ACP nor `claude-code` enforces a host-side per-turn
+inactivity timeout or reaps silent turns. ACP tool, compaction, and
 interrupted-turn activities require native ids, and cumulative `token.usage`
 remains omitted because agy reports per-turn counters rather than session
 totals. For streamed `agent_thought_chunk` and `agent_message_chunk` updates

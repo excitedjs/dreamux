@@ -44,7 +44,6 @@ async function harness(
   const writes: Array<{ uuid: string }> = [];
   const activity: RuntimeActivity[] = [];
   const published: RuntimeCompletion[] = [];
-  const reap = vi.fn();
   const createSession = vi.fn();
   let rpc!: ClaudeCodeStreamRpc;
   let exitSession!: () => void;
@@ -63,8 +62,6 @@ async function harness(
         sessionId: spec.sessionId,
         events: spec.events,
         outputSchemaEnabled: spec.outputSchemaEnabled,
-        turnTimeoutMs: 5_000,
-        reapOnTimeout: reap,
         onProtocolEvent: spec.onProtocolEvent,
       },
     );
@@ -161,7 +158,6 @@ async function harness(
     writes,
     activity,
     published,
-    reap,
     createSession,
     emit,
     lifecycle,
@@ -259,7 +255,6 @@ describe('resident background turns and submitted commands', () => {
       resultText: 'next answer',
     });
     expect(h.createSession).toHaveBeenCalledTimes(1);
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -283,7 +278,6 @@ describe('resident background turns and submitted commands', () => {
         resultText: 'background answer',
       });
       await tick();
-      expect(h.reap).not.toHaveBeenCalled();
       expect(h.createSession).toHaveBeenCalledTimes(1);
     },
   );
@@ -309,7 +303,6 @@ describe('resident background turns and submitted commands', () => {
       const token = await h.completion(b);
       expect(token).toEqual(h.initialCompletion);
       expect(token).not.toBe(h.initialCompletion);
-      expect(h.reap).not.toHaveBeenCalled();
     },
   );
 
@@ -328,7 +321,6 @@ describe('resident background turns and submitted commands', () => {
       h.result('B answer', { user_message_uuid: h.writes[1]!.uuid });
       h.lifecycle(h.writes[1]!.uuid, 'completed');
       expect(await h.completion(b)).toMatchObject({ resultText: 'B answer' });
-      expect(h.reap).not.toHaveBeenCalled();
     },
   );
 
@@ -372,7 +364,6 @@ describe('resident background turns and submitted commands', () => {
       } else {
         await expect(b.settled).resolves.toMatchObject({ kind: 'failed' });
       }
-      expect(h.reap).not.toHaveBeenCalled();
     },
   );
 
@@ -397,7 +388,6 @@ describe('resident background turns and submitted commands', () => {
     expect(bToken).toBe(aToken);
     expect(cToken).toBe(aToken);
     expect(Object.isFrozen(aToken)).toBe(true);
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it('settles folded background steers with one immutable token after both completed events, then accepts another request', async () => {
@@ -428,7 +418,6 @@ describe('resident background turns and submitted commands', () => {
       resultText: 'next answer',
     });
     expect(h.createSession).toHaveBeenCalledTimes(1);
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it('does not give a background result to input awaiting its native write', async () => {
@@ -463,7 +452,6 @@ describe('resident background turns and submitted commands', () => {
     expect(await h.completion(accepted.submission)).toMatchObject({
       resultText: 'B answer',
     });
-    expect(h.reap).not.toHaveBeenCalled();
   });
 
   it.each(['later', 'queued', 'started'])(
@@ -501,7 +489,6 @@ describe('resident background turns and submitted commands', () => {
         resultText: null,
       });
       expect(await h.completion(a)).toBe(failed);
-      expect(h.reap).not.toHaveBeenCalled();
       expect(h.createSession).toHaveBeenCalledTimes(1);
     },
   );
@@ -524,7 +511,6 @@ describe('resident background turns and submitted commands', () => {
         resultText: 'running answer',
       });
       await expect(b.settled).resolves.toMatchObject({ kind: 'failed' });
-      expect(h.reap).not.toHaveBeenCalled();
     },
   );
 
@@ -550,7 +536,6 @@ describe('resident background turns and submitted commands', () => {
           }),
         ],
       );
-      expect(h.reap).not.toHaveBeenCalled();
     },
   );
 
@@ -844,7 +829,6 @@ describe('resident background turns and submitted commands', () => {
         .filter((event) => event.kind === 'turn.ended')
         .map((event) => event.status),
     ).toEqual(['failed', 'completed']);
-    expect(h.reap).not.toHaveBeenCalled();
     expect(h.createSession).toHaveBeenCalledTimes(1);
   });
 
@@ -859,7 +843,6 @@ describe('resident background turns and submitted commands', () => {
       errors: ['native model failure'],
     };
     h.emit(nativeFailure);
-    expect(h.reap).not.toHaveBeenCalled();
     const a = await h.submit('A');
     h.lifecycle(h.writes[1]!.uuid, 'started');
     const b = await h.submit('B');
@@ -884,7 +867,6 @@ describe('resident background turns and submitted commands', () => {
         .filter((event) => event.kind === 'turn.ended')
         .map((event) => event.status),
     ).toEqual(['failed', 'failed', 'completed']);
-    expect(h.reap).not.toHaveBeenCalled();
   });
 });
 
