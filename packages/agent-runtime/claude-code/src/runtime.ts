@@ -401,10 +401,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     return session;
   }
 
-  /**
-   * React to an unexpected resident-child exit or stdout/transport loss:
-   * degrade and drop the session.
-   */
+  /** React to an unexpected resident-child exit: degrade and drop the session. */
   private async onSessionExit(
     session: ClaudeCodeSession,
     error: Error,

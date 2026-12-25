@@ -105,11 +105,6 @@ class LiveClaudeCodeSession implements ClaudeCodeSession {
     if (stdin === null) {
       throw new Error('claude resident child spawned without stdin');
     }
-    const stdout = child.stdout;
-    if (stdout === null) {
-      throw new Error('claude resident child spawned without stdout');
-    }
-    stdin.on('error', () => undefined);
     const rpc = new ClaudeCodeStreamRpc(stdin, {
       sessionId: this.spec.sessionId,
       events: this.spec.events,
@@ -119,24 +114,10 @@ class LiveClaudeCodeSession implements ClaudeCodeSession {
       onProtocolEvent: this.spec.onProtocolEvent,
     });
     this.rpc = rpc;
-    stdout.setEncoding('utf8');
-    stdout.on('data', (chunk: string) => {
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
       rpc.onStdoutChunk(chunk);
     });
-    const onStdoutClosed = (error: Error): void => {
-      if (this.stopRequested || this.exitError !== null) return;
-      this.onChildExit(error);
-      void this.stop().catch(() => {
-        /* transport-loss reap is best-effort; runtime owns durable teardown */
-      });
-    };
-    stdout.once('end', () =>
-      onStdoutClosed(new Error('claude resident child closed stdout')),
-    );
-    stdout.once('close', () =>
-      onStdoutClosed(new Error('claude resident child closed stdout')),
-    );
-    stdout.once('error', (error) => onStdoutClosed(error));
     if (this.spec.remoteControl) rpc.enableRemoteControl();
   }
 

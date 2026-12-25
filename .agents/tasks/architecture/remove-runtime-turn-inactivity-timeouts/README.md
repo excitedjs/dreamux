@@ -19,10 +19,9 @@
 - Status: Granted.
 - Gate card: Solution confirmation and development authorization card sent on 2026-12-25 (re-sent after answering why Codex, unAgent, and Pi have no per-turn inactivity timeout).
 - Operator response: Approved on 2026-12-25 (`批准方案并开始开发`) against [requirement.md](/.agents/tasks/architecture/remove-runtime-turn-inactivity-timeouts/requirement.md) and [technical-design/final.md](/.agents/tasks/architecture/remove-runtime-turn-inactivity-timeouts/technical-design/final.md).
-- Approved implementation boundary: `packages/agent-runtime/antigravity` (ACP runtime and tests), `packages/agent-runtime/claude-code` (runtime, supervisor including stdout EOF transport-loss handling per B1 ruling and standard `stdin` error consumption, rpc, types, README, and tests), `packages/dreamux/tests/member-native-order.test.ts` (direct `ClaudeCodeStreamRpc` test fixture), `.agents/` knowledge base and task records, and Rush change files under `common/changes/`.
+- Approved implementation boundary: `packages/agent-runtime/antigravity` (ACP runtime and tests), `packages/agent-runtime/claude-code` (runtime, supervisor, rpc, types, README, and tests), `packages/dreamux/tests/member-native-order.test.ts` (direct `ClaudeCodeStreamRpc` test fixture), `.agents/` knowledge base and task records, and Rush change files under `common/changes/`.
 - Review finding rulings:
-  - 2026-12-25: Interactive review-adjudication card for finding B1 (`Claude Code supervisor.ts stdout EOF transport-loss detection`); operator approved `修复 Claude stdout EOF 断链检测`.
-  - 2026-12-25: Interactive review-adjudication card for Devbox PR #527 blocking finding (Windows `SupervisedChild` Job-assignment wrapper holds fd 1 open until target exit, so live-child closed-`stdout` EOF detection is POSIX-only); operator approved `接受并记录 Windows 限制` (do not modify `@excitedjs/dreamux-utils/src/windows-child.ts`; document the Windows limitation).
+  - 2026-12-25: Interactive review-adjudication card for macOS CI `kill EPERM` caused by the earlier B1 `stdout` EOF listener (`stdout.once('end')` firing before XNU `waitpid()` reaped the exiting child); operator approved `撤回 B1，回归纯删除方案`, reverting the `stdout` EOF listener, `stdin` error listener, and POSIX-only EOF test to restore the pure-deletion design across all platforms.
 
 ## Delivery
 

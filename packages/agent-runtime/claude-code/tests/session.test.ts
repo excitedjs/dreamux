@@ -140,52 +140,6 @@ describe('resident session over real pipes', () => {
     await expect(request.settled).resolves.toEqual({ kind: 'stopped' });
     expect(events.filter((event) => event.kind === 'result')).toEqual([]);
   });
-
-  // On Windows, SupervisedChild's Job-assignment bootstrap wrapper inherits and
-  // holds fd 1 open until the target exits, so a live target closing fd 1 alone
-  // cannot produce parent-side stdout EOF.
-  it.skipIf(process.platform === 'win32')(
-    'fails pending requests and reaps a live child that closes stdout',
-    async () => {
-      const childSource = `
-      const fs = require('node:fs');
-      const readline = require('node:readline');
-      const rl = readline.createInterface({ input: process.stdin });
-      rl.once('line', () => {
-        fs.closeSync(1);
-      });
-      setInterval(() => {}, 1000);
-    `;
-      const session = createDefaultClaudeCodeSession({
-        bin: process.execPath,
-        args: ['-e', childSource],
-        cwd: dir,
-        env: process.env,
-        stderrLogPath: join(dir, 'stderr-eof.log'),
-        sessionId: 'fake-sess-eof',
-        events: () => undefined,
-        remoteControl: false,
-        onProtocolEvent: (event) => events.push(event),
-      });
-      sessions.push(session);
-      const failures: Error[] = [];
-      session.setOnExit((error) => failures.push(error));
-      await session.start();
-      const request = await accepted(session.submit('close-stdout'));
-      await expect(request.settled).resolves.toMatchObject({
-        kind: 'failed',
-        error: expect.objectContaining({
-          message: 'claude resident child closed stdout',
-        }),
-      });
-      expect(failures).toHaveLength(1);
-      expect(session.isAlive()).toBe(false);
-      await expect(session.submit('after-eof')).resolves.toMatchObject({
-        status: 'failed',
-        error: failures[0],
-      });
-    },
-  );
   it.each(['exit', 'stop'] as const)(
     'preserves %s intent while start awaits durable identity publication',
     async (action) => {

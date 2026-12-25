@@ -216,13 +216,12 @@ export interface ClaudeCodeSession {
   ): Promise<RuntimeAdmission>;
   /** Interrupt whatever claude is doing; false when it is doing nothing. */
   interrupt(reason: string): Promise<boolean>;
-  /** Whether the session transport and child are currently usable. */
+  /** Whether the child is currently alive. */
   isAlive(): boolean;
   /**
-   * Register a one-shot handler fired on unexpected child exit or unexpected
-   * stdout/transport loss (not via {@link stop}). The runtime uses it to mark
-   * itself degraded so Core replaces the runtime generation on the next
-   * submission. Register before {@link start}.
+   * Register a one-shot handler fired when the child exits unexpectedly (not via
+   * {@link stop}). The runtime uses it to mark itself degraded so Core replaces
+   * the runtime generation on the next submission. Register before {@link start}.
    */
   setOnExit(handler: (error: Error) => void): void;
   /** Reap the child (SIGTERM -> SIGKILL group). Idempotent. */

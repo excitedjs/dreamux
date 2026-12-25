@@ -2,7 +2,7 @@
 
 ## Overview
 
-Remove the host-enforced 600-second per-turn inactivity timer and child-reaping path from both `@excitedjs/agent-runtime-antigravity` (ACP transport) and `@excitedjs/agent-runtime-claude-code`, and wire actual `child.stdout` EOF/error transport-loss detection (plus standard `stdin` error consumption) in `claude-code/src/supervisor.ts` per operator review ruling B1. This lowers conceptual and runtime entropy: every Dreamux agent runtime (`codex`, `unagent`, `pi`, `antigravity`, `claude-code`) now follows the exact same liveness model — wait for native turn settlement, react to actual child exit or transport failure, and rely on explicit `interrupt()` / `stop()` when the operator or host wants to abort work.
+Remove the host-enforced 600-second per-turn inactivity timer and child-reaping path from both `@excitedjs/agent-runtime-antigravity` (ACP transport) and `@excitedjs/agent-runtime-claude-code`. This is a pure deletion that lowers conceptual and runtime entropy: every Dreamux agent runtime (`codex`, `unagent`, `pi`, `antigravity`, `claude-code`) now follows the exact same liveness model — wait for native turn settlement, react to actual child exit or transport failure, and rely on explicit `interrupt()` / `stop()` when the operator or host wants to abort work.
 
 ## Owning components and exact changes
 
@@ -25,8 +25,7 @@ Remove the host-enforced 600-second per-turn inactivity timer and child-reaping 
 - **`packages/agent-runtime/claude-code/src/types.ts`**:
   - Remove `turnTimeoutMs: number` (and its JSDoc) from `ClaudeCodeSessionSpec`.
 - **`packages/agent-runtime/claude-code/src/supervisor.ts`**:
-  - Stop passing `turnTimeoutMs` and `reapOnTimeout` when constructing `ClaudeCodeStreamRpc`.
-  - Fail and reap the session on actual `child.stdout` `end`/`close`/`error` transport loss (with standard `stdin.on('error', () => undefined)` consumption) without adding any timer, so a live POSIX child that closes stdout cannot leave pending requests hung indefinitely. On Windows, `SupervisedChild`'s Job-assignment bootstrap wrapper holds fd 1 open until target exit (matching Codex, Antigravity ACP, and Pi), so the live-child closed-`stdout` regression test in `tests/session.test.ts` is POSIX-only (`it.skipIf(process.platform === 'win32')`).
+  - Stop passing `turnTimeoutMs` and `reapOnTimeout` when constructing `ClaudeCodeStreamRpc`. Keep unexpected child exit wired solely through `SupervisedChild.onExit` across all platforms (no synthetic `stdout` EOF listener or replacement timer).
 - **`packages/agent-runtime/claude-code/src/rpc.ts`**:
   - Remove `turnTimeoutMs` and `reapOnTimeout` from `ClaudeCodeStreamRpcOptions`.
   - Remove `private timer: NodeJS.Timeout | null = null`, `clearIdleIfEmpty()`, `armIdleTimer()`, and all calls to them in `submit()`, `failWrite()`, `close()`, `onLine()`, `command_lifecycle`, and `result`.
@@ -79,4 +78,3 @@ Remove the host-enforced 600-second per-turn inactivity timer and child-reaping 
 ## Known limitations
 
 - If a native `agy acp` or `claude` child process genuinely hangs without closing stdio or exiting, Dreamux will no longer automatically reap it after 10 minutes. Because native `/stop` (`interrupt()`) waits for a protocol reply or terminal frame from the child (ACP `session/cancel` terminal or Claude `control_response`/result), recovering a completely unresponsive child requires closing or restarting the agent (`stop()`), which directly terminates the process group. This matches the standing behavior of Codex, unAgent, and Pi.
-- On Windows, `SupervisedChild` (`packages/dreamux-utils/src/windows-child.ts`) spawns a Job-assignment bootstrap wrapper that inherits and holds fd 1 open until the target exits. While unexpected child exits still converge immediately via `onExit` on Windows, a still-live Windows target closing fd 1 alone cannot deliver parent-side `stdout` EOF (matching Codex, Antigravity ACP, and Pi). Operator explicitly accepted this platform limitation on 2026-12-25 rather than modifying `@excitedjs/dreamux-utils`.

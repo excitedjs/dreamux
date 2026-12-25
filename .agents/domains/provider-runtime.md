@@ -817,11 +817,7 @@ state. The adapter does not guess that an unbound result belongs to that request
 
 No host-side per-turn inactivity timer is armed for pending requests or
 background work; pending requests wait until a native result/rejection arrives,
-the child exits or its stdout transport closes, or explicit `interrupt()`/`stop()`
-is called. Note that while unexpected child exit converges on every platform,
-parent-side stdout EOF from a still-live target that closes fd 1 applies directly
-on POSIX; on Windows, `SupervisedChild`'s Job-assignment bootstrap wrapper holds
-fd 1 open until target exit (matching Codex, Antigravity ACP, and Pi).
+the child exits, or explicit `interrupt()`/`stop()` is called.
 
 Custom ClaudeCodeSession factories implement submit returning RuntimeAdmission,
 with settlement owned by the session. The spec supplies sessionId and optional

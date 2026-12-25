@@ -29,7 +29,7 @@
   - Changing `Core` `RuntimeGeneration` degraded recovery, `SupervisedChild.stop()`, or `interrupt()` / `/stop` behavior.
   - Changing `config.json` schema or persisted state formats.
 - Constraints and invariants:
-  - Net entropy reduction: remove the per-turn inactivity timer mechanism and its wiring across both providers without adding any replacement timer or probe; the only targeted addition is operator-approved `child.stdout` EOF/error transport-loss handling (with standard `stdin` error consumption) in `packages/agent-runtime/claude-code/src/supervisor.ts` to preserve real transport-loss convergence on POSIX (on Windows, `SupervisedChild`'s Job-assignment wrapper holds fd 1 open until target exit, matching Codex, Antigravity ACP, and Pi; accepted by operator on 2026-12-25).
+  - Net entropy reduction: purely remove the per-turn inactivity timer mechanism and its wiring across both providers without adding any replacement timer, probe, or synthetic transport-EOF fallback.
   - Zero changes to public package exports or persisted file formats; no `BREAKING:` change notes.
   - Full repository gates must pass: `rush build`, `rush lint`, `rush test`, `rush typecheck:tests`, `node .agents/scripts/check.mjs`, `git diff --check`.
 
@@ -46,7 +46,6 @@
 
 - Confirmed operator decisions:
   - 2026-12-25: "这两个都去掉吧，就和 Codex 以及他们都对齐" — remove per-turn inactivity timeout and process reaping from both Antigravity ACP and Claude Code so they align with Codex, unAgent, and Pi.
-  - 2026-12-25: Approved `修复 Claude stdout EOF 断链检测` on interactive review-adjudication card for finding B1.
-  - 2026-12-25: Approved `接受并记录 Windows 限制` on interactive review-adjudication card for Devbox PR #527 Review #6499124403 (keep `@excitedjs/dreamux-utils/src/windows-child.ts` unchanged; document that live-child fd-1 EOF detection is POSIX-only while unexpected child exit converges on all platforms).
+  - 2026-12-25: Approved `撤回 B1，回归纯删除方案` on interactive review-adjudication card after macOS CI `kill EPERM` exposed that an earlier synthetic `stdout` EOF listener raced XNU `waitpid()` on child teardown — keeping the change a pure deletion of per-turn inactivity timeouts across all platforms (real child exit converges uniformly via `onExit`).
 - Assumptions: None.
 - Blocking unknowns: None.
