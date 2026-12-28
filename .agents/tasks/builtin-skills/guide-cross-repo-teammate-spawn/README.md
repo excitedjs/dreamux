@@ -18,6 +18,6 @@
 
 ## Delivery
 
-- Pull request: Pending PR creation.
+- Pull request: [#528](https://github.com/excitedjs/dreamux/pull/528).
 - Verification: [Validation and review adjudication](/.agents/tasks/builtin-skills/guide-cross-repo-teammate-spawn/verification.md)
 - Knowledge closeout: Updated [product behavior catalog](/.agents/product/README.md) and [model-facing writing reference](/.agents/domains/model-facing-writing.md). Directory `CLAUDE.md`, [glossary](/.agents/glossary.md), [root routing](/.agents/root.md), and `dreamux-maintenance` are N/A (no local code invariants, new terms, routing changes, or config/state schema changes).
