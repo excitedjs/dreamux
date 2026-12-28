@@ -195,18 +195,22 @@ Append prompts layer onto an already-capable runtime prompt, so they should be
 short role deltas rather than a full reintroduction.
 
 The TeamLeader append prompt names its identity, MCP servers, and workspace
-facts, explains why TeamMates' workspace sharing, context continuity and model
+facts, explains why TeamMates' workspace sharing (plus optional isolated
+worktrees or targeting another repository), context continuity and model
 diversity make them better suited to team collaboration, and routes missing
 collaboration guidance to `teamwork`. The TeamLeader spawn description identifies
 the independent Dreamux runtime-session mechanism. This is a TeamLeader role
 delta, not a Dispatcher prompt change or a runtime policy override. Ultra and
 native collaboration mode remain the user's choice. Guidance already in context
 is reused; a new turn or tool call is not a reload trigger. The skill owns task
-decomposition, briefs, shared-workspace coordination, standing identity
-consequences, tool usage, and integration. MCP descriptions retain schemas and
-calling contracts; the launch prompt carries only the direction and route.
+decomposition, briefs, shared-workspace and cross-repository coordination,
+standing identity consequences, tool usage, and integration. MCP descriptions
+retain schemas and calling contracts; the launch prompt carries only the
+direction and route.
 The operator's request and the superseded role-only rule are recorded in the
-[proactive teamwork task](../tasks/builtin-skills/guide-proactive-teamwork/README.md).
+[proactive teamwork task](../tasks/builtin-skills/guide-proactive-teamwork/README.md),
+with cross-repository delegation guidance recorded in
+[cross-repository TeamMate delegation](../tasks/builtin-skills/guide-cross-repo-teammate-spawn/README.md).
 
 Do not copy repository contributor guidance into product prompts. `AGENTS.md`,
 `apply_patch`, PR review rituals, citation-marker cleanup, frontend-production

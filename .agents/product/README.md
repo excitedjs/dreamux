@@ -366,7 +366,8 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
 - **TeamLeaders are guided to delegate useful independent work.** Their launch
   prompt encourages TeamMate collaboration when it can save time or improve
   quality. It explains why TeamMates are better suited to team collaboration:
-  shared workspaces, context continuity, and different models for complementary
+  shared workspaces (or optional isolated worktrees or targeting another
+  repository), context continuity, and different models for complementary
   perspectives. It expresses a capability-based preference over native subagents,
   not a prohibition on them. The TeamLeader's spawn description identifies
   the separate Dreamux runtime-session mechanism. Native collaboration mode and
@@ -374,11 +375,15 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   override native delegation restrictions. This guidance is TeamLeader-only.
   The prompt directs them to `teamwork` when needed collaboration guidance
   is missing from their current context. A new turn or handoff does not itself
-  require rereading the skill. The skill explains that a member's standing
-  identity survives close/reopen and cannot be changed through `send`.
+  require rereading the skill. The skill guides cross-repository delegation via
+  `repo` (`managed` with an absolute `path` for isolated edits/builds/commits;
+  `reuse-cwd` with an absolute `path` for read-only work or inspecting an
+  existing checkout) and explains that a member's standing identity survives
+  close/reopen and cannot be changed through `send`.
   (Decision: [2026-10-10 follow-up](../tasks/builtin-skills/guide-proactive-teamwork/requirement.md).)
   (Clarification: [2026-10-14 TeamLeader follow-up](../tasks/mcp/enable-team-member-messaging/README.md#teamleader-delegation-clarification-2026-10-14).)
   (Superseding direction: [2026-10-15 collaboration follow-up](../tasks/mcp/enable-team-member-messaging/README.md#teamleader-collaboration-direction-2026-10-15).)
+  (Cross-repo guidance: [2026-12-28 follow-up](../tasks/builtin-skills/guide-cross-repo-teammate-spawn/requirement.md).)
 
 - **Workspace isolation defaults to off.** Omitted dispatcher workspace policy
   uses `enabled: false`; explicit true/false values retain their meaning.
