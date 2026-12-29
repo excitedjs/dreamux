@@ -10,7 +10,7 @@ import {
   bundledSharedSkillRoot,
   bundledTeamLeaderSkillRoot,
 } from '../../platform/paths.js';
-import { composeLaunchDraft } from '../../plugin/hooks.js';
+import { composeTeamLeaderLaunchDraft } from '../../plugin/hooks.js';
 import type { WorkAdmission } from '../../platform/work-fence.js';
 import type { AgentServiceFactory, UnbuiltAgent } from '../agent/factory.js';
 import { createTeamMateMcpDelegate } from '../agent/mcp.js';
@@ -19,13 +19,20 @@ import type {
   AgentEntityWorktreeIdentity,
 } from '../agent/identity.js';
 import { childAgentRuntimeId } from '../agent/runtime-id.js';
+import type { AgentService } from '../agent/service.js';
 import type { TeammateServiceOptions } from '../agent/service-types.js';
 import type { TurnAdmission } from '../agent/turn.js';
 import type { TeammateOps } from '../agent/types.js';
+import type {
+  PreparedCompletionDelivery,
+  PreparedCompletionFact,
+} from '../completion-router/index.js';
+import { pluginMcpDelegates } from '../mcp/plugin-delegates.js';
 import { createCronMcpDelegate } from '../scheduler/mcp.js';
 import type { SchedulerCommands } from '../scheduler/types.js';
 import type { WorkflowOps } from '../workflow-service/index.js';
 import { reuseCwdWorktree } from '../worktree/manager.js';
+import { isTeamUnavailable } from './errors.js';
 import { createLeaderTeamMcpDelegate } from './leader-mcp.js';
 import type {
   TeamCollectionOptions,
@@ -123,8 +130,7 @@ export async function teamLeaderOptions(
     ...TEAM_LEADER_REQUIRED_SKILL_SOURCES,
     ...identity.skill_sources,
   ];
-  const draft = await composeLaunchDraft(team.hooks.leaderLaunch, baseSkills);
-  const delegates = [
+  const builtinDelegates = [
     ...mcp.channels.mcpDelegates(
       { kind: 'team_leader', team_name: team.id, leader_name: leaderName },
       fence,
@@ -133,6 +139,20 @@ export async function teamLeaderOptions(
     createLeaderTeamMcpDelegate(team),
     createTeamMateMcpDelegate({ kind: 'team_leader', team }),
     createCronMcpDelegate(team),
+  ];
+  const draft = await composeTeamLeaderLaunchDraft(
+    team.hooks.leaderLaunch,
+    baseSkills,
+    {
+      leaderName,
+      reservedMcpServerNames: builtinDelegates.map((delegate) => delegate.name),
+    },
+  );
+  const delegates = [
+    ...builtinDelegates,
+    ...pluginMcpDelegates(draft.mcpServers, (operation) =>
+      team.admitLeaderTools(operation),
+    ),
   ];
   return {
     runtimeId: childAgentRuntimeId(identity),
@@ -188,6 +208,63 @@ function teamWorkspaceSentence(workspace: AgentEntityWorktreeIdentity): string {
       ? 'a managed git worktree'
       : 'a reused directory';
   return `Your Team's workspace ${workspace.path} is ${kind} (cleanup: ${workspace.cleanup}).`;
+}
+
+/** Fenced completion delivery to one Team's leader. */
+export async function prepareTeamLeaderCompletion(
+  admitTeam: <T>(task: () => Promise<T>) => Promise<T>,
+  leader: () => AgentService,
+  completion: PreparedCompletionFact,
+): Promise<PreparedCompletionDelivery> {
+  const unsupported = (): PreparedCompletionDelivery =>
+    Object.freeze({
+      submit: async () => ({
+        status: 'unsupported' as const,
+        reason: 'Team is closing or unavailable',
+      }),
+    });
+  let prepared: PreparedCompletionDelivery;
+  try {
+    prepared = await admitTeam(() => leader().prepareCompletion(completion));
+  } catch (error) {
+    if (isTeamUnavailable(error)) return unsupported();
+    throw error;
+  }
+  return Object.freeze({
+    submit: async () => {
+      try {
+        return await admitTeam(() => prepared.submit());
+      } catch (error) {
+        if (isTeamUnavailable(error)) {
+          return {
+            status: 'unsupported' as const,
+            reason: 'Team is closing or unavailable',
+          };
+        }
+        throw error;
+      }
+    },
+  });
+}
+
+/** Build one TeamLeader AgentService and bind its Team-facing state/title events. */
+export async function buildTeamLeaderAgent(input: {
+  unbuilt: UnbuiltAgent;
+  options: TeamLeaderOptions;
+  onTitleChanged: (title: string) => Promise<unknown>;
+  onState: (identity: AgentEntityIdentity) => void;
+  logError: (error: unknown) => void;
+}): Promise<AgentService> {
+  const leader = input.unbuilt.build(
+    await teamLeaderOptions(input.options, input.unbuilt.identity),
+  );
+  leader.events.on('session.title.changed', (title) => {
+    void input.onTitleChanged(title).catch((error: unknown) => {
+      input.logError(error);
+    });
+  });
+  leader.events.on('state', input.onState);
+  return leader;
 }
 
 /**

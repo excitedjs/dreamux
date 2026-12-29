@@ -1,0 +1,31 @@
+# @excitedjs/dreamux-plugin-swarm
+
+External Dreamux plugin providing shared-message-board Swarm collaboration across any configured Dreamux agent runtime.
+
+## Activation
+
+Send a message containing the phrase `swarm it` (word-boundary, case-insensitive) to any TeamLeader. The plugin activates for that Team, refreshes the TeamLeader's runtime while preserving its durable `session_id`, and injects the `swarm` MCP server and `swarm` skill. Teams that never invoke `swarm it` pay zero prompt or tool overhead.
+
+## Capabilities
+
+- **Shared append-only board (`board.jsonl`)**: monotonic `#seq` posts via `post_message` and incremental reads via `read_board` (`since`, `limit`, `seqs`, `channel`, `status`).
+- **Mention doorbell**: `@<alias>`, `@<group>`, `@all`, `@#<channel>`, and `@coordinator` wake targeted recipients without copying full board history into their turn prompts.
+- **Swarm roster (`swarm`)**: `title`, `models`, `status`, `add` (single, homogeneous `n`, sharded `tasks[]`, `workspace: 'inherit' | 'share'`), `kill` (single or group), `model` (idle runtime handoff), `channel` (`create`, `list`, `subscribe`, `unsubscribe`, `archive`), and `plan` (`plan.json`).
+- **Worker isolation & recursive helpers**: Swarm workers suppress Dreamux's default member-to-owner reporting channel and use only the shared board; workers may spawn helpers (`added_by`) and kill only their own helpers.
+- **Zero-token stall watchdog**: deterministic timer monitors all-idle stalls without consuming model tokens and wakes `@coordinator` with `[stall]`.
+- **Read-only Plugin API**: publishes `DreamuxPluginApis['swarm']` (`subscribe(listener)`) for external UI or observability plugins.
+
+## Configuration
+
+Optional `plugins[]` config entry:
+
+```json
+{
+  "ref": "npm:@excitedjs/dreamux-plugin-swarm",
+  "config": {
+    "stallCheckIntervalMs": 30000,
+    "stallIdleThresholdMs": 120000,
+    "stallCooldownMs": 300000
+  }
+}
+```

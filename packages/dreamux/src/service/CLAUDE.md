@@ -159,9 +159,12 @@ the Team.
   ownerless lookup of a name with no record answers from the file and keeps
   no store), holding no
   event-publish responsibility of its own. The service tier (`leader.ts`,
-  `leader-mcp.ts`, `team-summary.ts`, `worktree-cleanup.ts`, `service.ts`) is `TeamService`, the single per-Team
+  `leader-mcp.ts`, `plugin-port.ts`, `team-summary.ts`, `worktree-cleanup.ts`, `service.ts`) is `TeamService`, the single per-Team
   entity: its constructor builds its Team-scoped `TeammateCollection`,
-  Workflows, and scheduler. Creation/rebuild prepare the leader identity,
+  Workflows, and scheduler. `plugin-port.ts` owns the plugin-facing hook
+  builders (`leaderLaunch`, `leaderInput`), `prepareLeaderInputForPlugins`,
+  and the controlled `TeamPluginMembersPort` / `submitTeamLeaderFromPlugin`
+  helpers so `service.ts` stays focused on Team lifecycle. Creation/rebuild prepare the leader identity,
   publish or seed the roster, then build the contained TeamLeader with
   `leader.ts`'s role options and tools. A
   `cron.create`/`.update`/`.delete` and member/Workflow work receive the
@@ -279,7 +282,7 @@ the Team.
   neutral kernel those directories read, not a tier ranked ahead of or behind
   them. The service tier (`runtime-generation.ts`, `turn.ts`, `admission.ts`,
   `submission.ts`, `channel-submission.ts`, `completion-renderer.ts`,
-  `factory.ts`, `service.ts`, `service-types.ts`) is `AgentService` — named
+  `launch-options.ts`, `factory.ts`, `service.ts`, `service-types.ts`) is `AgentService` — named
   for the entity rather than for `TeammateCollection`, because the same class
   also serves as the dispatcher agent and a Team's leader. It owns one
   identity, its process-local Workflow lock, its runtime, its canonical Turn
@@ -433,7 +436,9 @@ the Team.
   Core event publisher plus `conversation-projection.ts` (the display-only
   stream of one Agent's conversation: input and activity facts, keyed on the
   Agent and never on a submission), and the shared MCP
-  catalog/lease/projection helpers each delegate builds on.
+  lease/projection/plugin-delegate helpers (`leases.ts`, `plugin-delegates.ts`,
+  `projection.ts`) each delegate builds on (pure catalog validation lives at
+  foundation `mcp/catalog.ts`).
 - **Root helpers** — `dispatcher-workspace.ts` (the dispatcher-cwd policy
   shared by startup, the dispatcher service, `dreamux doctor`, and
   `worktree/`), `name-allocator.ts`, and `submission-sources.ts` live at the

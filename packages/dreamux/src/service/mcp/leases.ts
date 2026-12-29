@@ -57,7 +57,10 @@ import { randomUUID } from 'node:crypto';
 
 import type { DreamuxLogger } from '@excitedjs/dreamux-types';
 
-import { validateMcpToolCatalog, type ValidatedMcpTool } from './catalog.js';
+import {
+  validateMcpToolCatalog,
+  type ValidatedMcpTool,
+} from '../../mcp/catalog.js';
 import { failureText } from '../../command/errors.js';
 import { errorInfo } from '@excitedjs/dreamux-utils';
 import { StatedFailure } from '../../platform/errors.js';

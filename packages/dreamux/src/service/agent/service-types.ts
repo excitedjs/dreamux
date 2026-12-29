@@ -118,6 +118,12 @@ export interface TeammateServiceOptions {
   mcp?: TeammateAgentMcp;
   /** Stable actual owner, armed only for ordinary collection members. */
   nativeResultRecipient?: CompletionInitiator;
+  /**
+   * When true, suppresses requested turn-settlement completion pushbacks in
+   * addition to native reports (set when a `teammateLaunch` plugin suppresses
+   * the default member channel).
+   */
+  suppressRequestedCompletion?: boolean | undefined;
   skillSources?: readonly AgentRuntimeSkillSource[];
   disabledFeatures?: readonly string[];
   systemPrompt?: AgentRuntimeSystemPrompt | undefined;

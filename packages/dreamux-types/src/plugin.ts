@@ -8,10 +8,17 @@ import type {
 import type {
   AgentRuntimeProvider,
   AgentRuntimeSkillSource,
+  AgentRuntimeStatus,
 } from './agent-runtime.js';
-import type { ChannelProvider } from './channel.js';
+import type { ChannelProvider, McpToolDescriptor } from './channel.js';
+import type { JsonValue } from './json.js';
 import type { DreamuxLogger } from './logger.js';
-import type { TeamCreateParams } from './team.js';
+import type {
+  TeamCreateParams,
+  TeamCreateRepoRequest,
+  TeamWorktreeCleanupState,
+} from './team.js';
+import type { TeammateStatus } from './teammate.js';
 
 /**
  * A Dreamux plugin: the object a plugin package's zero-argument factory
@@ -130,8 +137,8 @@ export interface Dispatcher {
   /**
    * A failing tap does not stop the others. Each `launch` or `teammateLaunch`
    * tap receives its own empty draft, merged into the launch only when the
-   * tap succeeds. A `team` tap that throws is only stopped: taps it already
-   * added to the Team's hooks stay.
+   * tap succeeds. A `team` or `stop` tap that throws is only stopped: taps it
+   * already added to the Team's hooks stay.
    */
   readonly hooks: Readonly<{
     /** Runs each time this Dispatcher's Agent is constructed (each Dispatcher start). */
@@ -141,10 +148,10 @@ export interface Dispatcher {
      * Dispatcher-spawned, a Team member, or a Workflow agent — never for the
      * Dispatcher's own Agent or a Team's leader (see `launch` / `leaderLaunch`).
      * `teamId` is `null` for a dispatcher-owned TeamMate, the owning Team's id
-     * otherwise.
+     * otherwise; `name` is the allocated concrete member name.
      */
     teammateLaunch: AsyncSeriesHook<
-      [LaunchDraft, Readonly<{ teamId: string | null }>]
+      [TeammateLaunchDraft, Readonly<{ teamId: string | null; name: string }>]
     >;
     /**
      * Runs once per `team.create` request that is not a replay of an already
@@ -161,7 +168,125 @@ export interface Dispatcher {
      * taken) and on rebuild. Taps here should only tap the Team's own hooks.
      */
     team: SyncHook<[Team, { readonly origin: 'create' | 'rebuild' }]>;
+    /**
+     * Fires synchronously once when this Dispatcher begins closing (right when
+     * its admission fence closes). Plugins should stop timers and background
+     * tasks here without doing blocking work.
+     */
+    stop: SyncHook<[]>;
   }>;
+}
+
+/** One Team member as exposed to plugins through {@link TeamPluginMembersPort}. */
+export interface TeamPluginMemberSummary {
+  readonly name: string;
+  readonly status: TeammateStatus;
+  readonly runtimeStatus: AgentRuntimeStatus | null;
+  /**
+   * Authoritative Core activity fact: `true` when this member currently has an
+   * unsettled Core-admitted turn or a runtime start in flight. Does not
+   * observe out-of-band native background sub-tasks outside Core turns.
+   */
+  readonly busy: boolean;
+  readonly agentRuntime: string;
+  readonly intent: string | null;
+  readonly workspacePath: string;
+  readonly branch: string | null;
+}
+
+/** One configured agent runtime available to spawn inside a Team. */
+export interface TeamPluginRuntimeInfo {
+  readonly id: string;
+  readonly description?: string;
+  readonly tags?: readonly string[];
+}
+
+/** Outcome of submitting a turn through a plugin Team port. */
+export interface TeamPluginSubmissionResult {
+  readonly status:
+    'submitted' | 'duplicate' | 'stopped' | 'failed' | 'ambiguous';
+  readonly error?: string;
+}
+
+/** Authoritative worktree outcome returned by {@link TeamPluginMembersPort.close}. */
+export interface TeamPluginMemberCloseResult {
+  readonly worktree: {
+    readonly path: string;
+    readonly branch: string | null;
+    readonly cleanupState: TeamWorktreeCleanupState;
+  };
+}
+
+/** Result of spawning a Team member through {@link TeamPluginMembersPort.spawn}. */
+export interface TeamPluginMemberSpawnResult extends TeamPluginSubmissionResult {
+  readonly member: TeamPluginMemberSummary;
+}
+
+/** Input to spawn a Team member through {@link TeamPluginMembersPort.spawn}. */
+export interface TeamPluginMemberSpawnInput {
+  readonly namePrefix: string;
+  readonly intent: string;
+  readonly prompt: string;
+  readonly agentRuntime?: string;
+  readonly identity?: string;
+  readonly repo?: TeamCreateRepoRequest;
+  readonly reminder?: string;
+  /**
+   * Invoked after Core allocates the concrete member name and persists the
+   * identity record, and before `teammateLaunch` runs for that member's
+   * initial construction. Lets a plugin bind its own alias/state to the
+   * concrete name before the first launch hook observes it.
+   */
+  readonly onCreated?: (name: string) => void | Promise<void>;
+}
+
+/** One message delivered to a Team member or TeamLeader through a plugin Team port. */
+export interface TeamPluginMessageInput {
+  readonly text: string;
+  readonly intent?: string;
+  readonly attrs?: Readonly<Record<string, string>>;
+  readonly reminder?: string;
+  readonly sourceId?: string;
+  /**
+   * For `members.send`: when `true`, only delivers to a non-closed member
+   * (returns `{ status: 'stopped' }` instead of waking a closed record).
+   */
+  readonly activeOnly?: boolean;
+}
+
+/** Controlled member-orchestration port exposed to plugins on {@link Team}. */
+export interface TeamPluginMembersPort {
+  list(): Promise<readonly TeamPluginMemberSummary[]>;
+  runtimes(): Promise<readonly TeamPluginRuntimeInfo[]>;
+  spawn(
+    input: TeamPluginMemberSpawnInput,
+  ): Promise<TeamPluginMemberSpawnResult>;
+  send(
+    name: string,
+    input: TeamPluginMessageInput,
+  ): Promise<TeamPluginSubmissionResult>;
+  close(
+    name: string,
+    note: string,
+    options?: { readonly ifIdle?: boolean },
+  ): Promise<TeamPluginMemberCloseResult>;
+}
+
+/**
+ * Inbound turn context handed to `team.hooks.leaderInput` before the turn is
+ * submitted to the TeamLeader runtime.
+ */
+export interface TeamLeaderInputContext {
+  readonly source: string;
+  readonly text: string;
+  /** Additional standing instructions appended to this turn's reminder. */
+  readonly appendInstructions: string[];
+  /**
+   * Set to `true` to recompute `team.hooks.leaderLaunch` and recycle any live
+   * leader runtime (waiting for active turns to settle and preserving the
+   * runtime's durable `session_id`) before submitting this turn.
+   */
+  refreshLaunch: boolean;
 }
 
 /** The public face of a Team, as plugin hooks receive it. */
@@ -170,33 +295,112 @@ export interface Team {
   readonly name: string;
   /** The Team's runtime cwd. */
   readonly workspace: string;
+  /** Resolves once after this Team is durably closed and child teardown has run. */
+  readonly closed: Promise<unknown>;
+  /** Controlled member-management port, fenced by this Team and its Dispatcher. */
+  readonly members: TeamPluginMembersPort;
+  /**
+   * Authoritative Core activity fact for this Team's leader: `true` when the
+   * leader currently has an unsettled Core-admitted turn or a runtime start in
+   * flight.
+   */
+  leaderBusy(): boolean;
+  /**
+   * Submit a peer-originated message to this Team's leader through the Team
+   * and Dispatcher work fences.
+   */
+  submitLeader(
+    input: TeamPluginMessageInput,
+  ): Promise<TeamPluginSubmissionResult>;
   /**
    * A failing tap does not stop the others. Each `leaderLaunch` tap
    * receives its own empty draft, merged into the launch only when the tap
-   * succeeds.
+   * succeeds. Each `leaderInput` tap's failure is isolated so other taps still
+   * run.
    */
   readonly hooks: Readonly<{
     /**
-     * Runs each time this Team's TeamLeader Agent is constructed, including
-     * when a failed creation adopts the already-persisted leader to close it.
+     * Runs each time this Team's TeamLeader Agent is constructed (or refreshed
+     * via `leaderInput`'s `refreshLaunch`), including when a failed creation
+     * adopts the already-persisted leader to close it.
      */
-    leaderLaunch: AsyncSeriesHook<[LaunchDraft]>;
+    leaderLaunch: AsyncSeriesHook<[TeamLeaderLaunchDraft]>;
+    /**
+     * Runs on every TeamLeader input before submission. Plugins can observe
+     * inbound text, append turn-scoped instructions, or request a
+     * session-preserving runtime launch refresh (`refreshLaunch = true`).
+     */
+    leaderInput: AsyncSeriesHook<[TeamLeaderInputContext]>;
   }>;
 }
 
 /**
- * What a launch hook may add. It starts empty: built-in prompts and skill
- * roots are not in it and cannot be changed. Core appends `instructions` after
- * the built-in prompt and `skillSources` after the built-in roots, fenced
- * against them.
+ * Outcome returned by a plugin-contributed MCP tool handler.
+ *
+ * Nonempty `text` is the complete model-facing result; omitted or empty text
+ * exposes `structured` instead. A refusal (`ok: false`) surfaces `message`
+ * directly to the model.
+ */
+export type PluginMcpToolResult =
+  | {
+      readonly ok: true;
+      readonly structured: Readonly<Record<string, JsonValue>>;
+      readonly text?: string;
+    }
+  | { readonly ok: false; readonly message: string };
+
+/** One tool contributed by a plugin MCP server. */
+export interface PluginMcpTool {
+  readonly descriptor: McpToolDescriptor;
+  execute(
+    args: Readonly<Record<string, JsonValue>>,
+  ): Promise<PluginMcpToolResult>;
+}
+
+/** One MCP server contributed by a plugin through a launch hook. */
+export interface PluginMcpServer {
+  /** Logical MCP server name; must be non-empty and unique per runtime launch. */
+  readonly name: string;
+  readonly tools: readonly PluginMcpTool[];
+}
+
+/**
+ * What a launch hook may add. It starts empty: built-in prompts, skill roots,
+ * and MCP servers are not in it and cannot be changed. Core appends
+ * `instructions` after the built-in prompt, `skillSources` after the built-in
+ * roots (fenced against them), and `mcpServers` after the built-in MCP servers
+ * (validated per tap and checked for name collisions).
  *
  * This is also the only shape a launch hook itself ever carries: a tap gets
- * its own private one, merged in only after it resolves and passes the skill
- * fence, and a plugin's own `hook.intercept` callback on the hook sees a
- * disconnected one — the accumulator that applies the fence is never handed
- * to a hook, so an interceptor cannot add a skill root that skips it.
+ * its own private one, merged in only after it resolves and passes validation,
+ * and a plugin's own `hook.intercept` callback on the hook sees a disconnected
+ * one — the accumulator that applies the fences is never handed to a hook, so
+ * an interceptor cannot bypass them.
  */
 export interface LaunchDraft {
   readonly instructions: string[];
   readonly skillSources: AgentRuntimeSkillSource[];
+  readonly mcpServers: PluginMcpServer[];
+  /**
+   * Optional callback invoked by Core only after this tap's entire draft
+   * passes validation and is merged into the launch composition. Not called if
+   * the tap throws or its skill sources / MCP servers are rejected.
+   */
+  onAccepted?: () => void;
+}
+
+/** Launch draft for `team.hooks.leaderLaunch`. */
+export interface TeamLeaderLaunchDraft extends LaunchDraft {
+  /** Concrete allocated name of this Team's leader agent. */
+  readonly leaderName: string;
+}
+
+/** Launch draft for `dispatcher.hooks.teammateLaunch`. */
+export interface TeammateLaunchDraft extends LaunchDraft {
+  /**
+   * When set to `true`, Core omits the built-in member `teammate` MCP server,
+   * the default owner-messaging prompt sentence, and both native and requested
+   * turn-completion pushback to the owner for this member.
+   */
+  suppressDefaultMemberChannel: boolean;
 }

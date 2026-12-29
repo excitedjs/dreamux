@@ -94,7 +94,7 @@ export class RuntimeGeneration {
     private readonly deps: TeammateServiceDeps,
     private readonly dispatcherId: string,
     private readonly state: AgentRuntimeStateStore,
-    private readonly options: TeammateServiceOptions,
+    private options: TeammateServiceOptions,
     private readonly owner: { observeRuntimeEvent: AgentRuntimeEventSink },
   ) {}
 
@@ -125,18 +125,27 @@ export class RuntimeGeneration {
 
   private async ensureLive(stopGen: number): Promise<void> {
     if (this.live !== null) {
-      await this.retireDegradedRuntime();
+      await this.retireRuntimeForReplacement(
+        'runtime degraded and required replacement',
+        'degraded runtime termination could not be proved',
+      );
       if (stopGen !== this.stopGeneration) return;
     }
     await this.startFromRecord(stopGen);
   }
 
   /**
-   * Discard the currently held degraded runtime before launching a fresh
-   * generation. Never calls `stopRuntime()` because `stopRuntime()` awaits
-   * `this.starting` (which is this recovery itself).
+   * Discard the currently held runtime before replacing it with a fresh
+   * generation (degraded recovery or launch refresh). Never calls
+   * `stopRuntime()` because `stopRuntime()` awaits `this.starting` (which is
+   * this operation itself). Throws {@link RuntimeTerminationUnproven} when the
+   * old runtime's stop fails so callers never reuse a runtime whose leases
+   * were already revoked.
    */
-  private async retireDegradedRuntime(): Promise<void> {
+  private async retireRuntimeForReplacement(
+    reason: string,
+    unprovenDetail: string,
+  ): Promise<void> {
     const failures: unknown[] = [];
     const attempted = new Set<AgentRuntime>();
     try {
@@ -149,13 +158,46 @@ export class RuntimeGeneration {
     if (failures.length > 0) {
       const name = this.state.current().name;
       throw new RuntimeTerminationUnproven(
-        new Error(
-          `${agentRoleNoun(this.options.role, name)} runtime degraded and required replacement`,
-        ),
+        new Error(`${agentRoleNoun(this.options.role, name)} ${reason}`),
         failures[0],
-        `${agentRoleNoun(this.options.role, name)} degraded runtime termination could not be proved`,
+        `${agentRoleNoun(this.options.role, name)} ${unprovenDetail}`,
       );
     }
+  }
+
+  /**
+   * Replace this entity's launch options and stop any live runtime so the next
+   * `ensureStarted()` recreates it with the new MCP servers, skill sources,
+   * and prompt while preserving `identity.session_id`.
+   *
+   * Runs inside the `starting` slot so `stopRuntime()` and `ensureStarted()`
+   * naturally serialize with it without racing.
+   */
+  async recycleForLaunchRefresh(
+    next: Omit<TeammateServiceOptions, 'role'>,
+  ): Promise<void> {
+    if (this.starting !== null) {
+      await this.starting.catch(() => undefined);
+    }
+    const stopGen = this.stopGeneration;
+    const promise = (async () => {
+      if (this.live !== null) {
+        await this.retireRuntimeForReplacement(
+          'runtime launch refresh required replacement',
+          'runtime termination during launch refresh could not be proved',
+        );
+        if (stopGen !== this.stopGeneration) return;
+      }
+      this.options = { ...next, role: this.options.role };
+    })().finally(() => {
+      if (this.starting === promise) this.starting = null;
+    });
+    this.starting = promise;
+    await promise;
+  }
+
+  isStarting(): boolean {
+    return this.starting !== null;
   }
 
   async existingRuntimeAfterStart(): Promise<AgentRuntime | null> {

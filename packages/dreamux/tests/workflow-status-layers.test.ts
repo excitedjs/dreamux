@@ -20,7 +20,7 @@ import {
 } from '../src/platform/paths.js';
 import { TeammateCollection } from '../src/service/agent/index.js';
 import { createTeamMateMcpDelegate } from '../src/service/agent/mcp.js';
-import { validateMcpToolCatalog } from '../src/service/mcp/catalog.js';
+import { validateMcpToolCatalog } from '../src/mcp/catalog.js';
 import type {
   WorkflowAgentRecord,
   WorkflowRunRecord,

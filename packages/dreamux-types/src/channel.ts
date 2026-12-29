@@ -110,15 +110,56 @@ export interface ChannelSession {
  * Standard MCP tool annotations, expressed as a runtime-neutral,
  * JSON-compatible structure. This mirrors the official MCP `ToolAnnotations`
  * shape without importing any `@modelcontextprotocol/*` package, so external
- * channel packages compile against `@excitedjs/dreamux-types` only.
+ * channel and plugin packages compile against `@excitedjs/dreamux-types` only.
  */
-export interface ChannelMcpToolAnnotations {
+export interface McpToolAnnotations {
   title?: string;
   readOnlyHint?: boolean;
   destructiveHint?: boolean;
   idempotentHint?: boolean;
   openWorldHint?: boolean;
 }
+
+/** Standard MCP icon metadata without an SDK dependency at the provider seam. */
+export interface McpToolIcon {
+  src: string;
+  mimeType?: string;
+  sizes?: string[];
+  theme?: 'light' | 'dark';
+}
+
+export interface McpToolDescriptor {
+  name: string;
+  /** Human-facing tool title surfaced to MCP clients. */
+  title?: string;
+  /** Optional standard presentation metadata surfaced to MCP clients. */
+  icons?: McpToolIcon[];
+  description?: string;
+  /**
+   * Closed JSON Schema object describing the tool's model-facing input. The
+   * official MCP SDK owns validation of it.
+   *
+   * Intentionally typed as `unknown`: Dreamux types must not constrain the tool
+   * schemas a provider or plugin package exposes beyond "it is a JSON Schema
+   * object".
+   */
+  inputSchema: unknown;
+  /**
+   * JSON Schema object describing the tool's canonical successful public
+   * result. Optional because MCP itself permits its omission; when present the
+   * SDK advertises it and validates the returned value.
+   *
+   * A tool that can return model-facing `text` must omit this. Such a result
+   * is delivered as content only, and the SDK requires structured content
+   * whenever an output schema is advertised.
+   */
+  outputSchema?: unknown;
+  /** Standard, conservative read-only/destructive behavior hints. */
+  annotations?: McpToolAnnotations;
+}
+
+/** Backwards-compatible alias of {@link McpToolAnnotations} for Channel packages. */
+export type ChannelMcpToolAnnotations = McpToolAnnotations;
 
 /**
  * Who is calling a Channel-MCP-scoped operation. Core injects Channel MCP only
@@ -138,42 +179,11 @@ export type ChannelMcpCaller =
       readonly leader_name: string;
     };
 
-/** Standard MCP icon metadata without an SDK dependency at the provider seam. */
-export interface ChannelMcpToolIcon {
-  src: string;
-  mimeType?: string;
-  sizes?: string[];
-  theme?: 'light' | 'dark';
-}
+/** Backwards-compatible alias of {@link McpToolIcon} for Channel packages. */
+export type ChannelMcpToolIcon = McpToolIcon;
 
-export interface ChannelMcpToolDescriptor {
-  name: string;
-  /** Human-facing tool title surfaced to MCP clients. */
-  title?: string;
-  /** Optional standard presentation metadata surfaced to MCP clients. */
-  icons?: ChannelMcpToolIcon[];
-  description?: string;
-  /**
-   * Closed JSON Schema object describing the tool's model-facing input. The
-   * official MCP SDK owns validation of it.
-   *
-   * Intentionally typed as `unknown`: Dreamux types must not constrain the tool
-   * schemas a provider package exposes beyond "it is a JSON Schema object".
-   */
-  inputSchema: unknown;
-  /**
-   * JSON Schema object describing the tool's canonical successful public
-   * result. Optional because MCP itself permits its omission; when present the
-   * SDK advertises it and validates the returned value.
-   *
-   * A tool that can return model-facing `text` must omit this. Such a result
-   * is delivered as content only, and the SDK requires structured content
-   * whenever an output schema is advertised.
-   */
-  outputSchema?: unknown;
-  /** Standard, conservative read-only/destructive behavior hints. */
-  annotations?: ChannelMcpToolAnnotations;
-}
+/** Backwards-compatible alias of {@link McpToolDescriptor} for Channel packages. */
+export type ChannelMcpToolDescriptor = McpToolDescriptor;
 
 /**
  * One advertised tool plus the handler that serves it. Core validates the pair

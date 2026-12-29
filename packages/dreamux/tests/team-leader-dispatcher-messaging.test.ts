@@ -6,7 +6,7 @@ import {
   type McpToolDefinition,
   type McpToolResult,
 } from '../src/mcp/server.js';
-import { validateMcpToolCatalog } from '../src/service/mcp/catalog.js';
+import { validateMcpToolCatalog } from '../src/mcp/catalog.js';
 import { AGENT_PEER_REMINDER } from '../src/service/submission-sources.js';
 import type { ControlledRuntime } from './helpers/controlled-runtime-provider.js';
 import { callTool, connectMcpClient } from './helpers/mcp-client.js';

@@ -1,0 +1,34 @@
+# Verification Record: Plugin Platform Extensions & External Swarm Plugin
+
+## Independent Architecture Review
+
+- Reviewer: `tm-arch-swarm-nae0` (`gpt-astra`, read-only audit before implementation).
+- All 5 Blocking findings and Important refinements were reconciled into `technical-design/final.md` before coding began:
+  - Session-preserving launch refresh gated atomically inside `AgentService` without violating issue #63 non-blocking inbound delivery.
+  - Termination proof on launch refresh stop failure (never reusing a stripped-lease runtime).
+  - `TeammateLaunchDraft.suppressDefaultMemberChannel` suppressing built-in `teammate` MCP tools, native reporting, and requested completion pushback across both initial spawn and post-restart reopen without mutating `identity.json`.
+  - Pure `validateMcpToolCatalog` moved to foundation `packages/dreamux/src/mcp/catalog.ts` so `plugin/hooks.ts` validates plugin MCP servers atomically per tap before merging.
+  - External `@excitedjs/dreamux-plugin-swarm` registered with `shouldPublish: false` and referenced only in `packages/dreamux/package.json` `devDependencies` for E2E verification.
+
+## Independent Implementation Reviews (Rounds 1–5)
+
+- Reviewer: `tm-review-swarm-impl-x9zel7` (`gpt-astra`, read-only verification against compiled outputs and controlled runtimes).
+- **Round 1 -> Round 2**: Fixed truncated `board.jsonl` EOF repair (`store.ts`), strict channel visibility across mentions/doorbells/handoff (`mentions.ts`, `board.ts`, `handoff.ts`), alias/group reservation mutual exclusion, `LaunchRefreshGate` non-blocking #63 compliance + host-close abort on failing stop, frozen `teammateLaunch` context, `onAccepted` merge callback, `activeOnly` doorbell send, and `close({ ifIdle })`.
+- **Round 2 -> Round 3**: Fixed atomic `LaunchRefreshGate.acquirePreSubmit()` + synchronous post-swap pre-submit ownership, preserved `ambiguous` spawn mappings, bound worker `SwarmCaller` to `concreteName`, split `teammateLaunch` into fail-closed `swarm-isolation` + `swarm-tools` taps, protected live `inherit` borrowers on `share` worktrees and preserved `inherit` helper worktree across model handoff, hardened per-tap `plugin/hooks.ts` validation, and derived `StallWatchdog` dedupe/cooldown from persisted `kind: 'stall'` entries.
+- **Round 3 -> Round 4**: Serialized worktree borrow vs. close with ref-counted `activeHelperAdds` + post-reservation Core snapshot, split `SwarmStore.withStateLock` (`swarm.json` only, independent of `plan.json` / `board.jsonl`), verified worker tool acceptance via `draft.onAccepted`, excluded archived channels from watchdog and stall append, and unified `isMemberCollaborating` across mentions, doorbells, watchdog, and status.
+- **Round 4 -> Round 5 (Converged: 0 Blocking)** & **Independent Entropy Audit (`tm-entropy-audit-kne3046a` vs. `tm-review-swarm-impl-x9zel7`)**: After 2 direct peer-debate rounds between the correctness reviewer and a dedicated entropy/over-defense auditor (`gpt-astra`), both agreed 100% on a clean Keep vs. Delete/Simplify prescription:
+  - Fixed worktree ownership boundary: `TeamPluginMembersPort.close()` now returns Core's authoritative `{ worktree: { path, branch, cleanupState } }` so Swarm's `handoff.ts` never probes the filesystem with `stat()`.
+  - Simplified Core: `LaunchRefreshGate` reuses `InFlightWork`, `team/plugin-port.ts` reuses `repoWorktree` and `toSubmissionResult` (removing unused `turnId` and dead `'appended'` branch), and `mcp/plugin-delegates.ts` makes `guard` required and drops duplicate result assertions.
+  - Stripped over-defense in Swarm: deleted blanket `EACCES` suppression / `mayHaveState` / `origin` patch, deleted nested `spawnErr` second-order compensation, unified `busyAliases` + `busyGroups` + `activeHelperAdds` into one `reservations` map, removed `restoreIfActive` and test-only root exports, restricted `board.jsonl` repair strictly to unterminated EOF lines, and shared one deep-frozen event snapshot per `emit()`.
+
+## Automated Verification Gates
+
+- `node common/scripts/install-run-rush.js build`: passed across all 13 monorepo packages.
+- `node common/scripts/install-run-rush.js lint`: passed across all 13 monorepo packages (ESLint including 700-line cap & no-sync-IO, Prettier, `.dependency-cruiser.cjs`, `knip`, and `withProviderImportBoundary` proving `@excitedjs/dreamux-plugin-swarm` compiles strictly against `@excitedjs/dreamux-types`).
+- `node common/scripts/install-run-rush.js typecheck:tests`: passed across all 13 monorepo packages.
+- `DREAMUX_SKIP_LIVE_CODEX=1 node common/scripts/install-run-rush.js test`: passed across all 13 monorepo packages, including new suites:
+  - `packages/dreamux/tests/plugin-platform-extensions.test.ts`
+  - `packages/dreamux/tests/external-swarm-plugin.test.ts`
+  - `packages/plugins/swarm/tests/swarm-plugin.test.ts`
+- `node .agents/scripts/check.mjs`: passed.
+- `node common/scripts/install-run-rush.js change -v --target-branch origin/next`: passed.

@@ -1,14 +1,15 @@
 import type {
   AgentRuntimeInterruptOutcome,
-  LaunchDraft,
   Team,
   TeamContainedRole,
+  TeamPluginMembersPort,
+  TeamPluginMessageInput,
+  TeamPluginSubmissionResult,
   TeamStateTeammateSummary,
   TeamSummary,
   TeammateStatus,
 } from '@excitedjs/dreamux-types';
 import { errorInfo, errorMessage } from '@excitedjs/dreamux-utils';
-import { AsyncSeriesHook } from 'tapable';
 import type { UnbuiltAgent } from '../agent/factory.js';
 
 import { ServerShuttingDownError } from '../../platform/errors.js';
@@ -20,7 +21,6 @@ import {
   collectShutdownFailure,
   throwShutdownFailures,
 } from '../../platform/shutdown-errors.js';
-import { launchDraftTaps } from '../../plugin/hooks.js';
 import { toSubmissionResult } from '../agent/admission.js';
 import {
   optionalLifecycleText,
@@ -48,13 +48,21 @@ import {
   WorkflowService,
   type WorkflowOps,
 } from '../workflow-service/index.js';
-import { TeamClosedError, isTeamUnavailable } from './errors.js';
+import { TeamClosedError } from './errors.js';
 import {
+  buildTeamLeaderAgent,
   createTeamLeaderAgentForTeam,
   openTeamLeader,
+  prepareTeamLeaderCompletion,
   teamLeaderOptions,
   type TeamLeaderCreationInput,
 } from './leader.js';
+import {
+  createTeamPluginHooks,
+  createTeamPluginMembersPort,
+  prepareLeaderInputForPlugins,
+  submitTeamLeaderFromPlugin,
+} from './plugin-port.js';
 import type { TeamRecordHandle, TeamRecordUpdate } from './store.js';
 import { teamSummary } from './team-summary.js';
 import {
@@ -152,6 +160,7 @@ export class TeamService implements Team {
   readonly name: string;
   readonly workspace: string;
   readonly hooks: Team['hooks'];
+  readonly members: TeamPluginMembersPort;
   /** The team's OWN members collection (bound to its Team id and workspace).
    * Its concrete class owns the lifecycle methods driven by the team; the PUBLIC
    * surface stays the narrow `teammates` admin ops — never expose internal verbs. */
@@ -194,12 +203,7 @@ export class TeamService implements Team {
     this.id = teamId;
     this.name = init.name;
     this.workspace = init.workspace.runtimeCwd;
-    this.hooks = Object.freeze({
-      leaderLaunch: launchDraftTaps(
-        new AsyncSeriesHook<[LaunchDraft]>(['draft'], 'leaderLaunch'),
-        deps.log,
-      ),
-    });
+    this.hooks = createTeamPluginHooks(deps.log);
     this.closed = new Promise<TeamClosedFact>((resolve) => {
       this.resolveClosed = resolve;
     });
@@ -228,6 +232,7 @@ export class TeamService implements Team {
     this.teammateCollection.events.on('state', (identity) =>
       this.publish(identity, 'teammate'),
     );
+    this.members = createTeamPluginMembersPort(this.teammateCollection);
     this.workflowService = new WorkflowService({
       dispatcherId: deps.dispatcherId,
       teamId,
@@ -816,7 +821,24 @@ export class TeamService implements Team {
   async submitInput(input: TeammateSubmitInput): Promise<TurnAdmission> {
     return this.admitTeam(async () => {
       await this.materializeWorktree();
-      const admission = await this.mustLeader().submitInput(input);
+      const prepared = await prepareLeaderInputForPlugins(
+        this.hooks,
+        input,
+        async () =>
+          this.isClosing() || this.mustRecord().status === 'closed'
+            ? null
+            : teamLeaderOptions(
+                this.leaderOptionDeps(),
+                this.mustLeader().current(),
+              ),
+      );
+      this.assertOpen();
+      const admission = await this.mustLeader().submitInput(
+        prepared.input,
+        prepared.prepareLaunch !== undefined
+          ? { prepareLaunch: prepared.prepareLaunch }
+          : undefined,
+      );
       if (
         admission.status === 'submitted' &&
         this.mustRecord().status === 'starting'
@@ -825,6 +847,20 @@ export class TeamService implements Team {
       }
       return admission;
     });
+  }
+
+  leaderBusy(): boolean {
+    return this.leader_?.hasActiveTurn() ?? false;
+  }
+
+  submitLeader(
+    input: TeamPluginMessageInput,
+  ): Promise<TeamPluginSubmissionResult> {
+    return submitTeamLeaderFromPlugin(
+      (task) => this.admit(task),
+      (submission) => this.submitInput(submission),
+      input,
+    );
   }
 
   /**
@@ -960,31 +996,28 @@ export class TeamService implements Team {
     return this.buildLeader(unbuilt);
   }
 
+  private leaderOptionDeps() {
+    return {
+      team: this,
+      workspace: this.mustRecord().worktree,
+      mcp: this.deps.mcp,
+      fence: this.deps.fence,
+    };
+  }
+
   private async buildLeader(unbuilt: UnbuiltAgent): Promise<AgentService> {
-    const leader = unbuilt.build(
-      await teamLeaderOptions(
-        {
-          team: this,
-          workspace: this.mustRecord().worktree,
-          mcp: this.deps.mcp,
-          fence: this.deps.fence,
-        },
-        unbuilt.identity,
-      ),
-    );
-    leader.events.on('session.title.changed', (title) => {
-      // Enqueue before returning to the runtime so receipt order is write order.
-      void this.updateRecord({ intent: title }).catch((error: unknown) => {
+    return buildTeamLeaderAgent({
+      unbuilt,
+      options: this.leaderOptionDeps(),
+      onTitleChanged: (title) => this.updateRecord({ intent: title }),
+      onState: (identity) => this.publish(identity, 'team_leader'),
+      logError: (error) => {
         this.deps.log.error(
           { team_id: this.id, error: errorMessage(error) },
           'failed to persist Team intent from session title',
         );
-      });
+      },
     });
-    leader.events.on('state', (identity) =>
-      this.publish(identity, 'team_leader'),
-    );
-    return leader;
   }
 
   /**
@@ -1082,41 +1115,13 @@ export class TeamService implements Team {
     };
   }
 
-  async prepareCompletion(
+  prepareCompletion(
     completion: PreparedCompletionFact,
   ): Promise<PreparedCompletionDelivery> {
-    let prepared: PreparedCompletionDelivery;
-    try {
-      prepared = await this.admitTeam(() =>
-        this.mustLeader().prepareCompletion(completion),
-      );
-    } catch (error) {
-      if (isTeamUnavailable(error)) return this.unsupportedCompletion();
-      throw error;
-    }
-    return Object.freeze({
-      submit: async () => {
-        try {
-          return await this.admitTeam(() => prepared.submit());
-        } catch (error) {
-          if (isTeamUnavailable(error))
-            return {
-              status: 'unsupported' as const,
-              reason: 'Team is closing or unavailable',
-            };
-          throw error;
-        }
-      },
-    });
-  }
-
-  private unsupportedCompletion(): PreparedCompletionDelivery {
-    const reason = 'Team is closing or unavailable';
-    return Object.freeze({
-      submit: async () => ({
-        status: 'unsupported' as const,
-        reason,
-      }),
-    });
+    return prepareTeamLeaderCompletion(
+      (task) => this.admitTeam(task),
+      () => this.mustLeader(),
+      completion,
+    );
   }
 }

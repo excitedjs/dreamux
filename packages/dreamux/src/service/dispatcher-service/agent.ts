@@ -25,7 +25,8 @@ import {
   bundledSharedSkillRoot,
   dispatcherDir,
 } from '../../platform/paths.js';
-import { composeLaunchDraft } from '../../plugin/hooks.js';
+import { composeDispatcherLaunchDraft } from '../../plugin/hooks.js';
+import { pluginMcpDelegates } from '../mcp/plugin-delegates.js';
 import type { AgentServiceFactory } from '../agent/factory.js';
 import {
   DISPATCHER_AGENT_NAME,
@@ -141,21 +142,31 @@ export class DispatcherAgent {
         source: 'dreamux-core',
       },
     ];
-    const draft = await composeLaunchDraft(this.opts.launch, builtinSkills);
+    const builtinDelegates = [
+      ...this.opts.channels.mcpDelegates(
+        { kind: 'dispatcher' },
+        this.opts.dispatcher.fence,
+      ),
+      createTeamMcpDelegate({ teams: this.opts.dispatcher.teams }),
+      createTeamMateMcpDelegate({
+        kind: 'dispatcher',
+        dispatcher: this.opts.dispatcher,
+      }),
+      createCronMcpDelegate(this.opts.dispatcher.scheduler),
+    ];
+    const draft = await composeDispatcherLaunchDraft(
+      this.opts.launch,
+      builtinSkills,
+      builtinDelegates.map((delegate) => delegate.name),
+    );
     return {
       mcp: {
         ...this.opts.mcp,
         delegates: [
-          ...this.opts.channels.mcpDelegates(
-            { kind: 'dispatcher' },
-            this.opts.dispatcher.fence,
+          ...builtinDelegates,
+          ...pluginMcpDelegates(draft.mcpServers, (operation) =>
+            this.opts.dispatcher.fence.admit(operation),
           ),
-          createTeamMcpDelegate({ teams: this.opts.dispatcher.teams }),
-          createTeamMateMcpDelegate({
-            kind: 'dispatcher',
-            dispatcher: this.opts.dispatcher,
-          }),
-          createCronMcpDelegate(this.opts.dispatcher.scheduler),
         ],
       },
       runtimeId: dispatcherRuntimeId(this.opts.id),

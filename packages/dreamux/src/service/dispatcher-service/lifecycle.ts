@@ -33,6 +33,7 @@ interface DispatcherLifecycleOptions {
   teams: TeamCollection;
   teammates: TeammateCollection;
   workflows: WorkflowService;
+  onStop?: (() => void) | undefined;
 }
 
 /**
@@ -91,6 +92,7 @@ export class DispatcherLifecycle {
     if (this.closing !== null) return this.closing;
     if (!this.opts.fence.isClosing()) {
       this.opts.fence.close();
+      this.opts.onStop?.();
       // Published before any awaited work runs, so a caller reaching this
       // dispatcher from any angle — an admitted Command, a construction
       // path's own `isClosing()` read, a second `close()` call — sees the

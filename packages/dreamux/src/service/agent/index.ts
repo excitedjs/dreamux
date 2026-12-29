@@ -1,4 +1,7 @@
-import type { DreamuxLogger, LaunchDraft } from '@excitedjs/dreamux-types';
+import type {
+  DreamuxLogger,
+  TeammateLaunchDraft,
+} from '@excitedjs/dreamux-types';
 import { EventEmitter } from 'node:events';
 import type { AsyncSeriesHook } from 'tapable';
 import type { WorkAdmission } from '../../platform/work-fence.js';
@@ -17,7 +20,6 @@ import {
   collectShutdownFailure,
   throwShutdownFailures,
 } from '../../platform/shutdown-errors.js';
-import { composeLaunchDraft } from '../../plugin/hooks.js';
 import type { CompletionOwner } from '../completion-router/index.js';
 import {
   AGENT_TASK_SOURCE,
@@ -32,7 +34,6 @@ import { readAgentActivity } from './activity.js';
 import { toSubmissionResult } from './admission.js';
 import { teamMateNotFound } from './errors.js';
 import type { AgentServiceFactory, UnbuiltAgent } from './factory.js';
-import { createTeamMateMcpDelegate } from './mcp.js';
 import type { TeamMateMessagingOwner } from './member-mcp.js';
 import {
   hasWorktreeToReclaim,
@@ -52,7 +53,6 @@ import {
   type AgentEntitySpawnResult,
 } from './identity.js';
 import { matchesRecordQuery, toRecordRow, toStatus } from './records.js';
-import { childAgentRuntimeId } from './runtime-id.js';
 import type {
   CreateLockedTeammateOptions,
   LockedTeammate,
@@ -61,7 +61,7 @@ import type {
 } from './service-types.js';
 import { AgentService } from './service.js';
 import { AgentEntityCollectionStore, type AgentNameRegistry } from './store.js';
-import { teammateSystemPromptOptions } from './system-prompt.js';
+import { buildTeammateServiceOptions } from './launch-options.js';
 import type {
   CloseTeamMateInput,
   SendTeamMateInput,
@@ -107,7 +107,7 @@ export interface TeammateCollectionOptions {
    * every owner already supplies one, dispatcher-root or Team-scoped.
    */
   teammateLaunch: AsyncSeriesHook<
-    [LaunchDraft, Readonly<{ teamId: string | null }>]
+    [TeammateLaunchDraft, Readonly<{ teamId: string | null; name: string }>]
   >;
   log: DreamuxLogger;
 }
@@ -241,9 +241,16 @@ export class TeammateCollection implements TeammateOps {
     input: SendTeamMateInput,
   ): Promise<AgentEntitySendResult> {
     const resolved = await this.resolveEntity(input.name);
-    return resolved instanceof AgentService
-      ? this.sendResolved(resolved, input)
-      : this.sendReopened(resolved, input);
+    if (resolved instanceof AgentService) {
+      return this.sendResolved(resolved, input);
+    }
+    if (input.activeOnly === true) {
+      return {
+        teammate: toStatus(resolved.identity, null),
+        status: 'stopped',
+      };
+    }
+    return this.sendReopened(resolved, input);
   }
 
   /**
@@ -308,6 +315,7 @@ export class TeammateCollection implements TeammateOps {
       ...(input.reminder !== undefined ? { reminder: input.reminder } : {}),
       intent: input.intent,
       ...(input.attrs !== undefined ? { attrs: input.attrs } : {}),
+      ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
       completionRecipient: this.opts.completionOwner.completionRecipient(),
     });
     // Cached only now: a reopen that failed leaves nothing behind, so a
@@ -332,13 +340,20 @@ export class TeammateCollection implements TeammateOps {
   ): Promise<AgentEntityCloseResult> {
     const name = validateAgentEntityName(input.name);
     const note = requireLifecycleText(input.note, 'TeamMate close note');
+    if (input.ifIdle === true && this.isMemberBusy(name)) {
+      throw new Error(`TeamMate ${JSON.stringify(name)} is busy`);
+    }
     // One record read decides, so a close that lost the race to a concurrent
     // one reads the committed record here and answers from it: closing what is
     // already history constructs nothing.
     const resolved = await this.resolveEntity(name);
-    return resolved instanceof AgentService
-      ? resolved.close({ note })
-      : { teammate: toStatus(resolved.identity, null) };
+    if (resolved instanceof AgentService) {
+      if (input.ifIdle === true && resolved.hasActiveTurn()) {
+        throw new Error(`TeamMate ${JSON.stringify(name)} is busy`);
+      }
+      return resolved.close({ note });
+    }
+    return { teammate: toStatus(resolved.identity, null) };
   }
 
   /** Occupied member directories include closed and unreadable identities. */
@@ -472,6 +487,15 @@ export class TeammateCollection implements TeammateOps {
   /** Narrow containment query; callers invoke entity capabilities themselves. */
   materializedEntities(): readonly AgentService[] {
     return [...this.entities.values()].filter((entity) => !entity.isRetired());
+  }
+
+  /** Authoritative Core activity fact for one member by concrete name. */
+  isMemberBusy(name: string): boolean {
+    return (
+      this.reopening.has(name) ||
+      this.materializations.has(name) ||
+      (this.liveEntity(name)?.hasActiveTurn() ?? false)
+    );
   }
 
   /**
@@ -722,6 +746,22 @@ export class TeammateCollection implements TeammateOps {
         role: 'teammate',
       });
       this.events.emit('state', unbuilt.identity);
+      if (input.onCreated !== undefined) {
+        try {
+          await input.onCreated(unbuilt.identity.name);
+        } catch (error) {
+          try {
+            const closed = await unbuilt.close('TeamMate creation failed');
+            this.events.emit('state', closed);
+          } catch (closeError) {
+            throw new AggregateError(
+              [error, closeError],
+              `TeamMate ${JSON.stringify(name)} onCreated failed and cleanup close failed`,
+            );
+          }
+          throw error;
+        }
+      }
       const entity = unbuilt.build(
         await this.teammateOptions(unbuilt.identity, ordinary, options),
       );
@@ -802,47 +842,22 @@ export class TeammateCollection implements TeammateOps {
    * membership sentence, landing just before `identity_prompt` (see
    * {@link teammateSystemPromptOptions}).
    */
-  private async teammateOptions(
+  private teammateOptions(
     identity: AgentEntityIdentity,
     ordinary: boolean,
     options: CreateLockedTeammateOptions,
   ): Promise<Omit<TeammateServiceOptions, 'role'>> {
-    const draft = await composeLaunchDraft(
-      this.opts.teammateLaunch,
-      identity.skill_sources,
-      { teamId: this.teamScope },
-    );
-    const systemPrompt = teammateSystemPromptOptions(
+    return buildTeammateServiceOptions({
       identity,
-      options.systemPromptAppend,
-      draft.instructions,
-      ordinary ? this.opts.messagingOwner.memberOwner() : undefined,
-    );
-    return {
-      runtimeId: childAgentRuntimeId(identity),
-      // Every Agent a TeammateCollection owns is a TeamMate, Team-scoped or
-      // not; the value comes from being this owner, never from the record.
-      loggerFields: { teammate: identity.name },
-      skillSources: [...identity.skill_sources, ...draft.skillSources],
-      outputSchema: options.outputSchema,
-      ...(ordinary
-        ? {
-            nativeResultRecipient:
-              this.opts.completionOwner.completionRecipient(),
-            mcp: {
-              ...this.opts.mcp,
-              delegates: [
-                createTeamMateMcpDelegate({
-                  kind: 'member',
-                  name: identity.name,
-                  owner: this.opts.messagingOwner,
-                }),
-              ],
-            },
-          }
-        : {}),
-      ...(systemPrompt ?? {}),
-    };
+      teamScope: this.teamScope,
+      ordinary,
+      options,
+      teammateLaunch: this.opts.teammateLaunch,
+      messagingOwner: this.opts.messagingOwner,
+      completionOwner: this.opts.completionOwner,
+      mcp: this.opts.mcp,
+      fence: this.opts.fence,
+    });
   }
 
   /**

@@ -15,7 +15,7 @@ import {
   runMcpServer,
   type McpToolDefinition,
 } from '../src/mcp/server.js';
-import { validateMcpToolCatalog } from '../src/service/mcp/catalog.js';
+import { validateMcpToolCatalog } from '../src/mcp/catalog.js';
 import { createTeamMcpDelegate } from '../src/service/team/mcp.js';
 import { createTeamMateMcpDelegate } from '../src/service/agent/mcp.js';
 import {

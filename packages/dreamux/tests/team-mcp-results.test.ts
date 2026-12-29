@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { runMcpServer } from '../src/mcp/server.js';
 import { isPlainObject } from '../src/platform/json-value.js';
-import { validateMcpToolCatalog } from '../src/service/mcp/catalog.js';
+import { validateMcpToolCatalog } from '../src/mcp/catalog.js';
 import { TEAM_DISPATCH_SUCCESS_REMINDER } from '../src/service/mcp/dispatch-reminders.js';
 import { quoteModelValue } from '@excitedjs/dreamux-utils';
 import { createLeaderTeamMcpDelegate } from '../src/service/team/leader-mcp.js';

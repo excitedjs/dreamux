@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Implement runtime-neutral plugin platform extensions in Core: foundation MCP catalog validation (`src/mcp/catalog.ts`), plugin MCP delegate wiring (`src/service/mcp/plugin-delegates.ts`), atomic per-tap launch draft validation with `onAccepted`, session-preserving TeamLeader launch refresh (`LaunchRefreshGate` + `RuntimeGeneration.recycleForLaunchRefresh`), `suppressDefaultMemberChannel` isolation for plugin-managed TeamMates, controlled `Team` plugin ports, and `Dispatcher.hooks.stop`.",
+      "type": "minor",
+      "packageName": "@excitedjs/dreamux"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux"
+}

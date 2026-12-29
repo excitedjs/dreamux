@@ -35,9 +35,11 @@ host.hooks.dispatcher            after a DispatcherService is constructed
    ├─ launch                     each Dispatcher Agent construction
    ├─ teammateLaunch             each ordinary TeamMate's Agent construction
    ├─ createTeam                 each non-replay `team.create` request, before the Team is built
-   └─ team                       after a TeamService is constructed (create and rebuild)
-      └─ team.hooks
-         └─ leaderLaunch         each TeamLeader Agent construction
+   ├─ team                       after a TeamService is constructed (create and rebuild)
+   │  └─ team.hooks
+   │     ├─ leaderLaunch         each TeamLeader Agent construction (and session-preserving refresh)
+   │     └─ leaderInput          each TeamLeader input submission (`appendInstructions`, `refreshLaunch`)
+   └─ stop                       synchronously once when DispatcherLifecycle.close() closes admission
 host.hooks.plugin.for(name)      once, with plugin <name>'s api, at the end of loading
 ```
 
@@ -45,10 +47,12 @@ host.hooks.plugin.for(name)      once, with plugin <name>'s api, at the end of l
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `host.hooks.dispatcher`           | `Dispatchers.get` (`/packages/dreamux/src/service/dispatchers/index.ts`), after the service is cached                                                                     | once per Dispatcher object, including a disabled Dispatcher a Command materializes                                                                                                                                                                                                           | again for the cached object                                                                                                           |
 | `dispatcher.hooks.launch`         | `DispatcherAgent.build()` (`/packages/dreamux/src/service/dispatcher-service/agent.ts`)                                                                                   | each Dispatcher input-source start                                                                                                                                                                                                                                                           | a runtime process restart inside the same Agent                                                                                       |
-| `dispatcher.hooks.teammateLaunch` | `TeammateCollection.teammateOptions`, run from `createFreshEntity` and from a closed TeamMate's reopen (`/packages/dreamux/src/service/agent/index.ts`) | each construction of any ordinary TeamMate's Agent — Dispatcher-spawned, a Team member, or a Workflow agent, since a Workflow agent's `createLocked` is the same collection path as an ordinary spawn; `context.teamId` is that TeamMate's owning Team id, `null` for a dispatcher-owned one | the Dispatcher's own Agent or a Team's leader (see `launch` / `leaderLaunch`); a runtime process restart inside the same AgentService |
+| `dispatcher.hooks.teammateLaunch` | `TeammateCollection.teammateOptions`, run from `createFreshEntity` and from a closed TeamMate's reopen (`/packages/dreamux/src/service/agent/index.ts`) | each construction of any ordinary TeamMate's Agent — Dispatcher-spawned, a Team member, or a Workflow agent, since a Workflow agent's `createLocked` is the same collection path as an ordinary spawn; `context` carries `{ teamId, name }` (`teamId` is `null` for a dispatcher-owned one), and `TeammateLaunchDraft` also supports `suppressDefaultMemberChannel` | the Dispatcher's own Agent or a Team's leader (see `launch` / `leaderLaunch`); a runtime process restart inside the same AgentService |
 | `dispatcher.hooks.createTeam`     | `TeamCollection.createFromRequest` (`/packages/dreamux/src/service/team/index.ts`)                                                                                        | once per `team.create` request that is not a replay of an already-accepted one, after the replay check and before the Team's repo/skill-source translation and construction; an `AsyncSeriesWaterfallHook`, so each tap returns the value the next tap (and finally the translation) sees    | `rebuild`; a replayed `request_id` (decided against `payloadHash` alone, before this hook runs)                                       |
 | `dispatcher.hooks.team`           | `TeamService` `createNew` and `rebuild` (`/packages/dreamux/src/service/team/service.ts`), by calling the actual `dispatcherHooks.team` object                                                 | create (before the Team record is written) and rebuild; `ctx.origin` says which                                                                                                                                                                                                              | a replayed `request_id` (never reaches `createNew`)                                                                                   |
-| `team.hooks.leaderLaunch`         | `teamLeaderOptions`, reached through `TeamService.buildLeader` after identity preparation (`/packages/dreamux/src/service/team/leader.ts`)                                                                                          | `TeamService.createNew` and `.rebuild`, each exactly once — the Team holds the same leader for its whole life once either succeeds, so there is no separate lazy-materialization case                                                                                                                                                                   | a runtime process restart inside the same AgentService; creation-failure cleanup (the leader, if one exists, is simply closed — nothing is adopted or rebuilt to close it)                                                                                |
+| `dispatcher.hooks.stop`           | `DispatcherLifecycle.close()` (`/packages/dreamux/src/service/dispatcher-service/lifecycle.ts`), synchronously right when the work fence closes                           | once per Dispatcher shutdown so plugins can stop timers and background tasks without blocking teardown                                                                                                                                                                                       | more than once per Dispatcher                                                                                                         |
+| `team.hooks.leaderLaunch`         | `teamLeaderOptions`, reached through `TeamService.buildLeader` and session-preserving refresh (`/packages/dreamux/src/service/team/leader.ts`)                            | `TeamService.createNew`, `.rebuild`, and when `leaderInput` sets `refreshLaunch = true` (recycling the live runtime while preserving `session_id` after active turns settle); draft is `TeamLeaderLaunchDraft` carrying `leaderName`                                                          | a degraded runtime restart inside the same AgentService; creation-failure cleanup                                                     |
+| `team.hooks.leaderInput`          | `prepareLeaderInputForPlugins` inside `TeamService.submitInput` (`/packages/dreamux/src/service/team/plugin-port.ts`)                                                     | every admitted TeamLeader input submission; taps may append per-turn instructions (`appendInstructions`) and/or set `refreshLaunch = true` to trigger a session-preserving launch refresh                                                                                                    | non-leader submissions                                                                                                                |
 
 `dispatcher.hooks.createTeam` hands a tap the caller's own wire-shaped
 `TeamCreateParams` (`TeamCreateCommand` without `request_id`, since replay
@@ -76,9 +80,21 @@ Dispatcher (`dispatcher` + `shared`) and a TeamLeader (`team-leader` + `shared`
 
 Semantics that follow from the sites:
 
-- Launch hooks run at Agent construction, not at runtime process restart. A
-  file a tap reads takes effect at the next construction: the next Dispatcher
-  start for the Dispatcher, the next TeamLeader construction for a Team.
+- Launch hooks run at Agent construction (and, for `leaderLaunch`, when a
+  `leaderInput` tap sets `refreshLaunch = true` to trigger a session-preserving
+  launch refresh inside `AgentService` via `LaunchRefreshGate` and
+  `RuntimeGeneration.recycleForLaunchRefresh`), not at degraded runtime process
+  restart. Every `LaunchDraft` carries `instructions`, `skillSources`,
+  `mcpServers` (`PluginMcpServer[]`, validated atomically per tap via
+  foundation `mcp/catalog.ts` against built-in and earlier plugin server names
+  and wired through `service/mcp/plugin-delegates.ts` into `McpLeaseRegistry`),
+  and an optional `onAccepted` callback invoked only when that tap's draft
+  actually passes validation and merges.
+- `Team` also exposes a controlled plugin orchestration surface: `members`
+  (`list` with authoritative Core `busy`, `runtimes`, `spawn` with `onCreated`,
+  `send` with `activeOnly`, `close` with `{ ifIdle }`), `leaderBusy()`,
+  `submitLeader()`, and `closed: Promise<unknown>` (which resolves once
+  dissolve/abandonment teardown finishes).
 - `dispatcher.hooks.team` fires before the Team record is written. When the
   name is taken, the caller discards that object and retries with another
   name. The contract therefore says a `team` tap only taps the Team's own

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Extend the runtime-neutral plugin contract with plugin MCP server injection (`McpToolDescriptor`, `PluginMcpServer`, `LaunchDraft.mcpServers`, `onAccepted`), launch identity (`TeamLeaderLaunchDraft.leaderName`, `teammateLaunch` `{ teamId, name }`), `TeammateLaunchDraft.suppressDefaultMemberChannel`, inbound `Team.hooks.leaderInput` (`appendInstructions`, `refreshLaunch`), controlled `Team` member/leader ports (`members`, `leaderBusy()`, `submitLeader()`, `closed`), and `Dispatcher.hooks.stop`.",
+      "type": "minor",
+      "packageName": "@excitedjs/dreamux-types"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux-types"
+}

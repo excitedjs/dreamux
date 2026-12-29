@@ -39,7 +39,11 @@ import {
   toSubmissionResult,
   type AdmissionLedger,
 } from './admission.js';
-import { buildCompletionTurnText } from './completion-renderer.js';
+import {
+  buildCompletionTurnText,
+  completionInputNotice,
+  unsupportedPreparedCompletion,
+} from './completion-renderer.js';
 import {
   hasWorktreeToReclaim,
   requireLifecycleText,
@@ -69,6 +73,7 @@ import {
 import { renderSubmission, type TeammateSubmitInput } from './submission.js';
 import {
   asError,
+  LaunchRefreshGate,
   TurnTracker,
   type TurnAdmission,
   type TurnOutcome,
@@ -103,7 +108,11 @@ export class AgentService {
   /** Retain the first unobserved report rejection until convergence, bounded to one. */
   private reportFailure: Error | null = null;
   private readonly nativeResultRecipient: CompletionInitiator | undefined;
+  private readonly suppressRequestedCompletion: boolean;
   private lockToken: object | null = null;
+  private readonly refreshGate = new LaunchRefreshGate();
+  /** Aborted synchronously when host stop or close begins so idle waits never strand shutdown. */
+  private stopAbort = new AbortController();
   /**
    * The host stop converging what this entity already accepted.
    *
@@ -147,6 +156,8 @@ export class AgentService {
     );
     this.role = options.role;
     this.nativeResultRecipient = options.nativeResultRecipient;
+    this.suppressRequestedCompletion =
+      options.suppressRequestedCompletion === true;
     this.closed = new Promise<TeammateClosedFact>((resolve) => {
       this.resolveClosed = resolve;
     });
@@ -165,6 +176,11 @@ export class AgentService {
 
   current(): AgentEntityIdentity {
     return this.state.current();
+  }
+
+  /** Authoritative Core activity fact: active admitted turn or start in flight. */
+  hasActiveTurn(): boolean {
+    return this.turns.hasUnsettled() || this.runtimeGeneration.isStarting();
   }
 
   /**
@@ -244,10 +260,18 @@ export class AgentService {
    * no caller-selected mode, because there is no per-source behavior left to
    * select.
    */
-  async submitInput(input: TeammateSubmitInput): Promise<TurnAdmission> {
+  async submitInput(
+    input: TeammateSubmitInput,
+    options?: {
+      prepareLaunch?: () => Promise<Omit<
+        TeammateServiceOptions,
+        'role'
+      > | null>;
+    },
+  ): Promise<TurnAdmission> {
     const leave = this.enterOrdinaryMutation('submission');
     try {
-      return await this.submitAdmitted(input, { wake: true });
+      return await this.submitAdmitted(input, { wake: true, ...options });
     } finally {
       leave();
     }
@@ -271,7 +295,13 @@ export class AgentService {
    */
   private submitAdmitted(
     input: TeammateSubmitInput,
-    options: { wake: boolean },
+    options: {
+      wake: boolean;
+      prepareLaunch?: () => Promise<Omit<
+        TeammateServiceOptions,
+        'role'
+      > | null>;
+    },
   ): Promise<TurnAdmission> {
     // Rendering is validated before the key is reserved: an unsafe source or
     // attribute name is a defect in the calling path, and it must not consume a
@@ -284,7 +314,12 @@ export class AgentService {
       // gets here, because the original already announced itself.
       this.projectInput(input);
       try {
-        const admission = await this.admitToRuntime(input, text, options.wake);
+        const admission = await this.admitToRuntime(
+          input,
+          text,
+          options.wake,
+          options.prepareLaunch,
+        );
         // Only a `submitted` admission produces a turn, and only a turn's
         // runtime ever reports a native end. Every other outcome would leave
         // the surface this input just opened waiting forever, so Core ends it
@@ -303,24 +338,59 @@ export class AgentService {
     input: TeammateSubmitInput,
     text: string,
     wake: boolean,
+    prepareLaunch?: () => Promise<Omit<TeammateServiceOptions, 'role'> | null>,
   ): Promise<TurnAdmission> {
-    let runtime = await this.ensureRuntimeStarted(wake);
-    if (runtime === null) return { status: 'stopped' };
-    // Inside the admission closure, so a deduplicated repeat neither
-    // rewrites the recovery subject nor submits a second turn. Every
-    // `TeammateSubmitInput` producer reads `intent` through a non-blank-string
-    // reader, so a defined value here is never empty.
-    if (input.intent !== undefined) {
-      await this.state.update({ intent: input.intent });
-      runtime = await this.ensureRuntimeStarted(wake);
-      if (runtime === null) return { status: 'stopped' };
+    let leavePreSubmit: (() => void) | null;
+    if (prepareLaunch !== undefined) {
+      leavePreSubmit = await this.performLaunchRefresh(prepareLaunch);
+      if (leavePreSubmit === null) return { status: 'stopped' };
+    } else {
+      leavePreSubmit = await this.refreshGate.acquirePreSubmit();
     }
-    return this.submitRuntimeTurn(
-      // The source says why this turn exists; the trigger says it in the
-      // runtime's vocabulary.
-      () => runtime.submit({ text, trigger: triggerForSource(input.source) }),
-      input.completionRecipient ?? null,
-    );
+    let submission: Promise<TurnAdmission>;
+    try {
+      let runtime = await this.ensureRuntimeStarted(wake);
+      if (runtime === null) return { status: 'stopped' };
+      if (input.intent !== undefined) {
+        await this.state.update({ intent: input.intent });
+        runtime = await this.ensureRuntimeStarted(wake);
+        if (runtime === null) return { status: 'stopped' };
+      }
+      const recipient = this.suppressRequestedCompletion
+        ? null
+        : (input.completionRecipient ?? null);
+      submission = this.submitRuntimeTurn(
+        () => runtime.submit({ text, trigger: triggerForSource(input.source) }),
+        recipient,
+      );
+    } finally {
+      leavePreSubmit();
+    }
+    return submission;
+  }
+
+  private performLaunchRefresh(
+    prepareLaunch: () => Promise<Omit<TeammateServiceOptions, 'role'> | null>,
+  ): Promise<(() => void) | null> {
+    const isActive = () => this.phase === 'active' && this.hostStop === null;
+    return this.refreshGate.runRefresh({
+      turns: this.turns,
+      signal: () => this.stopAbort.signal,
+      isActive,
+      performSwap: async () => {
+        const nextOptions = await prepareLaunch();
+        if (nextOptions === null || !isActive()) return false;
+        try {
+          await this.runtimeGeneration.recycleForLaunchRefresh(nextOptions);
+        } catch (error) {
+          if (error instanceof RuntimeTerminationUnproven) {
+            this.phase = 'closing';
+          }
+          throw error;
+        }
+        return true;
+      },
+    });
   }
 
   private submitRuntimeTurn(
@@ -488,12 +558,7 @@ export class AgentService {
       // that prose back apart.
       return Object.freeze({
         submit: () =>
-          this.submitCompletionInput(
-            body,
-            completion.kind === 'teammate'
-              ? { kind: 'teammate_completion', producer: completion.source }
-              : { kind: 'workflow_completion' },
-          ),
+          this.submitCompletionInput(body, completionInputNotice(completion)),
       });
     } finally {
       leave();
@@ -539,20 +604,16 @@ export class AgentService {
       .then(() => this.convergeRuntimeWork())
       .finally(() => {
         this.hostStop = null;
+        if (this.phase === 'active') this.stopAbort = new AbortController();
       });
     this.hostStop = task;
     return task;
   }
 
   private async convergeRuntimeWork(): Promise<void> {
-    // A lock is not consulted: an entity a Workflow still holds would
-    // otherwise keep a live native runtime past process exit, and the
-    // Workflow owner has already been stopped by the same sweep.
-    //
-    // A native stop that fails does not skip the convergence behind it: an
-    // admission that was in flight when the fence went up must still attach
-    // while `hostStop` is set, or its turn would settle later with the fence
-    // gone and report a stop nobody is left to read.
+    // Cancel any refresh waiting on idle turns immediately so a failed runtime
+    // stop cannot strand `ordinaryMutations.drain()` ahead of `convergeRetained()`.
+    this.stopAbort.abort();
     const failures: unknown[] = [];
     await collectShutdownFailure(failures, () =>
       this.runtimeGeneration.stopRuntime(),
@@ -854,12 +915,4 @@ export class AgentService {
       throw new Error(`stale lock for ${agentRoleNoun(this.role, this.name)}`);
     }
   }
-}
-
-function unsupportedPreparedCompletion(
-  reason: string,
-): PreparedCompletionDelivery {
-  return Object.freeze({
-    submit: async () => ({ status: 'unsupported' as const, reason }),
-  });
 }

@@ -33,7 +33,7 @@ import type {
 } from '@excitedjs/dreamux-types';
 import { describe, expect, it } from 'vitest';
 
-import { validateMcpToolCatalog } from '../src/service/mcp/catalog.js';
+import { validateMcpToolCatalog } from '../src/mcp/catalog.js';
 import { createChannelMcpDelegate } from '../src/service/channel-service/mcp-delegate.js';
 import {
   DREAMUX_MCP_LEASE_ENV,
