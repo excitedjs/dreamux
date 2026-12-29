@@ -8,9 +8,9 @@ description: "Guide TeamMate delegation and follow-up work. Consult when needed 
 TeamMates are Dreamux's durable collaboration mechanism: independent agents with
 their own runtimes and context, resumable conversations, and standing identities.
 Members of this Team share the Team workspace by default, can each get an
-isolated git worktree instead, and can use different models for complementary
-perspectives. These capabilities make TeamMates a
-better fit for team collaboration than native subagents.
+isolated git worktree or work in another repository instead, and can use
+different models for complementary perspectives. These capabilities make
+TeamMates a better fit for team collaboration than native subagents.
 
 Use TeamMates proactively whenever delegation can save time or improve quality.
 For example, a member can investigate one cause while you trace another, or
@@ -45,14 +45,26 @@ builds, Git operations, or overlapping directories), spawn them with
 receipt gives you the path and branch. Sequence handoffs when edits depend on
 one another. These assignments belong in the turn's task prompt.
 
-Without `path`, Dreamux uses the Team's source repository or finds the
-repository containing the Team directory. For a new branch it resolves
-`base_ref` in the Team directory. The default is the Team's committed `HEAD`,
-so uncommitted edits stay behind. For example, `base_ref: "HEAD~1"` starts
-one commit back on the Team's history. An existing branch ignores `base_ref`.
-Pass `path` to select a source explicitly, including when the Team directory
-is outside Git. Use `repo: { mode: "reuse-cwd", path }` to work directly in an
-existing directory.
+When work spans another repository — inspecting a dependency or sibling
+repository, debugging cross-repo behavior, or making coordinated changes —
+proactively pass `repo` with an absolute `path` to spawn a dedicated TeamMate
+in that repository rather than reaching across directories from the Team
+workspace. Use `repo: { mode: "managed", path }` when that member needs an
+isolated worktree and branch for edits, builds, or branch/commit changes
+without dirtying the source checkout; use `repo: { mode: "reuse-cwd", path }`
+for read-only investigation, inspecting uncommitted changes in an existing
+checkout, or working directly in that checkout. Running with the target
+repository as its working directory lets the runtime discover project
+instructions and skills available in that checkout, and keeps Git context and
+follow-up `send` turns grounded in that repository.
+
+Under `mode: "managed"` without `path`, Dreamux uses the Team's source
+repository or finds the repository containing the Team directory. For a new
+branch it resolves `base_ref` in the Team directory. The default is the Team's
+committed `HEAD`, so uncommitted edits stay behind. For example,
+`base_ref: "HEAD~1"` starts one commit back on the Team's history. An existing
+branch ignores `base_ref`. Pass `path` to select a source explicitly, including
+when targeting another repository or when the Team directory is outside Git.
 
 ## Choose Identity for the Member's Whole Life
 
@@ -85,9 +97,9 @@ is needed.
 ## TeamMate Tools
 
 The `teammate` MCP server manages this Team's members. `spawn` without `repo`
-inherits the shared workspace; with `repo` it selects another directory or
-creates the member's own managed worktree. Tool schemas describe accepted
-parameters and result fields.
+inherits the shared workspace; with `repo` it targets another repository or
+directory, or creates the member's own managed worktree. Tool schemas describe
+accepted parameters and result fields.
 
 | Tool | Use |
 | --- | --- |

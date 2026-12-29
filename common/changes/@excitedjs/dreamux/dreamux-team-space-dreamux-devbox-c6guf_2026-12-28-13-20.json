@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Guide TeamLeaders to pass repo on teammate.spawn for cross-repository collaboration, update the TeamLeader launch prompt capability summary, and clarify repo descriptions on teammate.spawn.",
+      "type": "patch",
+      "packageName": "@excitedjs/dreamux"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux",
+  "email": "053700@gmail.com"
+}
