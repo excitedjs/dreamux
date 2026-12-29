@@ -26,7 +26,12 @@ const execFileAsync = promisify(execFile);
 const tempDirs: string[] = [];
 afterEach(async () => {
   for (const dir of tempDirs.splice(0).reverse()) {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 });
 
@@ -441,20 +446,29 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     expect(Object.isFrozen(firstBoardEvent.entry)).toBe(true);
     sub.unsubscribe();
 
-    // 9. Dissolving the Team stops everything and cleans up `workspace: 'share'` managed worktrees!
+    // 9. Dissolving the Team stops everything and cleans up ALL `workspace: 'share'` managed worktrees!
     const dissolve = await fixture.teams.dissolve(created.team_name, {
       note: 'Swarm finished',
       force: true,
     });
     expect(dissolve.accepted).toBe(true);
-    // Wait for async dissolve worktree reclamation to complete.
-    for (let i = 0; i < 40; i += 1) {
-      if (!(await exists(addedList[0]!.workspace_path))) break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    // Wait for async dissolve worktree reclamation across EVERY member checkout
+    // before `afterEach` removes the temp workspace (prevents Windows EBUSY).
+    const managedPaths = [
+      addedList[0]!.workspace_path,
+      addedList[1]!.workspace_path,
+      coder2Replacement.context.cwd,
+    ];
+    for (let i = 0; i < 100; i += 1) {
+      const remaining = await Promise.all(managedPaths.map((p) => exists(p)));
+      if (remaining.every((present) => !present)) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    expect(await exists(addedList[0]!.workspace_path)).toBe(false);
+    for (const p of managedPaths) {
+      expect(await exists(p)).toBe(false);
+    }
     await mkdir(join(stateDir, 'checked'), { recursive: true });
-  });
+  }, 20_000);
 
   it('fails closed on worker isolation AND rejects add loudly when another plugin collides on MCP name "swarm" (Round 2 B3 + Round 3 I1)', async () => {
     const repoDir = await createGitRepo();
