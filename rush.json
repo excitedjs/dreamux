@@ -97,7 +97,7 @@
     {
       "packageName": "@excitedjs/dreamux-plugin-swarm",
       "projectFolder": "packages/plugins/swarm",
-      "shouldPublish": false
+      "shouldPublish": true
     }
   ]
 }

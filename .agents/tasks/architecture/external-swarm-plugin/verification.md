@@ -8,7 +8,7 @@
   - Termination proof on launch refresh stop failure (never reusing a stripped-lease runtime).
   - `TeammateLaunchDraft.suppressDefaultMemberChannel` suppressing built-in `teammate` MCP tools, native reporting, and requested completion pushback across both initial spawn and post-restart reopen without mutating `identity.json`.
   - Pure `validateMcpToolCatalog` moved to foundation `packages/dreamux/src/mcp/catalog.ts` so `plugin/hooks.ts` validates plugin MCP servers atomically per tap before merging.
-  - External `@excitedjs/dreamux-plugin-swarm` registered with `shouldPublish: false` and referenced only in `packages/dreamux/package.json` `devDependencies` for E2E verification.
+  - External `@excitedjs/dreamux-plugin-swarm` bootstrapped on npm (`0.0.0-bootstrap.0`) with OIDC trusted publishing configured, enabled with `shouldPublish: true` in `rush.json` (initial `minor` change file from `0.0.0`), and referenced only in `packages/dreamux/package.json` `devDependencies` for E2E verification.
 
 ## Independent Implementation Reviews (Rounds 1–5)
 

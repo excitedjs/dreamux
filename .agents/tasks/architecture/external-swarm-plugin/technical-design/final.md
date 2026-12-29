@@ -62,7 +62,7 @@ Zero Swarm-specific nouns, paths, or special cases enter Core or `@excitedjs/dre
 ## 2. External Swarm Plugin (`packages/plugins/swarm`, `@excitedjs/dreamux-plugin-swarm`)
 
 - Compiles strictly against `@excitedjs/dreamux-types` only (zero `@excitedjs/dreamux` import).
-- Registered in `rush.json` with `shouldPublish: false`; listed ONLY in `packages/dreamux/package.json` `devDependencies` for real end-to-end integration tests (zero runtime dependency in `@excitedjs/dreamux`, zero risk to npm beta publishing).
+- Registered in `rush.json` with `shouldPublish: true` (OIDC trusted-publisher bootstrapped on npm); listed ONLY in `packages/dreamux/package.json` `devDependencies` for real end-to-end integration tests (operators install and enable `npm:@excitedjs/dreamux-plugin-swarm` on demand).
 - **One tap per Dispatcher** (`dispatcher.hooks.teammateLaunch` split into independent `swarm-isolation` and `swarm-tools` taps, `dispatcher.hooks.team`, `dispatcher.hooks.stop`): per-Team `TeamSwarm` instances live in a `Map<string, TeamSwarm>`, initialized lazily on `swarm it` (and restoring watchdog on Team rebuild inside `handleLeaderLaunch` when `swarm.json` is active), and evicted on `team.closed` / stopped synchronously on `dispatcher.hooks.stop`.
 - **Single-source-of-truth storage** under `<stateDir>/<dispatcherId>/<teamId>/`:
   - `board.jsonl`: append-only NDJSON, authoritative source of monotonic `seq` (truncates/repairs only an unterminated trailing EOF line on recovery while failing loudly on corrupted newline-terminated lines; `lastPostSeq`/`lastPostAt`/`[done]`/watchdog dedupe & cooldown derived directly from board entries).

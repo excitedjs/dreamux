@@ -1,6 +1,6 @@
 {
   "name": "@excitedjs/dreamux-plugin-swarm",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "External Dreamux Swarm plugin: dynamic 'swarm it' activation, shared append-only board with @mentions and channels, worker-scoped isolation and recursive helpers, plan tracking, and a zero-token stall watchdog.",
   "license": "MIT",
   "repository": {

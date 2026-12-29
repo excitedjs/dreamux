@@ -39,7 +39,7 @@
 
 1. **Pure external plugin packaging**:
    - Compiles against `@excitedjs/dreamux-types` only (never imports `@excitedjs/dreamux`).
-   - Kept unpublished (`shouldPublish: false` in `rush.json`) and omitted from `@excitedjs/dreamux`'s runtime `dependencies` so merging never breaks beta npm publishing before one-time npm trusted-publisher bootstrap; verified end-to-end via `@excitedjs/dreamux` devDependency integration tests.
+   - Published independently (`shouldPublish: true` in `rush.json`, bootstrapped on npm with OIDC trusted publishing) and omitted from `@excitedjs/dreamux`'s runtime `dependencies` (referenced in `devDependencies` for E2E integration tests) so operators install and enable `npm:@excitedjs/dreamux-plugin-swarm` on demand.
    - Durable state stored strictly under `ServerHost.stateDir` (`~/.dreamux/state/plugins/swarm/<dispatcherId>/<teamId>/`): `board.jsonl`, `swarm.json` (title, active flag, roster alias map, groups, channels, read cursors, `added_by` ownership), and `plan.json` (overview plan).
 2. **Dynamic `swarm it` activation**:
    - Inactive Teams receive zero Swarm MCP tools, zero Swarm skills, and zero Swarm prompt instructions.
@@ -71,7 +71,7 @@
 - Bridging AGY's private closed-source Language Server `board.jsonl` with Dreamux external runtimes.
 - Replacing Core's built-in `teammate.send` outside Swarm (ordinary `teammate.spawn`, blind independent reviews, reopen, and Dispatcher-root TeamMates remain untouched).
 - Adding native session `fork` or mid-session provider model-switch ABI changes to the 5 runtime packages in this PR (cross-runtime model/runtime switching uses configured `agent_runtime` profiles + board `#seq` continuity; native `fork` / in-place model switching remain clean follow-up runtime capabilities).
-- Publishing `@excitedjs/dreamux-plugin-swarm` to npm in this PR (`shouldPublish: false` until one-time npm org trusted-publisher bootstrap).
+- Allowing Dispatcher-level `swarm it` activation (operator explicitly confirmed Swarm is Team-only: `"没关系，我不希望 dispatcher 能开 swarm"`).
 
 ## Constraints and invariants
 
