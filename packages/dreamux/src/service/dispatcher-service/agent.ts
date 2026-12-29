@@ -25,7 +25,7 @@ import {
   bundledSharedSkillRoot,
   dispatcherDir,
 } from '../../platform/paths.js';
-import { composeDispatcherLaunchDraft } from '../../plugin/hooks.js';
+import { composeLaunchDraft } from '../../plugin/hooks.js';
 import { pluginMcpDelegates } from '../mcp/plugin-delegates.js';
 import type { AgentServiceFactory } from '../agent/factory.js';
 import {
@@ -154,7 +154,7 @@ export class DispatcherAgent {
       }),
       createCronMcpDelegate(this.opts.dispatcher.scheduler),
     ];
-    const draft = await composeDispatcherLaunchDraft(
+    const draft = await composeLaunchDraft(
       this.opts.launch,
       builtinSkills,
       builtinDelegates.map((delegate) => delegate.name),

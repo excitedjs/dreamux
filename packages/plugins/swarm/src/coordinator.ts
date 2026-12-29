@@ -9,14 +9,17 @@ import type {
 
 import {
   assertActiveWorkerCaller,
+  commitWatchdogStallAlert,
   formatPlan,
+  formatSwarmTime,
   manageSwarmChannel,
   manageSwarmPlan,
   postSwarmMessage,
-  postWatchdogStallAlert,
   readSwarmBoard,
   resolveAddChannels,
   type SwarmBoardContext,
+  type SwarmRosterMemberRow,
+  type SwarmStatusSnapshot,
 } from './board.js';
 import {
   killSwarmWorkers,
@@ -26,6 +29,7 @@ import {
 } from './handoff.js';
 import {
   expandWorkerSlices,
+  groupMembers,
   isMemberCollaborating,
   validateSwarmAlias,
 } from './mentions.js';
@@ -79,7 +83,7 @@ export class TeamSwarm {
       team: deps.team,
       store: this.store,
       emit: deps.emit,
-      getStatus: () => this.status(),
+      getStatusSnapshot: () => this.statusSnapshot(),
       isStopped: () => this.stopped,
       isAliasBusy: (alias) => this.reservations.has(alias),
       isWorkerToolsAccepted: (name) =>
@@ -106,13 +110,9 @@ export class TeamSwarm {
             board: [...this.store.currentBoard()],
           })),
         isLeaderBusy: () => this.deps.team.leaderBusy(),
-        listBusyConcreteNames: async () => {
-          const list = await this.deps.team.members.list();
-          return new Set(list.filter((m) => m.busy).map((m) => m.name));
-        },
-        postStallAlert: async (alert) => {
-          await postWatchdogStallAlert(this.boardContext, alert);
-        },
+        listCoreMembers: () => this.deps.team.members.list(),
+        commitStallAlert: (evaluate) =>
+          commitWatchdogStallAlert(this.boardContext, evaluate),
       },
       deps.logger,
     );
@@ -133,13 +133,9 @@ export class TeamSwarm {
         await this.store.saveState();
       }
     });
-    if (!this.stopped) this.watchdog.start();
     if (!this.leaderInjected) {
       ctx.refreshLaunch = true;
     }
-    ctx.appendInstructions.push(
-      'Dreamux Swarm mode is active for this Team. Use the Dreamux `swarm` MCP server (`swarm`, `post_message`, `read_board`) to coordinate workers over the shared board rather than any runtime-private swarm tool.',
-    );
   }
 
   async handleLeaderLaunch(draft: TeamLeaderLaunchDraft): Promise<void> {
@@ -162,7 +158,9 @@ export class TeamSwarm {
       [
         `You are the Swarm coordinator (@${COORDINATOR_ALIAS}) for Dreamux Team ${JSON.stringify(this.deps.team.name)} (leader agent ${JSON.stringify(draft.leaderName)}).`,
         'Use the Dreamux `swarm` MCP server (`swarm`, `post_message`, `read_board`) as the sole Swarm orchestration surface — never invoke a single-runtime private swarm tool.',
-        'Consult the bundled `swarm` skill for roster, channel, plan, and @mention conventions.',
+        '`@name` is a wakeup doorbell, never a CC: brief workers to `@mention` only the next peer in handoffs and tag `@coordinator` only for final `[done]` deliverables, blockers/decisions, or when no next peer exists.',
+        'Refer to earlier posts by `#seq` instead of copy-pasting reports, never reply to `[stall]` alerts, and post `[done] <summary>` (with no `@`) when finished so the watchdog goes dormant.',
+        'Consult the bundled `swarm` skill for full roster, channel, plan, and coordination conventions.',
       ].join(' '),
     );
     // Only mark injected and start watchdog (covering rebuild too) once Core accepts this draft.
@@ -237,12 +235,16 @@ export class TeamSwarm {
       source: 'plugin:swarm',
     });
     const channelList = member.channels.map((ch) => `#${ch}`).join(', ');
+    const defaultChannel =
+      member.channels.find((ch) => ch !== DEFAULT_CHANNEL) ?? DEFAULT_CHANNEL;
     draft.instructions.push(
       [
-        `You are Swarm worker @${member.alias} (added by @${member.addedBy}) on Dreamux Team ${JSON.stringify(this.deps.team.name)}.`,
-        `Subscribed channels: ${channelList}.`,
-        'Communicate strictly through `post_message` and `read_board` on the Dreamux `swarm` MCP server; @mention your adder or @coordinator when your work is ready or blocked.',
-        'You may call `swarm` with `status`, `models`, `add` (to bring in helpers), `kill` (only helpers you added), and `channel` (`list`, `subscribe`, `unsubscribe`).',
+        `You are @${member.alias}, one agent in a Dreamux Swarm on Team ${JSON.stringify(this.deps.team.name)} (added by @${member.addedBy}; subscribed channels: ${channelList}; default post channel: #${defaultChannel}).`,
+        "Stay strictly within your assigned ownership and files — never edit another worker's files. Verify your work before posting.",
+        'Communicate strictly through `post_message` and `read_board` on the Dreamux `swarm` MCP server; ending your turn parks you at zero cost until an `@mention` wakes you.',
+        '`@name` is a wakeup doorbell, never a CC: on peer-to-peer handoffs (`author <-> verifier`), `@mention` only the peer(s) who act next, and tag `@coordinator` only when your final deliverable is ready (`@coordinator [done] <summary>`), on a blocker/decision, or when no next peer exists.',
+        'Start your final completion post with `[done]` after the `@mention` (e.g. `@coordinator [done] <summary>`). Refer to earlier posts by `#seq` instead of copy-pasting reports. Post claims, questions, or results only — no greetings or empty acknowledgements. Never reply to `[stall]` alerts.',
+        `You may call \`swarm\` with \`status\`, \`models\`, \`add\` (helpers report back to @${member.alias}), \`kill\` or \`model\` (only idle helpers you added), and \`channel\` (\`list\`, \`subscribe\`, \`unsubscribe\` for yourself or your helpers). Report blockers to @${member.addedBy} or @coordinator.`,
       ].join(' '),
     );
     draft.onAccepted = () => {
@@ -274,6 +276,10 @@ export class TeamSwarm {
   }
 
   async status(): Promise<JsonRecord> {
+    return (await this.statusSnapshot()).payload;
+  }
+
+  private async statusSnapshot(): Promise<SwarmStatusSnapshot> {
     const coreMembers = await this.deps.team.members.list();
     const byConcrete = new Map(coreMembers.map((m) => [m.name, m]));
     const leaderBusy = this.deps.team.leaderBusy();
@@ -281,15 +287,37 @@ export class TeamSwarm {
     return this.store.withLock(async () => {
       const state = this.store.currentState();
       const board = this.store.currentBoard();
-      const latestSeq = this.store.latestSeq();
+      const head = this.store.latestSeq();
       const lastPostByAuthor = new Map<string, { seq: number; ts: number }>();
       for (const entry of board) {
         if (entry.kind === 'stall') continue;
         lastPostByAuthor.set(entry.from, { seq: entry.seq, ts: entry.ts });
       }
-      const members = Object.values(state.members).map((m) => {
+      const maxReadSeq = (record: Readonly<Record<string, number>>): number => {
+        let best = 0;
+        for (const seq of Object.values(record)) {
+          if (seq > best) best = seq;
+        }
+        return best;
+      };
+      const coordLastPost = lastPostByAuthor.get(COORDINATOR_ALIAS) ?? null;
+      const coordinatorRow: SwarmRosterMemberRow = {
+        name: COORDINATOR_ALIAS,
+        role: 'coordinator',
+        state: leaderBusy ? 'working' : 'waiting',
+        killed: false,
+        last_read_seq: maxReadSeq(state.coordinatorReadSeq),
+        read_seq: { ...state.coordinatorReadSeq },
+        last_post_seq: coordLastPost?.seq ?? null,
+        last_post_time:
+          coordLastPost !== null ? formatSwarmTime(coordLastPost.ts) : null,
+        channels: Object.keys(state.channels),
+      };
+      const workerRows: SwarmRosterMemberRow[] = Object.values(
+        state.members,
+      ).map((m) => {
         const core = byConcrete.get(m.concreteName);
-        const stateLabel = m.killed
+        const stateLabel: SwarmRosterMemberRow['state'] = m.killed
           ? 'killed'
           : !isMemberCollaborating(state, m) || core === undefined
             ? 'stopped'
@@ -298,8 +326,17 @@ export class TeamSwarm {
               : core.status === 'closed' || core.status === 'stopped'
                 ? 'stopped'
                 : 'waiting';
+        const lastPost = lastPostByAuthor.get(m.alias) ?? null;
         return {
-          alias: m.alias,
+          name: m.alias,
+          role: 'worker',
+          state: stateLabel,
+          killed: m.killed,
+          last_read_seq: maxReadSeq(m.readSeq),
+          read_seq: { ...m.readSeq },
+          last_post_seq: lastPost?.seq ?? null,
+          last_post_time:
+            lastPost !== null ? formatSwarmTime(lastPost.ts) : null,
           concrete_name: m.concreteName,
           added_by: m.addedBy,
           group: m.group,
@@ -308,28 +345,23 @@ export class TeamSwarm {
           workspace_path: core?.workspacePath ?? null,
           branch: core?.branch ?? null,
           channels: [...m.channels],
-          read_seq: { ...m.readSeq },
-          last_post: lastPostByAuthor.get(m.alias) ?? null,
-          state: stateLabel,
-          busy: core?.busy ?? false,
         };
       });
+      const members: SwarmRosterMemberRow[] = [coordinatorRow, ...workerRows];
       const channels = Object.values(state.channels).map((ch) => ({
         name: ch.name,
         description: ch.description,
         archived: ch.archived,
       }));
-      return {
+      const payload: JsonRecord = {
+        head,
         title: state.title,
         active: state.active,
-        coordinator_busy: leaderBusy,
-        coordinator_read_seq: { ...state.coordinatorReadSeq },
-        latest_seq: latestSeq,
-        post_count: board.length,
-        members,
+        members: members.map((row) => ({ ...row }) as unknown as JsonRecord),
         channels,
         plan: formatPlan(this.store.currentPlan()),
       };
+      return { head, members, payload };
     });
   }
 
@@ -377,7 +409,7 @@ export class TeamSwarm {
         for (const key of reservedKeys) {
           if (
             state.members[key] !== undefined ||
-            state.groups[key] !== undefined ||
+            groupMembers(state, key).length > 0 ||
             this.reservations.has(key)
           ) {
             throw new Error(`swarm member or group '@${key}' already exists`);
@@ -464,11 +496,6 @@ export class TeamSwarm {
                   killed: false,
                   readSeq,
                 };
-                if (slice.group !== null) {
-                  const groupList = state.groups[slice.group] ?? [];
-                  groupList.push(slice.alias);
-                  state.groups[slice.group] = groupList;
-                }
                 await this.store.saveState();
                 createdConcrete = concreteName;
               });
@@ -476,11 +503,7 @@ export class TeamSwarm {
           })
           .catch(async (error: unknown) => {
             if (createdConcrete !== null) {
-              await this.rollbackPendingMember(
-                slice.alias,
-                slice.group,
-                createdConcrete,
-              );
+              await this.rollbackPendingMember(slice.alias, createdConcrete);
             }
             throw error;
           });
@@ -514,11 +537,7 @@ export class TeamSwarm {
           // Close once; if close throws, propagate with the alias mapping
           // intact so `kill` / `model` can retry. Roll back only after close succeeds.
           await this.deps.team.members.close(result.member.name, reason);
-          await this.rollbackPendingMember(
-            slice.alias,
-            slice.group,
-            result.member.name,
-          );
+          await this.rollbackPendingMember(slice.alias, result.member.name);
           throw new Error(reason);
         }
 
@@ -557,14 +576,40 @@ export class TeamSwarm {
       ...(taskLines.length > 0 ? ['', ...taskLines] : []),
     ].join('\n');
 
-    const announcement = await this.store.withLock(async () =>
-      this.store.appendBoard({
+    const announcement = await this.store.withLock(async () => {
+      const entry = await this.store.appendBoard({
         from: caller.alias,
         channel: primaryChannel,
         text: announcementText,
         mentions: spawned.map((s) => s.alias),
-      }),
-    );
+      });
+      const state = this.store.currentState();
+      if (caller.role === 'coordinator') {
+        state.coordinatorReadSeq[primaryChannel] = Math.max(
+          state.coordinatorReadSeq[primaryChannel] ?? 0,
+          entry.seq,
+        );
+      } else if (caller.role === 'worker') {
+        const sender = state.members[caller.alias];
+        if (sender !== undefined) {
+          sender.readSeq[primaryChannel] = Math.max(
+            sender.readSeq[primaryChannel] ?? 0,
+            entry.seq,
+          );
+        }
+      }
+      for (const s of spawned) {
+        const member = state.members[s.alias];
+        if (member !== undefined) {
+          member.readSeq[primaryChannel] = Math.max(
+            member.readSeq[primaryChannel] ?? 0,
+            entry.seq,
+          );
+        }
+      }
+      await this.store.saveState();
+      return entry;
+    });
 
     for (const ev of postEvents) this.deps.emit(ev);
     this.deps.emit({
@@ -648,13 +693,12 @@ export class TeamSwarm {
       readonly channel?: string | undefined;
       readonly status?: boolean | undefined;
     },
-  ): Promise<JsonRecord> {
+  ): Promise<{ readonly structured: JsonRecord; readonly text?: string }> {
     return readSwarmBoard(this.boardContext, caller, input);
   }
 
   private async rollbackPendingMember(
     alias: string,
-    group: string | null,
     expectedConcreteName: string,
   ): Promise<void> {
     this.acceptedWorkerConcreteNames.delete(expectedConcreteName);
@@ -664,12 +708,6 @@ export class TeamSwarm {
       delete state.members[alias];
       if (!state.retiredConcreteNames.includes(expectedConcreteName)) {
         state.retiredConcreteNames.push(expectedConcreteName);
-      }
-      if (group !== null && state.groups[group] !== undefined) {
-        state.groups[group] = state.groups[group]!.filter((a) => a !== alias);
-        if (state.groups[group]!.length === 0) {
-          delete state.groups[group];
-        }
       }
       await this.store.saveState();
     });

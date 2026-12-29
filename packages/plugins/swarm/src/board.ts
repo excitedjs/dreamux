@@ -20,15 +20,47 @@ import {
   type SwarmStateFile,
 } from './types.js';
 
+export interface SwarmRosterMemberRow {
+  readonly name: string;
+  readonly role: 'coordinator' | 'worker';
+  readonly state: 'waiting' | 'working' | 'stopped' | 'killed';
+  readonly killed: boolean;
+  readonly last_read_seq: number;
+  readonly read_seq: Readonly<Record<string, number>>;
+  readonly last_post_seq: number | null;
+  readonly last_post_time: string | null;
+  readonly channels: readonly string[];
+  readonly concrete_name?: string;
+  readonly added_by?: string;
+  readonly group?: string | null;
+  readonly model?: string | null;
+  readonly workspace?: string;
+  readonly workspace_path?: string | null;
+  readonly branch?: string | null;
+}
+
+export interface SwarmStatusSnapshot {
+  readonly head: number;
+  readonly members: readonly SwarmRosterMemberRow[];
+  readonly payload: JsonRecord;
+}
+
 export interface SwarmBoardContext {
   readonly dispatcherId: string;
   readonly team: Team;
   readonly store: SwarmStore;
   readonly emit: (event: SwarmEvent) => void;
-  readonly getStatus: () => Promise<JsonRecord>;
+  readonly getStatusSnapshot: () => Promise<SwarmStatusSnapshot>;
   readonly isStopped: () => boolean;
   readonly isAliasBusy: (alias: string) => boolean;
   readonly isWorkerToolsAccepted: (concreteName: string) => boolean;
+}
+
+/** Format a Unix epoch ms timestamp as `YYYY-MM-DD HH:MM:SS`. */
+export function formatSwarmTime(ts: number): string {
+  const d = new Date(ts);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 /**
@@ -283,14 +315,19 @@ export async function postSwarmMessage(
 ): Promise<JsonRecord> {
   const text = input.text.trim();
   if (text === '') throw new Error('text must be a non-empty string');
-  const channel =
-    input.channel !== undefined
-      ? validateChannelName(input.channel)
-      : DEFAULT_CHANNEL;
+  const explicitChannel =
+    input.channel !== undefined ? validateChannelName(input.channel) : null;
 
   const prepared = await ctx.store.withLock(async () => {
     const state = ctx.store.currentState();
     assertActiveWorkerCaller(state, caller);
+    const channel =
+      explicitChannel ??
+      (caller.role === 'worker'
+        ? (state.members[caller.alias]?.channels.find(
+            (c) => c !== DEFAULT_CHANNEL && !state.channels[c]?.archived,
+          ) ?? DEFAULT_CHANNEL)
+        : DEFAULT_CHANNEL);
     const ch = state.channels[channel];
     if (ch === undefined) throw new Error(`unknown channel '#${channel}'`);
     if (ch.archived) throw new Error(`channel '#${channel}' is archived`);
@@ -314,6 +351,7 @@ export async function postSwarmMessage(
     }
     await ctx.store.saveState();
     return {
+      channel,
       entry,
       warnings: resolution.warnings,
       recipientAliases: [...resolution.recipients],
@@ -330,7 +368,7 @@ export async function postSwarmMessage(
   const { delivered, warnings } = await deliverDoorbells(ctx, {
     entry: prepared.entry,
     fromAlias: caller.alias,
-    channel,
+    channel: prepared.channel,
     text,
     recipientAliases: prepared.recipientAliases,
     initialWarnings: prepared.warnings,
@@ -338,66 +376,62 @@ export async function postSwarmMessage(
 
   return {
     seq: prepared.entry.seq,
-    channel,
+    channel: prepared.channel,
     woke: delivered,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
+const MAX_DOORBELL_BODY_CHARS = 4_000;
+
 /**
- * Post one deterministic `[stall]` alert and wake strictly the single chosen
- * target without re-parsing text mentions.
+ * Evaluate the stall candidate and append one deterministic `[stall]` board
+ * entry inside a single store lock, then emit and wake strictly the single
+ * chosen target outside the lock.
  */
-export async function postWatchdogStallAlert(
+export async function commitWatchdogStallAlert(
   ctx: SwarmBoardContext,
-  input: {
+  evaluate: (
+    state: SwarmStateFile,
+    board: readonly SwarmBoardEntry[],
+  ) => {
     readonly targetAlias: string;
     readonly channel: string;
     readonly text: string;
-  },
-): Promise<void> {
-  if (ctx.isStopped()) return;
-  const entry = await ctx.store.withLock(async () => {
+  } | null,
+): Promise<boolean> {
+  if (ctx.isStopped()) return false;
+  const committed = await ctx.store.withLock(async () => {
     if (ctx.isStopped()) return null;
-    const state = ctx.store.currentState();
-    if (!state.active) return null;
-    const chRecord = state.channels[input.channel];
-    if (chRecord === undefined || chRecord.archived) return null;
-    if (input.targetAlias !== COORDINATOR_ALIAS) {
-      const target = state.members[input.targetAlias];
-      if (
-        target === undefined ||
-        !isMemberCollaborating(state, target) ||
-        !target.channels.includes(chRecord.name)
-      ) {
-        return null;
-      }
-    }
-    return ctx.store.appendBoard({
+    const alert = evaluate(ctx.store.currentState(), ctx.store.currentBoard());
+    if (alert === null) return null;
+    const entry = await ctx.store.appendBoard({
       from: 'watchdog',
-      channel: chRecord.name,
-      text: input.text,
-      mentions: [input.targetAlias],
+      channel: alert.channel,
+      text: alert.text,
+      mentions: [alert.targetAlias],
       kind: 'stall',
     });
+    return { entry, targetAlias: alert.targetAlias };
   });
-  if (entry === null || ctx.isStopped()) return;
+  if (committed === null || ctx.isStopped()) return false;
 
   ctx.emit({
     kind: 'board.posted',
     dispatcherId: ctx.dispatcherId,
     teamId: ctx.team.id,
-    entry,
+    entry: committed.entry,
   });
 
   await deliverDoorbells(ctx, {
-    entry,
+    entry: committed.entry,
     fromAlias: 'watchdog',
-    channel: entry.channel,
-    text: input.text,
-    recipientAliases: [input.targetAlias],
+    channel: committed.entry.channel,
+    text: committed.entry.text,
+    recipientAliases: [committed.targetAlias],
     initialWarnings: [],
   });
+  return true;
 }
 
 async function deliverDoorbells(
@@ -413,9 +447,14 @@ async function deliverDoorbells(
 ): Promise<{ delivered: string[]; warnings: string[] }> {
   const delivered: string[] = [];
   const warnings: string[] = [...input.initialWarnings];
-  const preview =
-    input.text.length > 240 ? `${input.text.slice(0, 240)}...` : input.text;
-  const doorbell = `[Swarm board #${input.entry.seq} in #${input.channel} from @${input.fromAlias}] ${preview}\nCall read_board(since=${Math.max(0, input.entry.seq - 1)}, channel="${input.channel}") to inspect full context.`;
+  const truncated = input.text.length > MAX_DOORBELL_BODY_CHARS;
+  const body = truncated
+    ? `${input.text.slice(0, MAX_DOORBELL_BODY_CHARS)}...`
+    : input.text;
+  const header = `[swarm] #${input.entry.seq} (#${input.channel}) @${input.fromAlias} (${formatSwarmTime(input.entry.ts)})`;
+  const doorbell = truncated
+    ? `${header}\n${body}\n\nCall read_board(seqs=[${input.entry.seq}]) for full text.`
+    : `${header}\n${body}`;
 
   for (const alias of input.recipientAliases) {
     if (ctx.isStopped()) break;
@@ -439,15 +478,15 @@ async function deliverDoorbells(
         continue;
       }
 
-      // Re-verify live collaborating status, subscription, and concreteName right
-      // before sending so a concurrent kill/unsubscribe/model-switch is respected.
+      // Re-verify live collaborating status and concreteName right before
+      // sending so a concurrent kill or model-switch is respected. Mentions
+      // cross channels so channel subscription is not gated here.
       const resolvedConcrete = await ctx.store.withStateLock(async () => {
         const state = ctx.store.currentState();
         const member = state.members[alias];
         if (member === undefined || !isMemberCollaborating(state, member)) {
           return null;
         }
-        if (!member.channels.includes(input.channel)) return null;
         return member.concreteName;
       });
       if (resolvedConcrete === null) continue;
@@ -477,6 +516,40 @@ async function deliverDoorbells(
       );
     }
   }
+
+  // Advance read cursors for cleanly delivered full-body regular posts so woken
+  // agents do not spend an extra turn calling `read_board` for the same post.
+  if (
+    !truncated &&
+    input.entry.kind !== 'stall' &&
+    delivered.length > 0 &&
+    !ctx.isStopped()
+  ) {
+    await ctx.store.withStateLock(async () => {
+      const state = ctx.store.currentState();
+      let updated = false;
+      for (const alias of delivered) {
+        if (alias === COORDINATOR_ALIAS) {
+          const prev = state.coordinatorReadSeq[input.channel] ?? 0;
+          if (input.entry.seq > prev) {
+            state.coordinatorReadSeq[input.channel] = input.entry.seq;
+            updated = true;
+          }
+        } else {
+          const member = state.members[alias];
+          if (member !== undefined) {
+            const prev = member.readSeq[input.channel] ?? 0;
+            if (input.entry.seq > prev) {
+              member.readSeq[input.channel] = input.entry.seq;
+              updated = true;
+            }
+          }
+        }
+      }
+      if (updated) await ctx.store.saveState();
+    });
+  }
+
   return { delivered, warnings };
 }
 
@@ -490,51 +563,74 @@ export async function readSwarmBoard(
     readonly channel?: string | undefined;
     readonly status?: boolean | undefined;
   },
-): Promise<JsonRecord> {
+): Promise<{ readonly structured: JsonRecord; readonly text?: string }> {
+  if (input.status === true) {
+    await ctx.store.withStateLock(async () => {
+      assertActiveWorkerCaller(ctx.store.currentState(), caller);
+    });
+    const snapshot = await ctx.getStatusSnapshot();
+    const table = formatStatusTable(snapshot.head, snapshot.members);
+    return {
+      structured: {
+        head: snapshot.head,
+        members: snapshot.payload['members']!,
+      },
+      text: table,
+    };
+  }
+
+  const readAllChannels = input.channel === '*';
   const channelFilter =
-    input.channel !== undefined
+    input.channel !== undefined && !readAllChannels
       ? validateChannelName(input.channel)
       : undefined;
   const entriesResult = await ctx.store.withLock(async () => {
     const state = ctx.store.currentState();
     assertActiveWorkerCaller(state, caller);
-    if (channelFilter !== undefined) {
-      if (state.channels[channelFilter] === undefined) {
-        throw new Error(`unknown channel '#${channelFilter}'`);
-      }
-      if (!canAccessChannel(state, caller, channelFilter)) {
-        throw new Error(
-          `worker @${caller.alias} is not subscribed to '#${channelFilter}'`,
-        );
-      }
+    if (
+      channelFilter !== undefined &&
+      state.channels[channelFilter] === undefined
+    ) {
+      throw new Error(`unknown channel '#${channelFilter}'`);
     }
-    const allowedChannels =
-      caller.role === 'coordinator' || caller.role === 'system'
-        ? null
-        : new Set([
-            DEFAULT_CHANNEL,
-            ...(state.members[caller.alias]?.channels ?? []),
-          ]);
-    let filtered = ctx.store.currentBoard().filter((entry) => {
-      if (allowedChannels !== null && !allowedChannels.has(entry.channel)) {
-        return false;
-      }
-      if (channelFilter !== undefined && entry.channel !== channelFilter) {
-        return false;
-      }
-      return true;
-    });
+
+    let filtered: SwarmBoardEntry[];
     if (input.seqs !== undefined) {
       const wanted = new Set(input.seqs);
-      filtered = filtered.filter((entry) => wanted.has(entry.seq));
+      filtered = ctx.store
+        .currentBoard()
+        .filter((entry) => wanted.has(entry.seq));
     } else {
-      const since = input.since ?? 0;
-      filtered = filtered.filter((entry) => entry.seq > since);
-      const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
-      if (filtered.length > limit) {
+      const allowedChannels =
+        readAllChannels ||
+        channelFilter !== undefined ||
+        caller.role === 'coordinator' ||
+        caller.role === 'system'
+          ? null
+          : new Set([
+              DEFAULT_CHANNEL,
+              ...(state.members[caller.alias]?.channels ?? []),
+            ]);
+      filtered = ctx.store.currentBoard().filter((entry) => {
+        if (allowedChannels !== null && !allowedChannels.has(entry.channel)) {
+          return false;
+        }
+        if (channelFilter !== undefined && entry.channel !== channelFilter) {
+          return false;
+        }
+        return true;
+      });
+      const limit = Math.min(Math.max(input.limit ?? 20, 1), 200);
+      if (input.since !== undefined) {
+        filtered = filtered.filter((entry) => entry.seq > input.since!);
+        if (filtered.length > limit) {
+          filtered = filtered.slice(0, limit);
+        }
+      } else if (filtered.length > limit) {
         filtered = filtered.slice(filtered.length - limit);
       }
     }
+
     let cursorUpdated = false;
     for (const entry of filtered) {
       if (caller.role === 'coordinator') {
@@ -556,27 +652,49 @@ export async function readSwarmBoard(
     }
     if (cursorUpdated) await ctx.store.saveState();
     return {
-      latestSeq: ctx.store.latestSeq(),
-      entries: filtered.map((e) => formatBoardEntry(e)),
+      head: ctx.store.latestSeq(),
+      messages: filtered.map((e) => formatBoardEntry(e)),
     };
   });
 
-  const statusPayload =
-    input.status === true ? await ctx.getStatus() : undefined;
   return {
-    latest_seq: entriesResult.latestSeq,
-    entries: entriesResult.entries,
-    ...(statusPayload !== undefined ? { status: statusPayload } : {}),
+    structured: {
+      messages: entriesResult.messages,
+      head: entriesResult.head,
+    },
   };
+}
+
+function formatStatusTable(
+  head: number,
+  members: readonly SwarmRosterMemberRow[],
+): string {
+  const lines = [
+    `head: #${head}`,
+    '| member | state | read | last post | channels |',
+    '|---|---|---|---|---|',
+  ];
+  for (const m of members) {
+    const readCol = `#${m.last_read_seq}`;
+    const lastPostCol = m.last_post_seq !== null ? `#${m.last_post_seq}` : '-';
+    const channelsCol =
+      m.role === 'coordinator'
+        ? '*'
+        : m.channels.map((ch) => `#${ch}`).join(', ');
+    lines.push(
+      `| ${m.name} | ${m.state} | ${readCol} | ${lastPostCol} | ${channelsCol} |`,
+    );
+  }
+  return lines.join('\n');
 }
 
 function formatBoardEntry(entry: SwarmBoardEntry): JsonRecord {
   return {
     seq: entry.seq,
-    ts: entry.ts,
-    from: entry.from,
+    agent: entry.from,
     channel: entry.channel,
     text: entry.text,
+    time: formatSwarmTime(entry.ts),
     mentions: [...entry.mentions],
     ...(entry.kind !== undefined ? { kind: entry.kind } : {}),
   };

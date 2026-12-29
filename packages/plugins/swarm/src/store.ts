@@ -32,7 +32,6 @@ export function createInitialState(): SwarmStateFile {
     title: null,
     coordinatorReadSeq: { [DEFAULT_CHANNEL]: 0 },
     members: {},
-    groups: {},
     channels: {
       [DEFAULT_CHANNEL]: {
         name: DEFAULT_CHANNEL,

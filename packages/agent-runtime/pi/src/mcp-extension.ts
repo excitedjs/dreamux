@@ -113,8 +113,17 @@ export default function dreamuxPiMcpExtension(pi: PiExtensionApiLike): void {
   const rawMcp = globalThis.process.env[DREAMUX_PI_MCP_SERVERS_ENV];
   if (rawMcp !== undefined && rawMcp.trim() !== '') {
     const servers = JSON.parse(rawMcp) as SerializedMcpServerDescriptor[];
+    const usedNames = new Set<string>();
     for (const server of servers) {
-      pi.registerMcpServer(piMcpServerName(server.name), {
+      const base = piMcpServerName(server.name);
+      let registeredName = base;
+      let suffix = 2;
+      while (usedNames.has(registeredName)) {
+        registeredName = `${base}_${suffix}`;
+        suffix += 1;
+      }
+      usedNames.add(registeredName);
+      pi.registerMcpServer(registeredName, {
         command: server.command,
         args: [...server.args],
         ...(server.env !== undefined ? { env: { ...server.env } } : {}),

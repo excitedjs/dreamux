@@ -108,7 +108,6 @@ export class AgentService {
   /** Retain the first unobserved report rejection until convergence, bounded to one. */
   private reportFailure: Error | null = null;
   private readonly nativeResultRecipient: CompletionInitiator | undefined;
-  private readonly suppressRequestedCompletion: boolean;
   private lockToken: object | null = null;
   private readonly refreshGate = new LaunchRefreshGate();
   /** Aborted synchronously when host stop or close begins so idle waits never strand shutdown. */
@@ -156,8 +155,6 @@ export class AgentService {
     );
     this.role = options.role;
     this.nativeResultRecipient = options.nativeResultRecipient;
-    this.suppressRequestedCompletion =
-      options.suppressRequestedCompletion === true;
     this.closed = new Promise<TeammateClosedFact>((resolve) => {
       this.resolveClosed = resolve;
     });
@@ -179,7 +176,7 @@ export class AgentService {
   }
 
   /** Authoritative Core activity fact: active admitted turn or start in flight. */
-  hasActiveTurn(): boolean {
+  isBusy(): boolean {
     return this.turns.hasUnsettled() || this.runtimeGeneration.isStarting();
   }
 
@@ -235,14 +232,22 @@ export class AgentService {
   }
 
   /**
-   * Submit one turn and report the entity's status with the outcome.
+   * Submit one member-scoped turn and report the entity's status with the
+   * outcome.
    *
-   * This is not a second input path: it is `submitInput` plus the roster view
-   * its caller needs. The collection has already resolved the recipient after
-   * reopening, before this submission begins.
+   * This is not a second input path: it is `submitInput` plus the member's own
+   * `nativeResultRecipient` (absent when a plugin suppresses the default member
+   * channel) and the roster view its caller needs.
    */
-  async send(input: TeammateSubmitInput): Promise<AgentEntitySendResult> {
-    const turn = await this.submitInput(input);
+  async send(
+    input: Omit<TeammateSubmitInput, 'completionRecipient'>,
+  ): Promise<AgentEntitySendResult> {
+    const turn = await this.submitInput({
+      ...input,
+      ...(this.nativeResultRecipient !== undefined
+        ? { completionRecipient: this.nativeResultRecipient }
+        : {}),
+    });
     return {
       teammate: this.status(),
       ...toSubmissionResult(turn),
@@ -356,12 +361,9 @@ export class AgentService {
         runtime = await this.ensureRuntimeStarted(wake);
         if (runtime === null) return { status: 'stopped' };
       }
-      const recipient = this.suppressRequestedCompletion
-        ? null
-        : (input.completionRecipient ?? null);
       submission = this.submitRuntimeTurn(
         () => runtime.submit({ text, trigger: triggerForSource(input.source) }),
-        recipient,
+        input.completionRecipient ?? null,
       );
     } finally {
       leavePreSubmit();

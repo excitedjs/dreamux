@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   stat,
   writeFile,
@@ -540,5 +541,130 @@ describe('WorktreeManager: reuse-cwd safety', () => {
     );
 
     await rm(workspace, { recursive: true, force: true });
+  });
+});
+
+describe('WorktreeManager: nested linked-worktree source_repo resolution', () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'dreamux-worktree-nested-'));
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('persists main repo as source_repo while branching from parent linked worktree HEAD, so child cleanup succeeds after parent deletion', async () => {
+    const repo = await initRepo(root);
+    const workspace = join(root, 'workspace');
+    await mkdir(workspace, { recursive: true });
+    const manager = new WorktreeManager();
+
+    const parent = await createCheckout(manager, {
+      dispatcherId: 'flow',
+      teammateName: 'worker-a',
+      cwd: repo,
+      dispatcherWorkspace: workspace,
+      request: { mode: 'managed', cleanup: 'delete-on-close' },
+    });
+    await writeFile(join(parent.runtimeCwd, 'parent.txt'), 'from-parent\n');
+    await git(parent.runtimeCwd, ['add', 'parent.txt']);
+    await git(parent.runtimeCwd, ['commit', '-q', '-m', 'parent commit']);
+    const parentHead = (
+      await git(parent.runtimeCwd, ['rev-parse', 'HEAD'])
+    ).trim();
+
+    // Child created from parent's deletable linked worktree as cwd.
+    const child = await createCheckout(manager, {
+      dispatcherId: 'flow',
+      teammateName: 'worker-b',
+      cwd: parent.runtimeCwd,
+      dispatcherWorkspace: workspace,
+      request: { mode: 'managed', cleanup: 'delete-on-close' },
+    });
+
+    expect(await realpath(child.sourceRepo!)).toBe(await realpath(repo));
+    expect(child.worktree.base_ref).toBe(parentHead);
+    expect((await git(child.runtimeCwd, ['rev-parse', 'HEAD'])).trim()).toBe(
+      parentHead,
+    );
+    expect(await readFile(join(child.runtimeCwd, 'parent.txt'), 'utf8')).toBe(
+      'from-parent\n',
+    );
+
+    // Delete parent checkout first.
+    const parentCleaned = await manager.cleanup({
+      source_cwd: parent.sourceCwd,
+      source_repo: parent.sourceRepo,
+      worktree: parent.worktree,
+    });
+    expect(parentCleaned.cleanup_state).toBe('deleted');
+    expect(await pathIsDirectory(parent.runtimeCwd)).toBe(false);
+
+    // Child cleanup must still succeed cleanly even though parent checkout is gone.
+    const childCleaned = await manager.cleanup({
+      source_cwd: child.sourceCwd,
+      source_repo: child.sourceRepo,
+      worktree: child.worktree,
+    });
+    expect(childCleaned.cleanup_state).toBe('deleted');
+    expect(childCleaned.cleanup_error).toBeNull();
+    expect(await pathIsDirectory(child.runtimeCwd)).toBe(false);
+  });
+
+  it('supports nested managed worktrees created from a bare repository', async () => {
+    const seed = await initRepo(root);
+    const bare = join(root, 'origin.git');
+    await git(root, ['clone', '--bare', '-q', seed, bare]);
+    await git(bare, ['config', 'user.email', 'test@example.com']);
+    await git(bare, ['config', 'user.name', 'test']);
+    const workspace = join(root, 'workspace');
+    await mkdir(workspace, { recursive: true });
+    const manager = new WorktreeManager();
+
+    const parent = await createCheckout(manager, {
+      dispatcherId: 'flow',
+      teammateName: 'bare-a',
+      cwd: bare,
+      dispatcherWorkspace: workspace,
+      request: { mode: 'managed', cleanup: 'delete-on-close' },
+    });
+    expect(await realpath(parent.sourceRepo!)).toBe(await realpath(bare));
+
+    await writeFile(join(parent.runtimeCwd, 'bare-child.txt'), 'from-bare-a\n');
+    await git(parent.runtimeCwd, ['add', 'bare-child.txt']);
+    await git(parent.runtimeCwd, ['commit', '-q', '-m', 'bare parent commit']);
+    const parentHead = (
+      await git(parent.runtimeCwd, ['rev-parse', 'HEAD'])
+    ).trim();
+
+    const child = await createCheckout(manager, {
+      dispatcherId: 'flow',
+      teammateName: 'bare-b',
+      cwd: parent.runtimeCwd,
+      dispatcherWorkspace: workspace,
+      request: { mode: 'managed', cleanup: 'delete-on-close' },
+    });
+    expect(await realpath(child.sourceRepo!)).toBe(await realpath(bare));
+    expect((await git(child.runtimeCwd, ['rev-parse', 'HEAD'])).trim()).toBe(
+      parentHead,
+    );
+
+    const parentCleaned = await manager.cleanup({
+      source_cwd: parent.sourceCwd,
+      source_repo: parent.sourceRepo,
+      worktree: parent.worktree,
+    });
+    expect(parentCleaned.cleanup_state).toBe('deleted');
+
+    const childCleaned = await manager.cleanup({
+      source_cwd: child.sourceCwd,
+      source_repo: child.sourceRepo,
+      worktree: child.worktree,
+    });
+    expect(childCleaned.cleanup_state).toBe('deleted');
+    expect(childCleaned.cleanup_error).toBeNull();
+    expect(await pathIsDirectory(child.runtimeCwd)).toBe(false);
   });
 });

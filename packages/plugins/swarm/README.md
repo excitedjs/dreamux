@@ -9,10 +9,10 @@ Send a message containing the phrase `swarm it` (word-boundary, case-insensitive
 ## Capabilities
 
 - **Shared append-only board (`board.jsonl`)**: monotonic `#seq` posts via `post_message` and incremental reads via `read_board` (`since`, `limit`, `seqs`, `channel`, `status`).
-- **Mention doorbell**: `@<alias>`, `@<group>`, `@all`, `@#<channel>`, and `@coordinator` wake targeted recipients without copying full board history into their turn prompts.
+- **Mention doorbell**: `@<alias>`, `@<group>`, `@all`, `@#<channel>` (except `@#main`, which uses `@all`), and `@coordinator` wake targeted recipients with the full post body (up to 4,000 chars) and advance their read cursor automatically.
 - **Swarm roster (`swarm`)**: `title`, `models`, `status`, `add` (single, homogeneous `n`, sharded `tasks[]`, `workspace: 'inherit' | 'share'`), `kill` (single or group), `model` (idle runtime handoff), `channel` (`create`, `list`, `subscribe`, `unsubscribe`, `archive`), and `plan` (`plan.json`).
 - **Worker isolation & recursive helpers**: Swarm workers suppress Dreamux's default member-to-owner reporting channel and use only the shared board; workers may spawn helpers (`added_by`) and kill only their own helpers.
-- **Zero-token stall watchdog**: deterministic timer monitors all-idle stalls without consuming model tokens and wakes `@coordinator` with `[stall]`.
+- **Zero-token stall watchdog**: deterministic timer monitors all-idle stalls without consuming model tokens and wakes the single responsible member with `[stall]`.
 - **Read-only Plugin API**: publishes `DreamuxPluginApis['swarm']` (`subscribe(listener)`) for external UI or observability plugins.
 
 ## Configuration

@@ -151,7 +151,10 @@ export async function teamLeaderOptions(
   const delegates = [
     ...builtinDelegates,
     ...pluginMcpDelegates(draft.mcpServers, (operation) =>
-      team.admitLeaderTools(operation),
+      team.admitLeaderTools(() => {
+        team.assertOpen();
+        return operation();
+      }),
     ),
   ];
   return {

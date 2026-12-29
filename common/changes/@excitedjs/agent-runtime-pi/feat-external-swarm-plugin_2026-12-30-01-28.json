@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Disambiguate colliding `dreamux-`-prefixed MCP server registration keys in the Pi runtime extension when both logical and `dreamux-`-prefixed server names are present.",
+      "type": "patch",
+      "packageName": "@excitedjs/agent-runtime-pi"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-pi"
+}

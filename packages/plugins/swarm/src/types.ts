@@ -48,8 +48,6 @@ export interface SwarmStateFile {
   /** Coordinator's per-channel last-read board `seq` cursor. */
   coordinatorReadSeq: Record<string, number>;
   members: Record<string, SwarmMemberRecord>;
-  /** Group base name -> ordered member aliases (`<name>-1`, `<name>-2`, ...). */
-  groups: Record<string, string[]>;
   channels: Record<string, SwarmChannelRecord>;
   /** Concrete names permanently killed or retired by model handoff. */
   retiredConcreteNames: string[];

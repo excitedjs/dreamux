@@ -9,6 +9,7 @@ import createSwarmPlugin from '../src/index.js';
 import {
   extractMentionTokens,
   resolveMentions,
+  resolveTargetAliases,
   validateSwarmAlias,
 } from '../src/mentions.js';
 import { createInitialState, SwarmStore } from '../src/store.js';
@@ -17,7 +18,11 @@ import {
   DEFAULT_SWARM_CONFIG,
   type SwarmBoardEntry,
 } from '../src/types.js';
-import { StallWatchdog, type StallWatchdogAlert } from '../src/watchdog.js';
+import {
+  StallWatchdog,
+  type StallWatchdogAlert,
+  type WatchdogCoreMember,
+} from '../src/watchdog.js';
 
 const silentLog = {
   error: () => {},
@@ -197,22 +202,42 @@ describe('mention parser and resolver', () => {
       killed: true,
       readSeq: {},
     };
-    state.groups['coder'] = ['coder-1', 'coder-2'];
+    state.members['deadgrp-1'] = {
+      alias: 'deadgrp-1',
+      concreteName: 'swarm-deadgrp-1-ddd',
+      addedBy: 'coordinator',
+      group: 'deadgrp',
+      workspace: 'inherit',
+      model: 'm1',
+      channels: ['main'],
+      killed: true,
+      readSeq: {},
+    };
+
+    // Groups are derived dynamically from state.members (no duplicated state.groups).
+    expect('groups' in state).toBe(false);
+    expect(resolveTargetAliases(state, 'coder')).toEqual([
+      'coder-1',
+      'coder-2',
+    ]);
 
     expect(extractMentionTokens('email dev@example.com and @coder-1')).toEqual([
       'coder-1',
     ]);
 
     // In #main (public), coder-2 is subscribed so @coder wakes coder-2.
+    // @#main is refused verbatim, and killed groups warn explicitly.
     const mainRes = resolveMentions(
       state,
       'coder-1',
       'main',
-      'Hey @coder @coder-2 @#backend @coordinator @dead @#old @ghost @worker',
+      'Hey @coder @coder-2 @#backend @#main @deadgrp @coordinator @dead @#old @ghost @worker',
     );
     expect(mainRes.recipients).toEqual(['coder-2', 'coordinator']);
     expect(mainRes.warnings).toEqual(
       expect.arrayContaining([
+        "'@#main' is not supported; use '@all' to address everyone",
+        "mentioned group '@deadgrp' has no live members",
         expect.stringContaining('@dead'),
         expect.stringContaining('@#old'),
         expect.stringContaining('@ghost'),
@@ -220,19 +245,17 @@ describe('mention parser and resolver', () => {
       ]),
     );
 
-    // In #backend, coder-2 is NOT subscribed -> must NOT be woken and emits warning!
+    // Mentions cross channels: in #backend, @coder-2 reaches coder-2 even though
+    // coder-2 is not subscribed to #backend, and @#backend wakes subscribed members
+    // plus @coordinator!
     const backendRes = resolveMentions(
       state,
       'coder-1',
       'backend',
-      'Secret update for @coder-2 and @coordinator',
+      'Cross-channel ask for @coder-2 and @#backend',
     );
-    expect(backendRes.recipients).toEqual(['coordinator']);
-    expect(backendRes.warnings).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining("'@coder-2' is not subscribed to '#backend'"),
-      ]),
-    );
+    expect(backendRes.recipients).toEqual(['coder-2', 'coordinator']);
+    expect(backendRes.warnings).toEqual([]);
   });
 });
 
@@ -291,8 +314,15 @@ describe('StallWatchdog', () => {
             board: [...board],
           }),
           isLeaderBusy: () => leaderBusy,
-          listBusyConcreteNames: async () => new Set(busyMembers),
-          postStallAlert: async (alert) => {
+          listCoreMembers: async (): Promise<WatchdogCoreMember[]> =>
+            ['swarm-w1', 'swarm-w2'].map((name) => ({
+              name,
+              busy: busyMembers.has(name),
+              status: 'running',
+            })),
+          commitStallAlert: async (evaluate) => {
+            const alert = evaluate(state, board);
+            if (alert === null) return false;
             alerts.push(alert);
             board.push({
               seq: board.length + 1,
@@ -303,6 +333,7 @@ describe('StallWatchdog', () => {
               mentions: [alert.targetAlias],
               kind: 'stall',
             });
+            return true;
           },
         },
         silentLog,
@@ -488,9 +519,15 @@ describe('StallWatchdog', () => {
           board: [...board],
         }),
         isLeaderBusy: () => false,
-        listBusyConcreteNames: async () => new Set(),
-        postStallAlert: async (alert) => {
+        listCoreMembers: async () => [
+          { name: 'swarm-retired-1', busy: false, status: 'running' },
+          { name: 'swarm-active-1', busy: false, status: 'running' },
+        ],
+        commitStallAlert: async (evaluate) => {
+          const alert = evaluate(state, board);
+          if (alert === null) return false;
           alerts.push(alert);
+          return true;
         },
       },
       silentLog,
@@ -501,6 +538,162 @@ describe('StallWatchdog', () => {
     expect(alerts[0]!.channel).toBe('main');
     expect(alerts[0]!.targetAlias).toBe('active');
     expect(alerts[0]!.seq).toBe(3);
+    watchdog.stop();
+  });
+
+  it('skips Core-closed members and resets evaluation epoch strictly after coordinator [done] posts', async () => {
+    const state = createInitialState();
+    state.active = true;
+    state.coordinatorReadSeq['main'] = 1;
+    state.members['closed-worker'] = {
+      alias: 'closed-worker',
+      concreteName: 'swarm-closed-1',
+      addedBy: 'coordinator',
+      group: null,
+      workspace: 'inherit',
+      model: 'm1',
+      channels: ['main'],
+      killed: false,
+      readSeq: { main: 0 },
+    };
+    state.members['live-worker'] = {
+      alias: 'live-worker',
+      concreteName: 'swarm-live-1',
+      addedBy: 'coordinator',
+      group: null,
+      workspace: 'inherit',
+      model: 'm1',
+      channels: ['main'],
+      killed: false,
+      readSeq: { main: 0 },
+    };
+
+    const board: SwarmBoardEntry[] = [
+      {
+        seq: 1,
+        ts: 1_000,
+        from: 'coordinator',
+        channel: 'main',
+        text: '@closed-worker @live-worker round 1 task',
+        mentions: ['closed-worker', 'live-worker'],
+      },
+    ];
+    let coreMembers: WatchdogCoreMember[] = [
+      { name: 'swarm-closed-1', busy: false, status: 'closed' },
+      { name: 'swarm-live-1', busy: false, status: 'running' },
+    ];
+    const alerts: StallWatchdogAlert[] = [];
+    let nextTs = 20_000;
+
+    const watchdog = new StallWatchdog(
+      {
+        stallCheckIntervalMs: 1_000,
+        stallIdleThresholdMs: 5_000,
+        stallCooldownMs: 10_000,
+      },
+      {
+        readSnapshot: async () => ({
+          state: structuredClone(state),
+          board: [...board],
+        }),
+        isLeaderBusy: () => false,
+        listCoreMembers: async () => coreMembers,
+        commitStallAlert: async (evaluate) => {
+          const alert = evaluate(state, board);
+          if (alert === null) return false;
+          alerts.push(alert);
+          board.push({
+            seq: board.length + 1,
+            ts: nextTs,
+            from: 'watchdog',
+            channel: alert.channel,
+            text: alert.text,
+            mentions: [alert.targetAlias],
+            kind: 'stall',
+          });
+          return true;
+        },
+      },
+      silentLog,
+    );
+
+    // Core-closed worker is skipped so live-worker receives the single [stall] alert.
+    expect(await watchdog.tick(20_000)).toBe(true);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.targetAlias).toBe('live-worker');
+    expect(alerts[0]!.seq).toBe(1);
+
+    // Worker posting `@coordinator [done]` is NOT a Swarm-done epoch boundary:
+    // if coordinator stalls without responding, watchdog still alerts @coordinator.
+    board.push({
+      seq: 3,
+      ts: 40_000,
+      from: 'live-worker',
+      channel: 'main',
+      text: '@coordinator [done] finished round 1 slice',
+      mentions: ['coordinator'],
+    });
+    state.members['live-worker']!.readSeq['main'] = 3;
+    nextTs = 60_000;
+    expect(await watchdog.tick(60_000)).toBe(true);
+    expect(alerts).toHaveLength(2);
+    expect(alerts[1]!.targetAlias).toBe('coordinator');
+    expect(alerts[1]!.seq).toBe(3);
+
+    // Coordinator posts `[done]` (no @) -> watchdog goes dormant even though
+    // round 1 posts remain unread by closed-worker / live-worker.
+    board.push({
+      seq: 5,
+      ts: 80_000,
+      from: 'coordinator',
+      channel: 'main',
+      text: '[done] Round 1 complete',
+      mentions: [],
+    });
+    state.coordinatorReadSeq['main'] = 5;
+    expect(await watchdog.tick(100_000)).toBe(false);
+    expect(alerts).toHaveLength(2);
+
+    // New Swarm round in the same Team AFTER `[done]`:
+    // live-worker reads seq 6 and replies at seq 7; coordinator reads seq 7.
+    // Watchdog MUST NOT alert on stale Round 1 posts (#1 or #3)!
+    board.push({
+      seq: 6,
+      ts: 120_000,
+      from: 'coordinator',
+      channel: 'main',
+      text: '@live-worker round 2 task',
+      mentions: ['live-worker'],
+    });
+    board.push({
+      seq: 7,
+      ts: 121_000,
+      from: 'live-worker',
+      channel: 'main',
+      text: 'round 2 acknowledged and done',
+      mentions: [],
+    });
+    state.coordinatorReadSeq['main'] = 7;
+    state.members['live-worker']!.readSeq['main'] = 7;
+    expect(await watchdog.tick(150_000)).toBe(false);
+    expect(alerts).toHaveLength(2);
+
+    // If ALL workers are Core-closed, watchdog stays silent even on unread posts.
+    board.push({
+      seq: 8,
+      ts: 160_000,
+      from: 'coordinator',
+      channel: 'main',
+      text: '@live-worker round 2 follow-up',
+      mentions: ['live-worker'],
+    });
+    coreMembers = [
+      { name: 'swarm-closed-1', busy: false, status: 'closed' },
+      { name: 'swarm-live-1', busy: false, status: 'closed' },
+    ];
+    expect(await watchdog.tick(200_000)).toBe(false);
+    expect(alerts).toHaveLength(2);
+
     watchdog.stop();
   });
 });
@@ -713,6 +906,285 @@ describe('plugin config validation', () => {
         mode: 'managed',
         cleanup: 'delete-on-close',
       });
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers full wakeup body up to 4000 chars advancing readSeq, falls back to read_board(seqs=[seq]) when truncated, keeps handleLeaderInput pure, and enforces derived group collisions', async () => {
+    const { TeamSwarm } = await import('../src/coordinator.js');
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-align-'));
+    try {
+      const leaderDelivered: string[] = [];
+      const workerDelivered: string[] = [];
+      let seq = 0;
+
+      const fakeTeam = {
+        id: 'team-align',
+        name: 'team-align',
+        workspace: '/repo/root',
+        closed: new Promise<void>(() => undefined),
+        leaderBusy: () => false,
+        submitLeader: async (input: { text: string }) => {
+          leaderDelivered.push(input.text);
+          return { status: 'submitted' as const };
+        },
+        hooks: {} as never,
+        members: {
+          list: async () => [],
+          runtimes: async () => [{ id: 'm1' }],
+          spawn: async (input: {
+            onCreated?: (name: string) => void | Promise<void>;
+          }) => {
+            const concrete = `real-${seq++}`;
+            await input.onCreated?.(concrete);
+            const draft = {
+              instructions: [] as string[],
+              skillSources: [],
+              mcpServers: [],
+              suppressDefaultMemberChannel: false,
+            };
+            await swarm.handleTeammateIsolation(draft, concrete);
+            await swarm.handleTeammateTools(draft, concrete);
+            (draft as { onAccepted?: () => void }).onAccepted?.();
+            return {
+              status: 'submitted' as const,
+              member: {
+                name: concrete,
+                status: 'running' as const,
+                runtimeStatus: null,
+                busy: false,
+                agentRuntime: 'm1',
+                intent: null,
+                workspacePath: '/repo/root',
+                branch: null,
+              },
+            };
+          },
+          send: async (_name: string, input: { text: string }) => {
+            workerDelivered.push(input.text);
+            return { status: 'submitted' as const };
+          },
+          close: async () => ({
+            worktree: {
+              path: '/repo/root',
+              branch: null,
+              cleanupState: 'not-managed' as const,
+            },
+          }),
+        },
+      };
+
+      const swarm = new TeamSwarm({
+        dispatcherId: 'd1',
+        team: fakeTeam as never,
+        stateDir,
+        skillsDir: stateDir,
+        config: DEFAULT_SWARM_CONFIG,
+        logger: silentLog,
+        emit: () => {},
+      });
+
+      // handleLeaderInput ONLY persists active=true & sets refreshLaunch=true:
+      // never pushes appendInstructions and never starts watchdog prematurely.
+      const inputCtx = {
+        source: 'channel',
+        text: 'please swarm it',
+        appendInstructions: [] as string[],
+        refreshLaunch: false,
+      };
+      const startSpy = vi.spyOn(swarm.watchdog, 'start');
+      await swarm.handleLeaderInput(inputCtx);
+      expect(inputCtx.refreshLaunch).toBe(true);
+      expect(inputCtx.appendInstructions).toEqual([]);
+      expect(startSpy).not.toHaveBeenCalled();
+
+      // Only handleLeaderLaunch + draft.onAccepted injects instructions & starts watchdog.
+      const leaderDraft = {
+        leaderName: 'lead',
+        instructions: [] as string[],
+        skillSources: [] as Array<{
+          name: string;
+          path: string;
+          source: string;
+        }>,
+        mcpServers: [] as unknown[],
+        onAccepted: undefined as (() => void) | undefined,
+      };
+      await swarm.handleLeaderLaunch(leaderDraft as never);
+      expect(leaderDraft.instructions).toHaveLength(1);
+      expect(startSpy).not.toHaveBeenCalled();
+      leaderDraft.onAccepted?.();
+      expect(startSpy).toHaveBeenCalledTimes(1);
+
+      // Subsequent "swarm it" after acceptance does not request another refresh.
+      const secondInput = {
+        source: 'channel',
+        text: 'swarm it again',
+        appendInstructions: [] as string[],
+        refreshLaunch: false,
+      };
+      await swarm.handleLeaderInput(secondInput);
+      expect(secondInput.refreshLaunch).toBe(false);
+      expect(secondInput.appendInstructions).toEqual([]);
+
+      // Add a 2-worker group `coder` -> startup announcement cursor advances past brief.
+      const added = await swarm.addWorkers(
+        { role: 'coordinator', alias: 'coordinator' },
+        { name: 'coder', brief: 'Work on slices', n: 2 },
+      );
+      const announceSeq = added['board_seq'] as number;
+      expect(
+        swarm.store.currentState().members['coder-1']!.readSeq['main'],
+      ).toBe(announceSeq);
+      expect(
+        swarm.store.currentState().members['coder-2']!.readSeq['main'],
+      ).toBe(announceSeq);
+
+      // Derived group collision check works even without persisted `state.groups`,
+      // including after all group members are killed.
+      await expect(
+        swarm.addWorkers(
+          { role: 'coordinator', alias: 'coordinator' },
+          { name: 'coder', brief: 'Collide with existing group' },
+        ),
+      ).rejects.toThrow(/already exists/);
+
+      // Full-body delivery (<= 4000 chars): clean AGY format, NO read_board hint, advances readSeq!
+      const mediumText = `@coder-1 ${'a'.repeat(500)}`;
+      const fullPost = await swarm.postMessage(
+        { role: 'coordinator', alias: 'coordinator' },
+        { text: mediumText },
+      );
+      const fullSeq = fullPost['seq'] as number;
+      expect(workerDelivered.at(-1)).toMatch(
+        new RegExp(
+          `^\\[swarm\\] #${fullSeq} \\(#main\\) @coordinator \\(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\)\\n`,
+        ),
+      );
+      expect(workerDelivered.at(-1)).toContain(mediumText);
+      expect(workerDelivered.at(-1)).not.toContain('read_board');
+      expect(
+        swarm.store.currentState().members['coder-1']!.readSeq['main'],
+      ).toBe(fullSeq);
+
+      // Truncated delivery (> 4000 chars): appends read_board(seqs=[seq]) hint,
+      // does NOT advance recipient's readSeq!
+      const longText = `@coder-1 ${'b'.repeat(4_100)}`;
+      const longPost = await swarm.postMessage(
+        { role: 'coordinator', alias: 'coordinator' },
+        { text: longText },
+      );
+      const longSeq = longPost['seq'] as number;
+      expect(workerDelivered.at(-1)).toMatch(
+        new RegExp(
+          `^\\[swarm\\] #${longSeq} \\(#main\\) @coordinator \\(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\)\\n`,
+        ),
+      );
+      expect(workerDelivered.at(-1)).toContain(
+        `Call read_board(seqs=[${longSeq}]) for full text.`,
+      );
+      expect(
+        swarm.store.currentState().members['coder-1']!.readSeq['main'],
+      ).toBe(fullSeq);
+
+      // Full-body delivery to @coordinator also advances coordinatorReadSeq.
+      const coder1Concrete =
+        swarm.store.currentState().members['coder-1']!.concreteName;
+      const toCoord = await swarm.postMessage(
+        { role: 'worker', alias: 'coder-1', concreteName: coder1Concrete },
+        { text: '@coordinator [done] ready for review' },
+      );
+      const coordSeq = toCoord['seq'] as number;
+      expect(leaderDelivered.at(-1)).toMatch(
+        new RegExp(
+          `^\\[swarm\\] #${coordSeq} \\(#main\\) @coder-1 \\(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\)\\n@coordinator \\[done\\] ready for review$`,
+        ),
+      );
+      expect(swarm.store.currentState().coordinatorReadSeq['main']).toBe(
+        coordSeq,
+      );
+
+      // Worker default post channel = first non-main subscribed channel, and
+      // read_board returns AGY { messages, head } and status Markdown table.
+      await swarm.manageChannel(
+        { role: 'coordinator', alias: 'coordinator' },
+        { op: 'create', channel: 'backend', description: 'Backend area' },
+      );
+      await swarm.manageChannel(
+        { role: 'coordinator', alias: 'coordinator' },
+        { op: 'subscribe', channel: 'backend', member: 'coder-1' },
+      );
+      const defaultChannelPost = await swarm.postMessage(
+        { role: 'worker', alias: 'coder-1', concreteName: coder1Concrete },
+        { text: 'backend area update' },
+      );
+      expect(defaultChannelPost['channel']).toBe('backend');
+      const backendSeq = defaultChannelPost['seq'] as number;
+
+      // Default view for coder-2 (main only) excludes #backend; channel='*' includes it.
+      const coder2Concrete =
+        swarm.store.currentState().members['coder-2']!.concreteName;
+      const coder2DefaultView = await swarm.readBoard(
+        { role: 'worker', alias: 'coder-2', concreteName: coder2Concrete },
+        {},
+      );
+      expect(coder2DefaultView.structured['head']).toBe(backendSeq);
+      const defaultMsgs = coder2DefaultView.structured['messages'] as Array<{
+        seq: number;
+        agent: string;
+        channel: string;
+        time: string;
+      }>;
+      expect(defaultMsgs.some((m) => m.seq === backendSeq)).toBe(false);
+      expect(defaultMsgs[0]!.agent).toBeTruthy();
+      expect(defaultMsgs[0]!.time).toMatch(
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+      );
+
+      const coder2AllView = await swarm.readBoard(
+        { role: 'worker', alias: 'coder-2', concreteName: coder2Concrete },
+        { channel: '*' },
+      );
+      const allMsgs = coder2AllView.structured['messages'] as Array<{
+        seq: number;
+      }>;
+      expect(allMsgs.some((m) => m.seq === backendSeq)).toBe(true);
+
+      // read_board(status=true) returns AGY Markdown table + structured { head, members }.
+      const statusBoard = await swarm.readBoard(
+        { role: 'coordinator', alias: 'coordinator' },
+        { status: true },
+      );
+      expect(statusBoard.structured['head']).toBe(backendSeq);
+      expect(statusBoard.text).toContain(`head: #${backendSeq}\n`);
+      expect(statusBoard.text).toContain(
+        '| member | state | read | last post | channels |',
+      );
+      expect(statusBoard.text).toContain('| coordinator |');
+      expect(statusBoard.text).toContain('| coder-1 |');
+
+      // swarm(action="status") returns coordinator + worker rows with AGY fields.
+      const statusPayload = await swarm.status();
+      expect(statusPayload['head']).toBe(backendSeq);
+      const rows = statusPayload['members'] as Array<{
+        name: string;
+        role: string;
+        state: string;
+        last_read_seq: number;
+        last_post_seq: number | null;
+        last_post_time: string | null;
+      }>;
+      expect(rows[0]!.name).toBe('coordinator');
+      expect(rows[0]!.role).toBe('coordinator');
+      const coder1Row = rows.find((r) => r.name === 'coder-1');
+      expect(coder1Row?.role).toBe('worker');
+      expect(coder1Row?.last_post_seq).toBe(backendSeq);
+      expect(coder1Row?.last_post_time).toMatch(
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+      );
+
+      swarm.stop();
     } finally {
       await rm(stateDir, { recursive: true, force: true });
     }

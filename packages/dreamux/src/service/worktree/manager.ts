@@ -127,7 +127,8 @@ export class WorktreeManager {
       await assertDirectory(sourceCwd);
       return {
         sourceCwd,
-        sourceRepo: await this.tryRepoRoot(sourceCwd),
+        sourceRepo:
+          (await this.tryResolveGitRepo(sourceCwd))?.sourceRepo ?? null,
         runtimeCwd: sourceCwd,
         worktree: reuseCwdWorktree(sourceCwd, input.request?.cleanup ?? 'keep'),
       };
@@ -156,25 +157,25 @@ export class WorktreeManager {
           `(~/.dreamux); dispatcher workspace resolves there: ${dispatcherWorkspace}`,
       );
     }
-    const sourceRepo =
+    const resolvedRepo =
       input.baseRefCwd === undefined
-        ? await this.repoRoot(sourceCwd)
-        : await this.tryRepoRoot(sourceCwd);
-    if (sourceRepo === null) {
+        ? await this.resolveGitRepo(sourceCwd)
+        : await this.tryResolveGitRepo(sourceCwd);
+    if (resolvedRepo === null) {
       throw new ValidationError(
         `a managed repo needs a Git repository at ${sourceCwd}; pass repo.path`,
       );
     }
+    const { sourceRepo, isLinkedWorktree } = resolvedRepo;
     const canonicalRepoRoot = await realpath(sourceRepo);
     const slug = validateWorktreeSlug(input.teammateName);
     const branch =
       input.request?.branch ?? `dreamux/${teamMateNameSegment(slug)}`;
     let baseRef = input.request?.base_ref ?? 'HEAD';
-    if (
-      input.baseRefCwd !== undefined &&
-      !(await hasBranch(sourceRepo, branch))
-    ) {
-      const result = await git(input.baseRefCwd, [
+    const baseRefCwd =
+      input.baseRefCwd ?? (isLinkedWorktree ? sourceCwd : undefined);
+    if (baseRefCwd !== undefined && !(await hasBranch(sourceRepo, branch))) {
+      const result = await git(baseRefCwd, [
         'rev-parse',
         '--verify',
         '--end-of-options',
@@ -489,13 +490,53 @@ export class WorktreeManager {
   }
 
   private async repoRoot(cwd: string): Promise<string> {
-    const result = await git(cwd, ['rev-parse', '--show-toplevel']);
-    return result.stdout.trim();
+    return (await this.resolveGitRepo(cwd)).sourceRepo;
   }
 
-  private async tryRepoRoot(cwd: string): Promise<string | null> {
+  /**
+   * Resolve the stable main repository root (never a deletable linked worktree)
+   * and report whether `cwd` itself sits inside a linked worktree.
+   *
+   * Supports both standard working-tree repositories and bare repositories.
+   */
+  private async resolveGitRepo(
+    cwd: string,
+  ): Promise<{ sourceRepo: string; isLinkedWorktree: boolean }> {
+    const revParse = await git(cwd, [
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-common-dir',
+      '--git-dir',
+    ]);
+    const [commonDir, gitDir] = revParse.stdout.trim().split(/\r?\n/);
+    if (!commonDir || !gitDir) {
+      throw new Error(`unable to resolve Git repository at ${cwd}`);
+    }
+    const isLinkedWorktree =
+      (await canonicalPath(commonDir)) !== (await canonicalPath(gitDir));
+    if (!isLinkedWorktree) {
+      try {
+        const top = await git(cwd, ['rev-parse', '--show-toplevel']);
+        return { sourceRepo: top.stdout.trim(), isLinkedWorktree: false };
+      } catch {
+        // Bare repository (or inside .git): fall through to main worktree / commonDir.
+      }
+    }
+    const list = await git(commonDir, ['worktree', 'list', '--porcelain']);
+    const first = list.stdout
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('worktree '));
+    return {
+      sourceRepo: first ? first.slice('worktree '.length) : commonDir,
+      isLinkedWorktree,
+    };
+  }
+
+  private async tryResolveGitRepo(
+    cwd: string,
+  ): Promise<{ sourceRepo: string; isLinkedWorktree: boolean } | null> {
     try {
-      return await this.repoRoot(cwd);
+      return await this.resolveGitRepo(cwd);
     } catch {
       return null;
     }

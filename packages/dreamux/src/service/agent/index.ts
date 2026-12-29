@@ -31,7 +31,6 @@ import type {
 } from '../worktree/manager.js';
 import { resolveSpawnWorkspace } from '../worktree/workspaces.js';
 import { readAgentActivity } from './activity.js';
-import { toSubmissionResult } from './admission.js';
 import { teamMateNotFound } from './errors.js';
 import type { AgentServiceFactory, UnbuiltAgent } from './factory.js';
 import type { TeamMateMessagingOwner } from './member-mcp.js';
@@ -177,20 +176,14 @@ export class TeammateCollection implements TeammateOps {
   private async spawnAdmitted(
     input: SpawnTeamMateInput,
   ): Promise<AgentEntitySpawnResult> {
-    const entity = await this.createFreshEntity(input, true);
+    const entity = await this.createFreshEntity(input);
     try {
-      const recipient = this.opts.completionOwner.completionRecipient();
       const callerKind = this.teamScope === null ? 'dispatcher' : 'team_leader';
-      const submission = await entity.submitInput({
+      return await entity.send({
         source: AGENT_TASK_SOURCE,
         text: input.prompt,
         reminder: input.reminder ?? taskReminderForCaller(callerKind),
-        ...(recipient !== undefined ? { completionRecipient: recipient } : {}),
       });
-      return {
-        teammate: entity.status(),
-        ...toSubmissionResult(submission),
-      };
     } catch (error) {
       await this.closeAfterFailedCreation(entity);
       throw error;
@@ -214,7 +207,7 @@ export class TeammateCollection implements TeammateOps {
       // find the published entity still locked ("is locked"). Ownership of the
       // lock passes to the caller only when the build succeeds.
       let handle: LockedTeammate | undefined;
-      await this.createFreshEntity(input, false, options, (entity) => {
+      await this.createFreshEntity(input, options, (entity) => {
         const locked = entity.lock();
         handle = locked;
         return () => locked.unlock();
@@ -316,7 +309,6 @@ export class TeammateCollection implements TeammateOps {
       intent: input.intent,
       ...(input.attrs !== undefined ? { attrs: input.attrs } : {}),
       ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
-      completionRecipient: this.opts.completionOwner.completionRecipient(),
     });
     // Cached only now: a reopen that failed leaves nothing behind, so a
     // closed TeamMate never occupies the live collection as the closed thing
@@ -348,7 +340,7 @@ export class TeammateCollection implements TeammateOps {
     // already history constructs nothing.
     const resolved = await this.resolveEntity(name);
     if (resolved instanceof AgentService) {
-      if (input.ifIdle === true && resolved.hasActiveTurn()) {
+      if (input.ifIdle === true && resolved.isBusy()) {
         throw new Error(`TeamMate ${JSON.stringify(name)} is busy`);
       }
       return resolved.close({ note });
@@ -494,7 +486,7 @@ export class TeammateCollection implements TeammateOps {
     return (
       this.reopening.has(name) ||
       this.materializations.has(name) ||
-      (this.liveEntity(name)?.hasActiveTurn() ?? false)
+      (this.liveEntity(name)?.isBusy() ?? false)
     );
   }
 
@@ -677,8 +669,7 @@ export class TeammateCollection implements TeammateOps {
 
   private async createFreshEntity(
     input: SpawnTeamMateInput,
-    ordinary: boolean,
-    options: CreateLockedTeammateOptions = {},
+    options?: CreateLockedTeammateOptions,
     /**
      * Runs on the built entity before it is published, and returns what
      * undoes it. The undo runs if publication then fails, before the failed
@@ -763,7 +754,7 @@ export class TeammateCollection implements TeammateOps {
         }
       }
       const entity = unbuilt.build(
-        await this.teammateOptions(unbuilt.identity, ordinary, options),
+        await this.teammateOptions(unbuilt.identity, options),
       );
       this.subscribeState(entity);
       let undo: (() => void) | undefined;
@@ -822,9 +813,7 @@ export class TeammateCollection implements TeammateOps {
 
   /** Build from the same bound store that resolved this member's record. */
   private async buildEntity(unbuilt: UnbuiltAgent): Promise<AgentService> {
-    const entity = unbuilt.build(
-      await this.teammateOptions(unbuilt.identity, true, {}),
-    );
+    const entity = unbuilt.build(await this.teammateOptions(unbuilt.identity));
     this.subscribeState(entity);
     return entity;
   }
@@ -844,13 +833,11 @@ export class TeammateCollection implements TeammateOps {
    */
   private teammateOptions(
     identity: AgentEntityIdentity,
-    ordinary: boolean,
-    options: CreateLockedTeammateOptions,
+    options?: CreateLockedTeammateOptions,
   ): Promise<Omit<TeammateServiceOptions, 'role'>> {
     return buildTeammateServiceOptions({
       identity,
       teamScope: this.teamScope,
-      ordinary,
       options,
       teammateLaunch: this.opts.teammateLaunch,
       messagingOwner: this.opts.messagingOwner,

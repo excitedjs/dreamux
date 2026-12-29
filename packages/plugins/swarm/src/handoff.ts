@@ -191,9 +191,6 @@ export async function switchSwarmWorkerModel(
     readonly reason?: string | undefined;
   },
 ): Promise<JsonRecord> {
-  if (caller.role !== 'coordinator') {
-    throw new Error('only the coordinator may switch worker models');
-  }
   const runtimes = await ctx.team.members.runtimes();
   const validIds = runtimes.map((r) => r.id);
   if (!validIds.includes(input.model)) {
@@ -204,9 +201,16 @@ export async function switchSwarmWorkerModel(
 
   const { targets: reservedMembers, potentialBorrowers } =
     await reserveLifecycleTargets(ctx, input.name, (state, aliases) => {
+      assertActiveWorkerCaller(state, caller);
       for (const alias of aliases) {
-        if (state.members[alias]!.killed) {
+        const member = state.members[alias]!;
+        if (member.killed) {
           throw new Error(`cannot switch model of killed member '@${alias}'`);
+        }
+        if (caller.role === 'worker' && member.addedBy !== caller.alias) {
+          throw new Error(
+            `worker @${caller.alias} may only switch model of helpers it added; @${alias} was added by @${member.addedBy}`,
+          );
         }
       }
     });

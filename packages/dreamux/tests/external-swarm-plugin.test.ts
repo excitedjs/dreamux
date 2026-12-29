@@ -274,25 +274,54 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(leaderGen2.inputs.length).toBe(leaderInputsBefore);
 
-    // 6. Worker posts to `#backend` mentioning `@coordinator` -> wakes TeamLeader via doorbell!
+    // 6. Worker omits `channel` -> defaults to first non-main subscribed channel (`#backend`),
+    //    and `@coordinator` wakes TeamLeader via AGY-formatted full-body doorbell!
     const postRes = await callTool(coder1Token, 'post_message', {
-      channel: 'backend',
       text: '@coordinator API endpoints ready for review!',
     });
     expect(postRes.ok).toBe(true);
     if (postRes.ok) {
+      expect((postRes.structured as { channel: string }).channel).toBe(
+        'backend',
+      );
       expect((postRes.structured as { woke: string[] }).woke).toEqual([
         'coordinator',
       ]);
     }
     expect(leaderGen2.inputs.length).toBe(leaderInputsBefore + 1);
-    expect(leaderGen2.inputs.at(-1)).toContain(
-      'API endpoints ready for review!',
+    const backendSeq = postRes.ok
+      ? (postRes.structured as { seq: number }).seq
+      : 0;
+    expect(leaderGen2.inputs.at(-1)).toMatch(
+      new RegExp(
+        `\\[swarm\\] #${backendSeq} \\(#backend\\) @coder-1 \\(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\)\\n@coordinator API endpoints ready for review!`,
+      ),
     );
+    expect(leaderGen2.inputs.at(-1)).not.toContain('read_board');
     leaderGen2.submissions.at(-1)!.complete('Reviewed.');
 
-    // 7. Recursive helper: coder-1 adds helper `lint` (inherits channels + coder-1's worktree, `added_by: 'coder-1'`).
-    //    Unsubscribe `coder-2` from `#backend` first to test strict channel visibility on `seqs`, mentions, and handoff!
+    // Verify full-body delivery advanced coordinator's read cursor automatically without calling read_board.
+    const statusAfterDelivery = await callTool(leaderSwarmToken!, 'swarm', {
+      action: 'status',
+    });
+    expect(statusAfterDelivery.ok).toBe(true);
+    if (statusAfterDelivery.ok) {
+      const members = (
+        statusAfterDelivery.structured as {
+          members: Array<{
+            name: string;
+            role: string;
+            read_seq: Record<string, number>;
+          }>;
+        }
+      ).members;
+      const coordRow = members.find((m) => m.name === 'coordinator');
+      expect(coordRow?.role).toBe('coordinator');
+      expect(coordRow?.read_seq['backend']).toBe(backendSeq);
+    }
+
+    // 7. Channels, cross-channel @mentions, read_board formats, and recursive helpers:
+    //    Unsubscribe `coder-2` from `#backend`.
     const unsubRes = await callTool(coder2Token, 'swarm', {
       action: 'channel',
       channel_op: 'unsubscribe',
@@ -308,36 +337,61 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     });
     expect(unsubMain.ok).toBe(false);
 
-    const backendPostSeq = postRes.ok
-      ? (postRes.structured as { seq: number }).seq
-      : 0;
+    // Default `read_board` view for coder-2 (main only) omits `#backend`,
+    // while explicit `seqs` and `channel: "*"` allow reading cross-channel posts!
+    const coder2DefaultBoard = await callTool(coder2Token, 'read_board', {});
+    expect(coder2DefaultBoard.ok).toBe(true);
+    if (coder2DefaultBoard.ok) {
+      const payload = coder2DefaultBoard.structured as {
+        head: number;
+        messages: Array<{ seq: number; agent: string; time: string }>;
+      };
+      expect(payload.head).toBe(backendSeq);
+      expect(payload.messages.some((m) => m.seq === backendSeq)).toBe(false);
+    }
+
     const coder2ReadSeqs = await callTool(coder2Token, 'read_board', {
-      seqs: [backendPostSeq],
+      seqs: [backendSeq],
     });
     expect(coder2ReadSeqs.ok).toBe(true);
     if (coder2ReadSeqs.ok) {
-      // Unsubscribed worker CANNOT read `#backend` entry even via explicit `seqs`!
-      expect(
-        (coder2ReadSeqs.structured as { entries: unknown[] }).entries,
-      ).toEqual([]);
+      const payload = coder2ReadSeqs.structured as {
+        messages: Array<{ seq: number; agent: string; channel: string }>;
+      };
+      expect(payload.messages).toHaveLength(1);
+      expect(payload.messages[0]!.seq).toBe(backendSeq);
+      expect(payload.messages[0]!.agent).toBe('coder-1');
+      expect(payload.messages[0]!.channel).toBe('backend');
     }
 
-    // Mentioning unsubscribed `@coder-2` in `#backend` must NOT wake coder-2 or leak preview (B2).
-    const coder2InputsBefore = coder2Runtime.inputs.length;
-    const leakAttempt = await callTool(coder1Token, 'post_message', {
-      channel: 'backend',
-      text: '@coder-2 secret backend payload',
+    const coder2StarBoard = await callTool(coder2Token, 'read_board', {
+      channel: '*',
     });
-    expect(leakAttempt.ok).toBe(true);
-    if (leakAttempt.ok) {
-      expect((leakAttempt.structured as { woke: string[] }).woke).toEqual([]);
-      expect(
-        (leakAttempt.structured as { warnings?: string[] }).warnings?.some(
-          (w) => w.includes('not subscribed'),
-        ),
-      ).toBe(true);
+    expect(coder2StarBoard.ok).toBe(true);
+    if (coder2StarBoard.ok) {
+      const msgs = (
+        coder2StarBoard.structured as { messages: Array<{ seq: number }> }
+      ).messages;
+      expect(msgs.some((m) => m.seq === backendSeq)).toBe(true);
     }
-    expect(coder2Runtime.inputs.length).toBe(coder2InputsBefore);
+
+    // Mentions cross channels: mentioning `@coder-2` in `#backend` wakes coder-2!
+    const coder2InputsBefore = coder2Runtime.inputs.length;
+    const crossMention = await callTool(coder1Token, 'post_message', {
+      channel: 'backend',
+      text: '@coder-2 please match the schema in #2',
+    });
+    expect(crossMention.ok).toBe(true);
+    if (crossMention.ok) {
+      expect((crossMention.structured as { woke: string[] }).woke).toEqual([
+        'coder-2',
+      ]);
+    }
+    expect(coder2Runtime.inputs.length).toBe(coder2InputsBefore + 1);
+    expect(coder2Runtime.inputs.at(-1)).toContain(
+      'please match the schema in #2',
+    );
+    coder2Runtime.submissions.at(-1)!.complete('Schema noted.');
 
     const helperRes = await callTool(coder1Token, 'swarm', {
       action: 'add',
@@ -368,8 +422,16 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       expect(killParentWhileBorrowed.message).toContain('@lint');
     }
 
-    // Round 2 I5: Switching an `inherit` helper's model preserves coder-1's worktree cwd!
-    const lintSwitched = await callTool(leaderSwarmToken!, 'swarm', {
+    // Worker `coder-1` CAN switch the model of its own idle helper `lint`
+    // (preserving coder-1's worktree cwd), but CANNOT switch sibling `coder-2`!
+    const forbiddenModelSwitch = await callTool(coder1Token, 'swarm', {
+      action: 'model',
+      name: 'coder-2',
+      model: 'alt-model',
+    });
+    expect(forbiddenModelSwitch.ok).toBe(false);
+
+    const lintSwitched = await callTool(coder1Token, 'swarm', {
       action: 'model',
       name: 'lint',
       model: 'alt-model',
@@ -410,31 +472,55 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     expect(coder2Replacement.context.mcpServers.map((s) => s.name)).toEqual([
       'swarm',
     ]);
-    // Verify B2: coder-2's replacement handoff prompt does NOT leak `#backend` messages!
-    expect(coder2Replacement.inputs[0]).not.toContain('secret backend payload');
+    // Verify handoff context stays scoped to coder-2's own subscribed channels.
+    expect(coder2Replacement.inputs[0]).not.toContain(
+      'please match the schema in #2',
+    );
     expect(coder2Replacement.inputs[0]).not.toContain(
       'API endpoints ready for review!',
     );
     coder2Replacement.submissions[0]!.complete('Handoff complete.');
 
-    // Verify I10: `status` includes `read_seq`, `last_post`, and `plan`!
+    // Verify `swarm(action="status")` and `read_board(status=true)` AGY formats!
     const statusRes = await callTool(leaderSwarmToken!, 'swarm', {
       action: 'status',
     });
     expect(statusRes.ok).toBe(true);
     if (statusRes.ok) {
       const payload = statusRes.structured as {
+        head: number;
         plan: { goal: string | null };
         members: Array<{
-          alias: string;
-          read_seq: Record<string, number>;
-          last_post: unknown;
+          name: string;
+          role: string;
+          last_read_seq: number;
+          last_post_seq: number | null;
+          last_post_time: string | null;
         }>;
       };
+      expect(payload.head).toBeGreaterThan(0);
       expect(payload.plan.goal).toBe('Deliver backend + frontend cleanly');
-      const c1 = payload.members.find((m) => m.alias === 'coder-1');
-      expect(c1?.read_seq).toBeDefined();
-      expect(c1?.last_post).not.toBeNull();
+      const coord = payload.members.find((m) => m.name === 'coordinator');
+      expect(coord?.role).toBe('coordinator');
+      const c1 = payload.members.find((m) => m.name === 'coder-1');
+      expect(c1?.role).toBe('worker');
+      expect(c1?.last_post_seq).not.toBeNull();
+      expect(c1?.last_post_time).toMatch(
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+      );
+    }
+
+    const statusTableRes = await callTool(leaderSwarmToken!, 'read_board', {
+      status: true,
+    });
+    expect(statusTableRes.ok).toBe(true);
+    if (statusTableRes.ok) {
+      expect(statusTableRes.text).toContain('head: #');
+      expect(statusTableRes.text).toContain(
+        '| member | state | read | last post | channels |',
+      );
+      expect(statusTableRes.text).toContain('| coordinator |');
+      expect(statusTableRes.text).toContain('| coder-1 |');
     }
 
     // Verify I8: read-only Plugin API emits frozen snapshots (mutations fail / cannot corrupt store).
@@ -570,4 +656,255 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     expect(workerRt.stopCount).toBe(1);
     leaderGen2.submissions[0]!.complete('spawned');
   });
+
+  it('does not inject Swarm instructions or start watchdog when another plugin collides on leader MCP name "swarm"', async () => {
+    const repoDir = await createGitRepo();
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-leader-col-'));
+    tempDirs.push(stateDir);
+
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'leader-col', publishReady: true });
+    provider.planNext({ continuity: 'resumed', publishReady: true });
+
+    const fixture = await dispatcherFixture({ provider });
+
+    // An earlier plugin claims MCP server name 'swarm' on leaderLaunch!
+    fixture.host.hooks.team.tap('conflicting-leader-plugin', (team) => {
+      team.hooks.leaderLaunch.tapPromise(
+        'conflicting-leader-plugin',
+        async (draft) => {
+          draft.mcpServers.push({
+            name: 'swarm',
+            tools: [
+              {
+                descriptor: {
+                  name: 'noop',
+                  title: 'Noop',
+                  description: 'Colliding leader server',
+                  inputSchema: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {},
+                  },
+                },
+                execute: async () => ({
+                  ok: true,
+                  structured: { owner: 'conflicting-leader-plugin' },
+                }),
+              },
+            ],
+          });
+        },
+      );
+    });
+
+    const plugin = createSwarmPlugin();
+    const dispatcherHook = new SyncHook<[typeof fixture.host]>(['dispatcher']);
+    const host: ServerHost = {
+      config: plugin.config?.read(undefined),
+      logger: fixture.log,
+      stateDir,
+      hooks: Object.freeze({
+        dispatcher:
+          dispatcherHook as unknown as ServerHost['hooks']['dispatcher'],
+        plugin: new HookMap(
+          () => new SyncHook<[unknown]>(['api']),
+        ) as unknown as ServerHost['hooks']['plugin'],
+      }),
+    };
+    plugin.server?.(host);
+    dispatcherHook.call(fixture.host);
+
+    const createCommand: TeamCreateCommand = {
+      request_id: 'swarm-leader-col-1',
+      name_prefix: 'swarm-leader-col',
+      intent: 'Verify leader MCP collision leaves instructions clean',
+      leader: { agent_runtime: 'controlled', prompt: 'Ready' },
+      repo: { mode: 'reuse-cwd', path: repoDir },
+    };
+    const created = await fixture.teams.createFromRequest({
+      requestId: createCommand.request_id,
+      payloadHash: teamCreatePayloadHash(createCommand),
+      command: createCommand,
+      deliverCompletionToDispatcher: false,
+    });
+    provider.runtimes[0]!.submissions[0]!.complete('ready');
+
+    const res = await fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'swarm it please',
+      deliverCompletionToDispatcher: false,
+    });
+    expect(res.status).toBe('submitted');
+
+    const leaderGen2 = provider.runtimes[1]!;
+    // Swarm's leaderLaunch draft was rejected on MCP name collision:
+    // neither skill nor Swarm instructions were injected into launch or input reminder.
+    expect(
+      leaderGen2.context.skillSources.some((s) => s.name === 'swarm'),
+    ).toBe(false);
+    const leaderSystemText = [
+      leaderGen2.context.systemPrompt?.replace ?? '',
+      ...(leaderGen2.context.systemPrompt?.append ?? []),
+    ].join('\n');
+    expect(leaderSystemText).not.toContain('You are the Swarm coordinator');
+    expect(leaderGen2.inputs[0]).not.toContain('Dreamux Swarm mode is active');
+    expect(leaderGen2.inputs[0]).not.toContain('You are the Swarm coordinator');
+
+    // The colliding plugin owns the `'swarm'` MCP server, not Dreamux Swarm.
+    const collidingToken = findLeaseToken(
+      leaderGen2.context.mcpServers,
+      'swarm',
+    )!;
+    expect(collidingToken).toBeTruthy();
+    const noopRes = await fixture.mcpLeases.invoke(collidingToken, {
+      name: 'noop',
+      arguments: {},
+    });
+    expect(noopRes).toEqual({
+      ok: true,
+      structured: { owner: 'conflicting-leader-plugin' },
+    });
+    const swarmToolRes = await fixture.mcpLeases.invoke(collidingToken, {
+      name: 'swarm',
+      arguments: { action: 'status' },
+    });
+    expect(swarmToolRes.ok).toBe(false);
+    leaderGen2.submissions[0]!.complete('done');
+  });
+
+  it('cleans up nested share worktrees cleanly even when parent share worker is killed before child', async () => {
+    const repoDir = await createGitRepo();
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-nested-wt-'));
+    tempDirs.push(stateDir);
+
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'leader-nested', publishReady: true });
+    provider.planNext({ continuity: 'resumed', publishReady: true });
+
+    const fixture = await dispatcherFixture({ provider });
+    const plugin = createSwarmPlugin();
+    const dispatcherHook = new SyncHook<[typeof fixture.host]>(['dispatcher']);
+    const host: ServerHost = {
+      config: plugin.config?.read(undefined),
+      logger: fixture.log,
+      stateDir,
+      hooks: Object.freeze({
+        dispatcher:
+          dispatcherHook as unknown as ServerHost['hooks']['dispatcher'],
+        plugin: new HookMap(
+          () => new SyncHook<[unknown]>(['api']),
+        ) as unknown as ServerHost['hooks']['plugin'],
+      }),
+    };
+    plugin.server?.(host);
+    dispatcherHook.call(fixture.host);
+
+    const createCommand: TeamCreateCommand = {
+      request_id: 'swarm-nested-1',
+      name_prefix: 'swarm-nested',
+      intent: 'Verify nested share worktree cleanup',
+      leader: { agent_runtime: 'controlled', prompt: 'Ready' },
+      repo: { mode: 'reuse-cwd', path: repoDir },
+    };
+    const created = await fixture.teams.createFromRequest({
+      requestId: createCommand.request_id,
+      payloadHash: teamCreatePayloadHash(createCommand),
+      command: createCommand,
+      deliverCompletionToDispatcher: false,
+    });
+    provider.runtimes[0]!.submissions[0]!.complete('ready');
+
+    await fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'swarm it',
+      deliverCompletionToDispatcher: false,
+    });
+    const leaderGen2 = provider.runtimes[1]!;
+    const leaderToken = findLeaseToken(leaderGen2.context.mcpServers, 'swarm')!;
+
+    // 1. Coordinator spawns `coder-1` with `workspace: 'share'`.
+    const addCoder = await fixture.mcpLeases.invoke(leaderToken, {
+      name: 'swarm',
+      arguments: {
+        action: 'add',
+        name: 'coder-1',
+        brief: 'Parent share worker',
+        workspace: 'share',
+      },
+    });
+    expect(addCoder.ok).toBe(true);
+    const coder1Path = addCoder.ok
+      ? (
+          addCoder.structured as {
+            added: Array<{ workspace_path: string }>;
+          }
+        ).added[0]!.workspace_path
+      : '';
+    expect(coder1Path).not.toBe(repoDir);
+    expect(await exists(coder1Path)).toBe(true);
+
+    const coder1Runtime = provider.runtimes[2]!;
+    const coder1Token = findLeaseToken(
+      coder1Runtime.context.mcpServers,
+      'swarm',
+    )!;
+
+    // 2. `coder-1` spawns helper `sub` ALSO with `workspace: 'share'` (nested linked worktree).
+    const addSub = await fixture.mcpLeases.invoke(coder1Token, {
+      name: 'swarm',
+      arguments: {
+        action: 'add',
+        name: 'sub',
+        brief: 'Nested share helper',
+        workspace: 'share',
+      },
+    });
+    expect(addSub.ok).toBe(true);
+    const subPath = addSub.ok
+      ? (
+          addSub.structured as {
+            added: Array<{ workspace_path: string }>;
+          }
+        ).added[0]!.workspace_path
+      : '';
+    expect(subPath).not.toBe(repoDir);
+    expect(subPath).not.toBe(coder1Path);
+    expect(await exists(subPath)).toBe(true);
+
+    const subRuntime = provider.runtimes[3]!;
+    coder1Runtime.submissions[0]!.complete('parent done');
+    subRuntime.submissions[0]!.complete('child done');
+    leaderGen2.submissions[0]!.complete('dispatched');
+
+    // 3. Coordinator kills `coder-1` FIRST -> deletes parent worktree cleanly.
+    const killCoder = await fixture.mcpLeases.invoke(leaderToken, {
+      name: 'swarm',
+      arguments: { action: 'kill', name: 'coder-1' },
+    });
+    expect(killCoder).toEqual({
+      ok: true,
+      structured: { killed: ['coder-1'] },
+    });
+    expect(await exists(coder1Path)).toBe(false);
+    expect(await exists(subPath)).toBe(true);
+
+    // 4. Coordinator kills `sub` AFTER `coder-1`'s checkout is already deleted ->
+    // `sub`'s managed worktree must still be deleted cleanly (no retained-error).
+    const killSub = await fixture.mcpLeases.invoke(leaderToken, {
+      name: 'swarm',
+      arguments: { action: 'kill', name: 'sub' },
+    });
+    expect(killSub).toEqual({
+      ok: true,
+      structured: { killed: ['sub'] },
+    });
+    expect(await exists(subPath)).toBe(false);
+
+    const dissolve = await fixture.teams.dissolve(created.team_name, {
+      note: 'Nested share test finished',
+      force: true,
+    });
+    expect(dissolve.accepted).toBe(true);
+  }, 20_000);
 });

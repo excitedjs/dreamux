@@ -673,4 +673,69 @@ describe('Core plugin platform extensions', () => {
     expect(rt.inputs.at(-1)).toContain('healthy-reminder');
     rt.submissions.at(-1)!.complete('ok');
   });
+
+  it('guards TeamLeader plugin MCP delegates with team.assertOpen() as soon as dissolve begins', async () => {
+    const provider = new ControlledRuntimeProvider();
+    const stopGate = deferred<void>();
+    provider.planNext({ stopBarrier: stopGate.promise, publishReady: true });
+    const fixture = await dispatcherFixture({ provider });
+
+    let toolCalls = 0;
+    fixture.host.hooks.team.tap('guarded-plugin-mcp', (team) => {
+      team.hooks.leaderLaunch.tapPromise('add-guarded', async (draft) => {
+        draft.mcpServers.push({
+          name: 'guarded',
+          tools: [
+            {
+              descriptor: {
+                name: 'ping',
+                title: 'Ping',
+                description: 'Ping test tool',
+                inputSchema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {},
+                },
+              },
+              execute: async () => {
+                toolCalls += 1;
+                return { ok: true, structured: { ok: true } };
+              },
+            },
+          ],
+        });
+      });
+    });
+
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('guarded-mcp', 'Start leader'),
+    );
+    const rt = provider.runtimes[0]!;
+    const token = mcpToken(rt.context.mcpServers, 'guarded');
+    rt.submissions[0]!.complete('ready');
+
+    // Before dissolve, invocation succeeds.
+    await expect(
+      fixture.mcpLeases.invoke(token, { name: 'ping', arguments: {} }),
+    ).resolves.toEqual({ ok: true, structured: { ok: true } });
+    expect(toolCalls).toBe(1);
+
+    // Start dissolve; immediately (before closed write or lease revocation),
+    // assertOpen() must reject any plugin MCP call without running execute.
+    await fixture.teams.dissolve(created.team_name, {
+      note: 'closing team',
+      force: true,
+    });
+    const whileClosing = await fixture.mcpLeases.invoke(token, {
+      name: 'ping',
+      arguments: {},
+    });
+    expect(whileClosing.ok).toBe(false);
+    if (!whileClosing.ok) {
+      expect(whileClosing.message).toMatch(/closing|closed/i);
+    }
+    expect(toolCalls).toBe(1);
+
+    stopGate.resolve();
+  });
 });

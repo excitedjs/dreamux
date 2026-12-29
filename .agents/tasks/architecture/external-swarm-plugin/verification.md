@@ -20,6 +20,11 @@
   - Fixed worktree ownership boundary: `TeamPluginMembersPort.close()` now returns Core's authoritative `{ worktree: { path, branch, cleanupState } }` so Swarm's `handoff.ts` never probes the filesystem with `stat()`.
   - Simplified Core: `LaunchRefreshGate` reuses `InFlightWork`, `team/plugin-port.ts` reuses `repoWorktree` and `toSubmissionResult` (removing unused `turnId` and dead `'appended'` branch), and `mcp/plugin-delegates.ts` makes `guard` required and drops duplicate result assertions.
   - Stripped over-defense in Swarm: deleted blanket `EACCES` suppression / `mayHaveState` / `origin` patch, deleted nested `spawnErr` second-order compensation, unified `busyAliases` + `busyGroups` + `activeHelperAdds` into one `reservations` map, removed `restoreIfActive` and test-only root exports, restricted `board.jsonl` repair strictly to unterminated EOF lines, and shared one deep-frozen event snapshot per `emit()`.
+- **4-Model Live Dogfooding Swarm Review (`@kimi`, `@glm`, `@claude`, `@astra`) & AGY Verbatim Alignment Pass**:
+  - Fixed nested `share` worktree `source_repo` resolution in `WorktreeManager.resolveGitRepo` (stable main repo root while keeping `baseRefCwd` on the linked checkout) + standard and bare nested worktree tests.
+  - Guarded TeamLeader plugin MCP delegates with `team.assertOpen()` during dissolve.
+  - Deleted `suppressRequestedCompletion`, `ordinary` boolean, and dead `composeLaunchDraft` export; renamed `hasActiveTurn()` -> `isBusy()`; made `DispatcherLifecycleOptions.onStop` required; fixed Pi runtime `dreamux-` MCP prefix collision.
+  - Aligned `@excitedjs/dreamux-plugin-swarm` verbatim with AGY built-in Swarm across `skills/swarm/SKILL.md`, MCP tool/parameter descriptions, worker prompts, cross-channel `@mention` semantics, worker default post channel, `read_board(channel="*")`, worker `model` switching for own helpers, `{ messages, head }` + `read_board(status=true)` Markdown table + `swarm(action="status")` schema, full-body wakeup delivery (4,000-char cap + automatic `readSeq` advancement), single-lock `[done]`-epoch `StallWatchdog` skipping Core-`closed` members, and derived group membership without persisted `state.groups`.
 
 ## Automated Verification Gates
 

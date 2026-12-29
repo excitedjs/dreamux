@@ -488,4 +488,35 @@ describe('composeLaunchDraft', () => {
     expect(errors.map((e) => e.fields['tap'])).toEqual(['beta-tap']);
     expect(errors[0]?.fields['plugin']).toBe('beta');
   });
+
+  it('rejects a plugin MCP server colliding with reservedMcpServerNames', async () => {
+    const { log, errors } = recordingLog();
+    const hook = launchHook(log, 'launch');
+    hook.tapPromise('colliding', async (draft) => {
+      draft.instructions.push('dropped');
+      draft.mcpServers.push({
+        name: 'team',
+        tools: [
+          {
+            descriptor: {
+              name: 'ping',
+              title: 'Ping',
+              description: 'Ping',
+              inputSchema: { type: 'object', properties: {} },
+            },
+            execute: async () => ({ ok: true, structured: {} }),
+          },
+        ],
+      });
+    });
+    hook.tapPromise('clean', async (draft) => {
+      draft.instructions.push('kept');
+    });
+
+    const draft = await composeLaunchDraft(hook, [], ['team', 'cron']);
+
+    expect(draft.instructions).toEqual(['kept']);
+    expect(draft.mcpServers).toEqual([]);
+    expect(errors.map((e) => e.fields['tap'])).toEqual(['colliding']);
+  });
 });

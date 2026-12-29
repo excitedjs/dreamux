@@ -850,7 +850,7 @@ export class TeamService implements Team {
   }
 
   leaderBusy(): boolean {
-    return this.leader_?.hasActiveTurn() ?? false;
+    return this.leader_?.isBusy() ?? false;
   }
 
   submitLeader(

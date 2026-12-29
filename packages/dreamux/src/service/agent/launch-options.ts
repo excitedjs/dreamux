@@ -24,8 +24,7 @@ import { teammateSystemPromptOptions } from './system-prompt.js';
 export async function buildTeammateServiceOptions(input: {
   identity: AgentEntityIdentity;
   teamScope: string | null;
-  ordinary: boolean;
-  options: CreateLockedTeammateOptions;
+  options?: CreateLockedTeammateOptions | undefined;
   teammateLaunch: AsyncSeriesHook<
     [TeammateLaunchDraft, Readonly<{ teamId: string | null; name: string }>]
   >;
@@ -34,7 +33,8 @@ export async function buildTeammateServiceOptions(input: {
   mcp: Pick<TeammateAgentMcp, 'leases' | 'adminSocketPath'>;
   fence: WorkAdmission;
 }): Promise<Omit<TeammateServiceOptions, 'role'>> {
-  const { identity, ordinary, options } = input;
+  const { identity, options } = input;
+  const ordinary = options === undefined;
   const draft = await composeTeammateLaunchDraft(
     input.teammateLaunch,
     identity.skill_sources,
@@ -45,7 +45,7 @@ export async function buildTeammateServiceOptions(input: {
     ordinary && !draft.suppressDefaultMemberChannel;
   const systemPrompt = teammateSystemPromptOptions(
     identity,
-    options.systemPromptAppend,
+    options?.systemPromptAppend,
     draft.instructions,
     includeDefaultMemberChannel
       ? input.messagingOwner.memberOwner()
@@ -69,12 +69,9 @@ export async function buildTeammateServiceOptions(input: {
     runtimeId: childAgentRuntimeId(identity),
     loggerFields: { teammate: identity.name },
     skillSources: [...identity.skill_sources, ...draft.skillSources],
-    outputSchema: options.outputSchema,
+    outputSchema: options?.outputSchema,
     ...(includeDefaultMemberChannel
       ? { nativeResultRecipient: input.completionOwner.completionRecipient() }
-      : {}),
-    ...(draft.suppressDefaultMemberChannel
-      ? { suppressRequestedCompletion: true }
       : {}),
     ...(delegates.length > 0 ? { mcp: { ...input.mcp, delegates } } : {}),
     ...(systemPrompt ?? {}),

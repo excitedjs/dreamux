@@ -684,25 +684,10 @@ async function runLaunchComposition<D extends LaunchDraft, C extends unknown[]>(
  * fenced against `requiredSkillSources`, and plugin MCP servers are validated
  * per tap against `reservedMcpServerNames` and earlier taps.
  */
-export async function composeLaunchDraft<C extends unknown[] = []>(
-  hook: AsyncSeriesHook<[LaunchDraft, ...C]>,
-  requiredSkillSources: readonly AgentRuntimeSkillSource[],
-  ...context: C
-): Promise<LaunchDraft> {
-  return runLaunchComposition(
-    hook,
-    requiredSkillSources,
-    () => ({ instructions: [], skillSources: [], mcpServers: [] }),
-    [],
-    context,
-  );
-}
-
-/** Run `dispatcher.hooks.launch` with built-in server name collision checks. */
-export async function composeDispatcherLaunchDraft(
+export async function composeLaunchDraft(
   hook: AsyncSeriesHook<[LaunchDraft]>,
   requiredSkillSources: readonly AgentRuntimeSkillSource[],
-  reservedMcpServerNames: readonly string[],
+  reservedMcpServerNames: readonly string[] = [],
 ): Promise<LaunchDraft> {
   return runLaunchComposition(
     hook,

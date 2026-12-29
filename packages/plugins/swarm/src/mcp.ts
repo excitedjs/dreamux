@@ -149,6 +149,27 @@ async function runTool(
   }
 }
 
+async function runToolWithText(
+  fn: () => Promise<{
+    readonly structured: JsonRecord;
+    readonly text?: string;
+  }>,
+): Promise<PluginMcpToolResult> {
+  try {
+    const res = await fn();
+    return {
+      ok: true,
+      structured: res.structured,
+      ...(res.text !== undefined ? { text: res.text } : {}),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 /** Build the `swarm` PluginMcpServer scoped to either Coordinator or Worker. */
 export function buildSwarmMcpServer(
   swarm: TeamSwarm,
@@ -157,7 +178,7 @@ export function buildSwarmMcpServer(
   const allowedActions =
     caller.role === 'coordinator'
       ? ['title', 'models', 'status', 'add', 'kill', 'model', 'channel', 'plan']
-      : ['models', 'status', 'add', 'kill', 'channel'];
+      : ['models', 'status', 'add', 'kill', 'model', 'channel'];
 
   const swarmTool: PluginMcpTool = {
     descriptor: {
@@ -165,30 +186,86 @@ export function buildSwarmMcpServer(
       title: 'Manage Dreamux Swarm',
       description:
         caller.role === 'coordinator'
-          ? 'Manage the Swarm roster, models, channels, title, and plan. Actions: title, models, status, add, kill, model, channel, plan.'
-          : 'Inspect Swarm status/models, add scoped helpers, kill helpers you added, or manage channel subscriptions for yourself and your helpers.',
+          ? 'Manage the swarm of agents working with you on the shared message board. Actions: `add` spawns a worker under a roster name (or `<name>-1`..`<name>-<k>` when `tasks` or `n` is set) and posts `brief` publicly as `@<name> <brief>` (by default a worker starts fresh, so `brief` must state what it owns, what it must not touch, and what done looks like; `workspace:"share"` allocates an isolated managed git worktree while `"inherit"` shares your workspace); `models` lists configured runtimes; `status` reports every member\'s state (`waiting`, `working`, `stopped`, `killed`), model, read/post seqs, and channels; `model` hands off an idle worker or group to another runtime keeping its alias and recent visible board context; `kill` permanently closes a worker or group and deletes its `share` worktree (land work first); `title` names the swarm; `channel` manages topic channels (`create`, `list`, `subscribe`, `unsubscribe`, `archive`); `plan` maintains the shared goal, tasks, and threads.'
+          : 'Inspect swarm `status` and `models`, `add` scoped helpers (reporting back to you by name), `kill` or switch `model` of idle helpers you added, or manage `channel` (`list`, `subscribe`, `unsubscribe`) for yourself and your helpers.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         required: ['action'],
         properties: {
-          action: { type: 'string', enum: allowedActions },
-          title: { type: 'string' },
-          name: { type: 'string' },
-          brief: { type: 'string' },
-          model: { type: 'string' },
-          reason: { type: 'string' },
-          workspace: { type: 'string', enum: ['inherit', 'share'] },
-          channels: { type: 'array', items: { type: 'string' } },
-          n: { type: 'integer', minimum: 1, maximum: 32 },
-          tasks: { type: 'array', items: { type: 'string' } },
+          action: {
+            type: 'string',
+            enum: allowedActions,
+            description:
+              'What to do: status, models, add, model, kill, title, channel, or plan.',
+          },
+          title: {
+            type: 'string',
+            description:
+              'Short display title for the swarm (coordinator only).',
+          },
+          name: {
+            type: 'string',
+            description:
+              'Roster name of the worker for add, model, and kill (or base name when n > 1 or tasks is set). Lowercase, up to 24 of a-z, 0-9, -, _; not all, watchdog, coordinator, or coordinator-*.',
+          },
+          brief: {
+            type: 'string',
+            description:
+              "The worker's assignment for add: what it owns, what it must not touch, and what done looks like. Posted publicly on the board.",
+          },
+          model: {
+            type: 'string',
+            description:
+              'Configured Dreamux agent runtime id for add or model handoff. Leave unset on add to use the Team default.',
+          },
+          reason: {
+            type: 'string',
+            description: 'Optional reason recorded in a model handoff prompt.',
+          },
+          workspace: {
+            type: 'string',
+            enum: ['inherit', 'share'],
+            description:
+              'Where each worker works on add: `inherit` (default) reuses your workspace; `share` allocates an isolated managed git worktree deleted on kill.',
+          },
+          channels: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Topic channels to subscribe the worker to on add (everyone always sees main; first non-main channel becomes the worker default post channel).',
+          },
+          n: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 32,
+            description:
+              'Number of homogeneous copies to spawn (<name>-1..<name>-<n>) sharing one brief.',
+          },
+          tasks: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Per-worker slice targets for a sharded group (<name>-1..<name>-<len(tasks)>), each combined with the shared brief.',
+          },
           channel_op: {
             type: 'string',
             enum: ['create', 'list', 'subscribe', 'unsubscribe', 'archive'],
+            description: 'Operation for action="channel".',
           },
-          channel: { type: 'string' },
-          description: { type: 'string' },
-          member: { type: 'string' },
+          channel: {
+            type: 'string',
+            description: 'Channel name (without leading #).',
+          },
+          description: {
+            type: 'string',
+            description: 'Short topic description when creating a channel.',
+          },
+          member: {
+            type: 'string',
+            description:
+              'Target worker alias for channel subscribe/unsubscribe (defaults to caller).',
+          },
           plan_op: {
             type: 'string',
             enum: [
@@ -198,9 +275,13 @@ export function buildSwarmMcpServer(
               'remove_task',
               'upsert_thread',
             ],
+            description: 'Operation for action="plan".',
           },
-          goal: { type: 'string' },
-          task_id: { type: 'string' },
+          goal: { type: 'string', description: 'Shared swarm goal text.' },
+          task_id: {
+            type: 'string',
+            description: 'Task id to remove on plan_op="remove_task".',
+          },
           task: {
             type: 'object',
             additionalProperties: false,
@@ -306,14 +387,22 @@ export function buildSwarmMcpServer(
       name: 'post_message',
       title: 'Post to Swarm Board',
       description:
-        'Append a message to the shared Swarm board. Use @<alias>, @<group>, @all, @#<channel>, or @coordinator to wake targeted recipients.',
+        'Post a message to the swarm message board, where every agent can read it. Messages are tagged with your agent id.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         required: ['text'],
         properties: {
-          text: { type: 'string' },
-          channel: { type: 'string' },
+          text: {
+            type: 'string',
+            description:
+              'The message to post. Use @<alias>, @<group>, @all, @#<channel>, or @coordinator as wakeup doorbells (never CC).',
+          },
+          channel: {
+            type: 'string',
+            description:
+              "Channel to post in (without leading #). Defaults to the worker's first subscribed non-main channel, or 'main' for the coordinator and main-only workers.",
+          },
         },
       },
       annotations: {
@@ -335,16 +424,39 @@ export function buildSwarmMcpServer(
       name: 'read_board',
       title: 'Read Swarm Board',
       description:
-        'Read messages from the shared Swarm board by sequence number, limit, explicit seqs, or channel, optionally including current Swarm status.',
+        'Read messages from the swarm message board, oldest first. Each message carries a sequence number; pass the last one you have seen as `since` to read only what came after it, or `seqs` to read named messages and nothing else. Without `since` you get the most recent messages.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          since: { type: 'integer', minimum: 0 },
-          limit: { type: 'integer', minimum: 1, maximum: 200 },
-          seqs: { type: 'array', items: { type: 'integer', minimum: 1 } },
-          channel: { type: 'string' },
-          status: { type: 'boolean' },
+          since: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              'Return the oldest messages after this sequence number, rather than the most recent ones.',
+          },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 200,
+            description: 'Most messages to return. Default: 20.',
+          },
+          seqs: {
+            type: 'array',
+            items: { type: 'integer', minimum: 1 },
+            description:
+              'Return exactly these messages, by sequence number, ignoring `since` and `limit`.',
+          },
+          channel: {
+            type: 'string',
+            description:
+              "Channel to read; pass '*' for every channel, or omit to read your own view.",
+          },
+          status: {
+            type: 'boolean',
+            description:
+              "Return the compact roster status table instead of messages: each member's state, read #seq, last post, and channels.",
+          },
         },
       },
       annotations: {
@@ -354,7 +466,7 @@ export function buildSwarmMcpServer(
       },
     },
     execute: (args) =>
-      runTool(() =>
+      runToolWithText(() =>
         swarm.readBoard(caller, {
           since: asNumber(args, 'since'),
           limit: asNumber(args, 'limit'),

@@ -18,6 +18,14 @@ export function isMemberCollaborating(
   );
 }
 
+/** Derive ordered member records belonging to a `<name>-<k>` group from `state.members`. */
+export function groupMembers(
+  state: SwarmStateFile,
+  groupName: string,
+): SwarmMemberRecord[] {
+  return Object.values(state.members).filter((m) => m.group === groupName);
+}
+
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const PLACEHOLDER_TOKENS = new Set([
   'name',
@@ -89,17 +97,17 @@ export function extractMentionTokens(text: string): string[] {
 
 /**
  * Resolve extracted mentions against current Swarm state and posting channel.
- * Enforces channel visibility on every target (never delivers previews of an
- * unsubscribed channel), deduplicates by concrete recipient, excludes sender
- * and killed members, and emits explicit warnings.
+ * Mentions cross channels (`@<alias>`, `@<group>`, and `@all` reach live
+ * targets whatever channel the post is in; `@#<channel>` wakes subscribed live
+ * members plus `@coordinator`). Deduplicates by concrete recipient, excludes
+ * sender, killed, and retired members, and emits explicit warnings.
  */
 export function resolveMentions(
   state: SwarmStateFile,
   senderAlias: string,
-  channel: string,
+  _channel: string,
   text: string,
 ): MentionResolution {
-  const targetChannel = channel || DEFAULT_CHANNEL;
   const tokens = extractMentionTokens(text);
   const recipients: string[] = [];
   const seenConcrete = new Set<string>();
@@ -112,18 +120,10 @@ export function resolveMentions(
     recipients.push(COORDINATOR_ALIAS);
   };
 
-  const addMember = (alias: string, warnIfUnsubscribed: boolean): boolean => {
+  const addMember = (alias: string): boolean => {
     if (alias === senderAlias) return false;
     const member = state.members[alias];
     if (member === undefined || !isMemberCollaborating(state, member)) {
-      return false;
-    }
-    if (!member.channels.includes(targetChannel)) {
-      if (warnIfUnsubscribed) {
-        warnings.push(
-          `mentioned member '@${alias}' is not subscribed to '#${targetChannel}'`,
-        );
-      }
       return false;
     }
     if (seenConcrete.has(member.concreteName)) return true;
@@ -140,12 +140,18 @@ export function resolveMentions(
     if (token === 'all') {
       for (const member of Object.values(state.members)) {
         if (!isMemberCollaborating(state, member)) continue;
-        addMember(member.alias, false);
+        addMember(member.alias);
       }
       continue;
     }
     if (token.startsWith('#')) {
       const chName = token.slice(1);
+      if (chName === DEFAULT_CHANNEL) {
+        warnings.push(
+          "'@#main' is not supported; use '@all' to address everyone",
+        );
+        continue;
+      }
       const ch = state.channels[chName];
       if (ch === undefined) {
         warnings.push(`unknown channel mention '@#${chName}'`);
@@ -158,9 +164,10 @@ export function resolveMentions(
       for (const member of Object.values(state.members)) {
         if (!isMemberCollaborating(state, member)) continue;
         if (member.channels.includes(chName)) {
-          addMember(member.alias, false);
+          addMember(member.alias);
         }
       }
+      addCoordinator();
       continue;
     }
     const direct = state.members[token];
@@ -172,18 +179,17 @@ export function resolveMentions(
           `mentioned member '@${token}' is stopped after a failed model handoff; retry swarm(action="model")`,
         );
       } else {
-        addMember(token, true);
+        addMember(token);
       }
       continue;
     }
-    const groupAliases = state.groups[token];
-    if (groupAliases !== undefined && groupAliases.length > 0) {
+    const grouped = groupMembers(state, token);
+    if (grouped.length > 0) {
       let alive = 0;
-      for (const alias of groupAliases) {
-        const member = state.members[alias];
-        if (member !== undefined && isMemberCollaborating(state, member)) {
+      for (const member of grouped) {
+        if (isMemberCollaborating(state, member)) {
           alive += 1;
-          addMember(alias, true);
+          addMember(member.alias);
         }
       }
       if (alive === 0) {
@@ -260,9 +266,5 @@ export function resolveTargetAliases(
   name: string,
 ): string[] {
   if (state.members[name] !== undefined) return [name];
-  const group = state.groups[name];
-  if (group !== undefined && group.length > 0) {
-    return group.filter((alias) => state.members[alias] !== undefined);
-  }
-  return [];
+  return groupMembers(state, name).map((m) => m.alias);
 }
