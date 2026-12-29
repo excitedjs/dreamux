@@ -26,7 +26,7 @@ import {
 import { toSubmissionResult } from '../agent/admission.js';
 import type { AgentEntityRuntimeStatus } from '../agent/identity.js';
 import type { TeammateCollection } from '../agent/index.js';
-import type { TeammateServiceOptions } from '../agent/service-types.js';
+import type { PrepareLaunchRefresh } from '../agent/service-types.js';
 import type { TeammateSubmitInput } from '../agent/submission.js';
 import type { TurnAdmission } from '../agent/turn.js';
 import type { SpawnTeamMateInput } from '../agent/types.js';
@@ -52,13 +52,10 @@ export function createTeamPluginHooks(log: DreamuxLogger): Team['hooks'] {
 export async function prepareLeaderInputForPlugins(
   hooks: Team['hooks'],
   input: TeammateSubmitInput,
-  buildRefreshOptions: () => Promise<Omit<
-    TeammateServiceOptions,
-    'role'
-  > | null>,
+  buildRefreshOptions: PrepareLaunchRefresh,
 ): Promise<{
   input: TeammateSubmitInput;
-  prepareLaunch?: () => Promise<Omit<TeammateServiceOptions, 'role'> | null>;
+  prepareLaunch?: PrepareLaunchRefresh;
 }> {
   const outcome = await runLeaderInputHook(hooks.leaderInput, {
     source: input.source,
@@ -149,13 +146,8 @@ export function createTeamPluginMembersPort(
     async close(
       name: string,
       note: string,
-      options?: { readonly ifIdle?: boolean },
     ): Promise<TeamPluginMemberCloseResult> {
-      const closed = await teammateCollection.close({
-        name,
-        note,
-        ...(options?.ifIdle !== undefined ? { ifIdle: options.ifIdle } : {}),
-      });
+      const closed = await teammateCollection.close({ name, note });
       return {
         worktree: {
           path: closed.teammate.repo.path,

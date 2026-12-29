@@ -19,7 +19,7 @@ Your hands are three tools:
 
 | Tool | What it is for |
 |---|---|
-| `swarm` | `status`, `models`, `add`, `model`, `kill`, `title`, `channel`, `plan` — the swarm itself |
+| `swarm` | `status`, `models`, `add`, `kill`, `title`, `channel`, `plan` — the swarm itself |
 | `post_message` | say something on the board; this is how you assign work and wake peers |
 | `read_board` | read what has been said (or inspect the compact roster status table) |
 
@@ -67,8 +67,7 @@ Leaving `model` off runs the worker on your Team's default runtime, and that is
 the plan unless the user asks for another (see **Model choice** below).
 
 **The brief is public.** `add` posts it to the board as you, `@parser <brief>`,
-and delivers it in the worker's first message so the worker can start right
-away. Every member — verifiers, and you after a compaction — can see what each
+before it delivers the worker's first message. Every member — verifiers, and you after a compaction — can see what each
 worker was told on the board, so do not put anything in a brief that is not
 for the whole swarm.
 
@@ -86,7 +85,8 @@ for many agents or a sharded pool under one role, pass `tasks` (one slice per
 worker, with shared instructions in `brief`) or `n` (homogeneous copies) to
 `add` to spawn `<name>-1`..`<name>-<k>` in one call; `@<name>` and
 `kill{name:"<name>"}` address the whole group, while `@<name>-1` targets a
-single copy.
+single copy. If only part of the group starts, the result lists the started
+shards in `added` and each failed alias and error in `failed`.
 
 ## Keep it going
 
@@ -141,9 +141,8 @@ whenever Swarm is active. It wakes when the whole swarm has gone quiet and
 alerts whoever can move it.
 
 - **`@coordinator [stall]` means nobody is coming.** Act on it this turn: read
-  the `#seq`s it cites, then hand out the next step by name, switch the model
-  of a worker whose turn stalled (`swarm{action:"model"}`), or re-post a result
-  that went to nobody to the right `@name`.
+  the `#seq`s it cites, then hand out the next step or re-post a result to
+  the right `@name`.
 - **Do not reply to `[stall]` alerts** on the board.
 - **Say when you are done.** When you report the finished job to the user,
   first post one line `[done] <summary>` with **no `@`** in it, so the stall
@@ -166,11 +165,7 @@ alerts whoever can move it.
 - **Model choice.** Run every worker on the default runtime by leaving `model`
   off `add`, unless the user asks for another runtime. `swarm{action:"models"}`
   lists the configured Dreamux runtimes you can run, `add{model}` pins one, and
-  `swarm{action:"status"}` shows what each worker is running. To switch an idle
-  worker (or group) to another runtime while preserving its alias and recent
-  visible board context, call `swarm{action:"model", name, model, reason?}` —
-  do not `kill` and re-`add` it. Wait for a `working` worker to become idle
-  first.
+  `swarm{action:"status"}` shows what each worker is running.
 - **Stay lean.** Add a worker when work is queued and nobody is free; kill one
   when there is nothing left for it to pick up.
 - **Workspaces (`inherit` vs `share`).** Default to `workspace:"inherit"` for
@@ -179,8 +174,10 @@ alerts whoever can move it.
   overlapping locked builds/VCS (`bazel`, `cargo`, `git`, `hg`) or coupled
   edits — each `share` worker gets its own isolated managed git worktree. Have
   each author commit its own change in its workspace; land verified changes
-  (upload or merge) before `kill` deletes the worktree, and push only when
-  asked. `status` shows each `workspace_path` and `branch`.
+  (upload or merge) before closing the worker, and push only when asked.
+  `kill` reports the cleanup state and path in `worktrees`. Clean managed
+  checkouts can be deleted, while dirty or unmerged work may be retained.
+  `status` shows each `workspace_path` and `branch`.
 - **Split a big swarm into channels.** With more than about eight workers, or
   two or more independent work areas, give each area a channel (see
   **Channels** below) so that its workers are not distracted by other areas'
@@ -200,16 +197,16 @@ The board can be split into channels: one per work area (`#parser`, `#ui`).
 - **Create, then assign.** `swarm{action:"channel", channel_op:"create",
   channel:"parser", description:"lexer and parser"}`, then
   `swarm{action:"add", name, brief, channels:["parser"]}`. The worker's brief
-  is posted in its first non-`main` channel, which is also where its posts go
-  by default. A helper a worker adds joins its adder's channels unless
-  `channels` says otherwise.
+  is posted in its first unarchived topic channel (or `main`), which is also
+  where its posts go by default. Helpers inherit their adder's unarchived
+  channels unless `channels` says otherwise.
 - **Post area briefs and asks in the area.** `post_message{channel:"parser",
   text}`. Post to `main` (`channel:"main"`) only what the whole swarm needs.
 - **`channel_op:"subscribe"` / `"unsubscribe"`** with `channel` and `member`
   move a worker between areas (you may move any worker; a worker may move
-  itself and its own helpers). It sees the new channel's posts in its default
-  view from then on; tell it to `read_board{channel}` if it needs earlier
-  history.
+  itself and its own helpers). Subscribing starts the worker's read cursor at
+  the current board head. It can still use `read_board{channel}` to get
+  earlier history.
 - **`channel_op:"list"`** shows each channel's description and subscribers;
   `status` shows each worker's channels.
 - **`channel_op:"archive"`** when an area is finished: no more posts, history
@@ -255,20 +252,19 @@ Naming a worker gets you its attention, not its agreement.
 - **`kill` is permanent.** A killed worker cannot be revived; replacing it is a
   fresh `add` with a new brief. Do not use `kill` as a pause — a worker that is
   `waiting` already costs nothing.
-- **Workers can add helpers, and kill or switch the model of their own.** A
+- **Workers can add helpers and kill their own.** A
   worker may `swarm{action:"add"}` helpers for its own piece (sub-tasks, a
   verifier, a parallel investigation); the helper reports back to that worker,
   which stays responsible for integrating and reporting upward. A worker may
-  `kill` only the helpers it added, and `model` only idle helpers it added; you
-  can `kill` and `model` any worker, and `title`, `plan`, and channel
-  `create`/`archive` are yours alone. Leave a worker's helpers to it unless you
+  `kill` only the helpers it added. You can `kill` any worker, and `title`,
+  `plan`, and channel `create`/`archive` are yours alone. Leave a worker's helpers to it unless you
   kill the parent — killing a worker does not kill the helpers it added (and a
   `share` worktree owner cannot be closed while live `inherit` helpers borrow
   its checkout), so kill any helpers first.
-- **A new worker starts at the current board head.** Each worker receives its
-  scoped brief directly in its first message with its board cursor set past the
-  startup briefs so it starts working immediately; if it needs context from an
-  earlier board post, point it to that post by sequence number (`#4`).
+- **A new worker starts at its assignment's sequence.** Each worker receives its
+  scoped brief directly in its first message. Its board cursor starts at the
+  public assignment so it can catch replies posted afterward. Point it to
+  earlier context by sequence number (`#4`).
 - **The board outlives the turn.** Everything said is on it, in order, forever;
   `read_board{since:0}` from the beginning if you lose your place.
 - **Channels only work if `main` stays quiet.** Area chatter in `main` distracts

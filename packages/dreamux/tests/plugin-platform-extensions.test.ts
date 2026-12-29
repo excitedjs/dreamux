@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PluginMcpServer } from '@excitedjs/dreamux-types';
 
 import { DREAMUX_MCP_LEASE_ENV } from '../src/mcp/launch.js';
@@ -182,6 +182,78 @@ describe('Core plugin platform extensions', () => {
     });
     expect(ok).toEqual({ ok: true, structured: { pong: 'refreshed' } });
     secondRuntime.submissions[0]!.complete('done');
+  });
+
+  it('projects only the replacement runtime turn end for an input that refreshes launch', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ publishReady: true });
+    provider.planNext({ publishReady: true });
+    const fixture = await dispatcherFixture({ provider, channel: true });
+    fixture.host.hooks.team.tap('refresh', (team) => {
+      team.hooks.leaderInput.tapPromise('refresh', async (ctx) => {
+        if (ctx.text === 'refresh now') ctx.refreshLaunch = true;
+      });
+    });
+    await fixture.host.start();
+
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('refresh-events', 'Initial turn'),
+    );
+    const oldRuntime = provider.runtimes[0]!;
+    oldRuntime.submissions[0]!.complete('ready');
+
+    const stop = oldRuntime.runtime.stop;
+    const stopSpy = vi
+      .spyOn(oldRuntime.runtime, 'stop')
+      .mockImplementationOnce(async () => {
+        oldRuntime.context.events({
+          kind: 'turn.ended',
+          occurredAt: Date.now(),
+          status: 'interrupted',
+          reason: null,
+        });
+        await oldRuntime.context.state.publish({
+          kind: 'status',
+          status: 'stopping',
+        });
+        await stop();
+        await oldRuntime.context.state.publish({
+          kind: 'status',
+          status: 'stopped',
+        });
+      });
+
+    const { receivedEvents } = fixture.channel.sessions.get('fixture-channel')!;
+    const turnEndStatuses = () =>
+      receivedEvents.flatMap((event) =>
+        event.kind === 'teammate.activity' &&
+        event.teammateName === created.leader_name &&
+        event.activity.kind === 'turn.ended'
+          ? [event.activity.status]
+          : [],
+      );
+
+    const admission = await fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'refresh now',
+      deliverCompletionToDispatcher: false,
+    });
+    if (admission.status !== 'submitted')
+      throw new Error('turn was not admitted');
+    expect(stopSpy).toHaveBeenCalledOnce();
+    expect(turnEndStatuses()).toEqual([]);
+
+    const newRuntime = provider.runtimes[1]!;
+    newRuntime.context.events({
+      kind: 'turn.ended',
+      occurredAt: Date.now(),
+      status: 'completed',
+      reason: null,
+    });
+    newRuntime.submissions[0]!.complete('done');
+    await admission.turn.settled;
+
+    expect(turnEndStatuses()).toEqual(['completed']);
   });
 
   it('moves AgentService to closing and refuses reuse when stop fails during launch refresh', async () => {

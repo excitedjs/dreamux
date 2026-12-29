@@ -47,7 +47,6 @@ export type TurnAdmission =
 export class EntityTurn implements Turn {
   readonly id = randomUUID();
   readonly settled: Promise<TurnOutcome>;
-  private selectedOutcome: TurnOutcome | null = null;
   private resolveSettled!: (outcome: TurnOutcome) => void;
 
   constructor() {
@@ -56,13 +55,8 @@ export class EntityTurn implements Turn {
     });
   }
 
-  isSettled(): boolean {
-    return this.selectedOutcome !== null;
-  }
-
   /** AgentService selects once, in the accepted runtime input's reaction. */
   settle(outcome: TurnOutcome): void {
-    this.selectedOutcome = outcome;
     this.resolveSettled(outcome);
   }
 }
@@ -91,10 +85,7 @@ export class TurnTracker {
   private inFlightAdmissions = 0;
 
   hasUnsettled(): boolean {
-    return (
-      this.inFlightAdmissions > 0 ||
-      [...this.retainedTurns].some((turn) => !turn.isSettled())
-    );
+    return this.inFlightAdmissions > 0 || this.retainedTurns.size > 0;
   }
 
   submit(
@@ -143,13 +134,10 @@ export class TurnTracker {
       if (signal?.aborted) return false;
       await raceWithAbort(this.drainAdmissions(), signal);
       if (signal?.aborted) return false;
-      const active = [...this.retainedTurns].filter(
-        (turn) => !turn.isSettled(),
-      );
-      if (active.length === 0 && this.inFlightAdmissions === 0) return true;
-      if (active.length > 0) {
+      if (!this.hasUnsettled()) return true;
+      if (this.retainedTurns.size > 0) {
         await raceWithAbort(
-          Promise.all(active.map((turn) => turn.settled)),
+          Promise.all(Array.from(this.retainedTurns, (turn) => turn.settled)),
           signal,
         );
       }
@@ -172,13 +160,11 @@ export class TurnTracker {
   /** Prove runtime stop selected every accepted input before releasing ownership. */
   async convergeRetained(entityName: string): Promise<void> {
     await Promise.resolve();
-    const unsettled = [...this.retainedTurns].filter(
-      (turn) => !turn.isSettled(),
-    );
-    if (unsettled.length > 0) {
+    if (this.retainedTurns.size > 0) {
+      const ids = Array.from(this.retainedTurns, (turn) => turn.id);
       throw new Error(
-        `runtime stop returned with ${unsettled.length} unsettled submission(s) for ` +
-          `${entityName}: ${unsettled.map((turn) => turn.id).join(', ')}`,
+        `runtime stop returned with ${ids.length} unsettled submission(s) for ` +
+          `${entityName}: ${ids.join(', ')}`,
       );
     }
   }
@@ -256,6 +242,8 @@ function raceWithAbort<T>(
   });
 }
 
+type LaunchSwapOutcome = 'retry' | 'stopped' | (() => void);
+
 /**
  * Coordinates launch-refresh runtime swaps against ordinary submissions:
  * waiting for active turns to settle NEVER blocks ordinary inputs (#63), while
@@ -267,7 +255,7 @@ function raceWithAbort<T>(
  * releasing `swap`, so no submission can slip into a dying runtime.
  */
 export class LaunchRefreshGate {
-  private swap: Promise<void> | null = null;
+  private swap: Promise<LaunchSwapOutcome> | null = null;
   private readonly preSubmit = new InFlightWork();
 
   async acquirePreSubmit(): Promise<() => void> {
@@ -290,36 +278,26 @@ export class LaunchRefreshGate {
         await this.swap.catch(() => undefined);
         continue;
       }
-      let retry = false;
-      let ok = true;
-      let leavePreSubmit: (() => void) | null = null;
-      const task = (async () => {
+      const task = (async (): Promise<LaunchSwapOutcome> => {
         await this.preSubmit.drain();
-        if (!deps.isActive()) {
-          ok = false;
-          return;
-        }
-        if (deps.turns.hasUnsettled()) {
-          retry = true;
-          return;
-        }
-        ok = await deps.performSwap();
-        if (ok && deps.isActive()) {
-          // Reserve pre-submit ownership synchronously BEFORE clearing `swap`
-          // so another refresh cannot race ahead of this submission.
-          leavePreSubmit = this.preSubmit.enter();
-        }
+        if (!deps.isActive()) return 'stopped';
+        if (deps.turns.hasUnsettled()) return 'retry';
+        if (!(await deps.performSwap()) || !deps.isActive()) return 'stopped';
+        // Reserve pre-submit ownership synchronously BEFORE clearing `swap`
+        // so another refresh cannot race ahead of this submission.
+        return this.preSubmit.enter();
       })().finally(() => {
         if (this.swap === task) this.swap = null;
       });
       this.swap = task;
-      await task;
-      if (retry) continue;
-      if (!ok || !deps.isActive() || leavePreSubmit === null) {
-        (leavePreSubmit as (() => void) | null)?.();
+      const outcome = await task;
+      if (outcome === 'retry') continue;
+      if (outcome === 'stopped') return null;
+      if (!deps.isActive()) {
+        outcome();
         return null;
       }
-      return leavePreSubmit;
+      return outcome;
     }
   }
 }

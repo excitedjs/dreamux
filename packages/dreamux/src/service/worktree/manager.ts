@@ -523,11 +523,9 @@ export class WorktreeManager {
       }
     }
     const list = await git(commonDir, ['worktree', 'list', '--porcelain']);
-    const first = list.stdout
-      .split(/\r?\n/)
-      .find((line) => line.startsWith('worktree '));
+    const [first] = worktreePaths(list.stdout);
     return {
-      sourceRepo: first ? first.slice('worktree '.length) : commonDir,
+      sourceRepo: first ?? commonDir,
       isLinkedWorktree,
     };
   }
@@ -642,15 +640,21 @@ async function canonicalWorktreePath(path: string): Promise<string> {
   }
 }
 
+function worktreePaths(porcelain: string): string[] {
+  const prefix = 'worktree ';
+  return porcelain
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length));
+}
+
 async function isRegisteredWorktree(
   repo: string,
   path: string,
 ): Promise<boolean> {
   const target = await canonicalWorktreePath(path);
   const result = await git(repo, ['worktree', 'list', '--porcelain']);
-  for (const line of result.stdout.split(/\r?\n/)) {
-    if (!line.startsWith('worktree ')) continue;
-    const listed = line.slice('worktree '.length);
+  for (const listed of worktreePaths(result.stdout)) {
     if ((await canonicalWorktreePath(listed)) === target) return true;
   }
   return false;

@@ -6,6 +6,18 @@
 - Trigger dynamic MCP tool and skill injection when an inbound message to a TeamLeader matches the activation keyword `swarm it`, so non-Swarm Team conversations incur zero Swarm tool/skill/prompt overhead.
 - Deliver the generic Core plugin platform extensions and the external Swarm plugin together in one PR targeting `next`.
 
+## Operator decision after the architecture audit
+
+On replacing an existing Swarm worker to switch runtimes, the operator said:
+
+> 这个特性感觉并不适配 dreamux ，我倾向于删掉。如果需要新成员就拉新的，如果一直用旧成员，我倾向于一直复用而不是现在这种换模型。而且 teamleader 自己其实很难意识到给 teammate 换模型
+
+The operator replied "ok" to the follow-up plan to remove Swarm
+`action: "model"` and its sole dependency on Core `ifIdle`, and to apply
+audit items A2–A6. That plan selects the main repository as the source and
+setup configuration for explicit linked checkouts (A5, Option A), with
+`base_ref` resolved in the linked checkout.
+
 ## Desired behavior
 
 ### Part A — Runtime-neutral Dreamux plugin platform extensions (`@excitedjs/dreamux-types` + `@excitedjs/dreamux`)
@@ -21,18 +33,19 @@
    - `Team` exposes narrow, capability-first operations for plugins:
      - `members.list()` (roster summaries with status, runtime status, agent runtime, workspace path, branch)
      - `members.runtimes()` (configured runtime capabilities available on this Dispatcher)
-     - `members.spawn(input)` (creates a Team member with optional `agentRuntime`, `repo` reusing PR #524 Record-First worktrees, optional `identity`, and `memberChannel?: 'default' | 'plugin-only'` where `'plugin-only'` omits Core's ordinary `member-mcp` `teammate.send` and #471 automatic owner turn pushback so plugin-managed workers communicate exclusively through plugin-injected tools)
+     - `members.spawn(input)` creates a Team member with optional `agentRuntime`, `repo`, `identity`, and `reminder`. Its optional `onCreated` callback lets a plugin bind the new identity before `teammateLaunch`.
      - `members.send(name, input)` (non-interrupting peer wakeup / task delivery to a member)
-     - `members.close(name, note)` (closes a member through standard lifecycle + worktree cleanup)
+     - `members.close(name, note)` (closes a member through the standard lifecycle and returns the authoritative worktree cleanup result)
      - `submitLeader(input)` (non-interrupting peer wakeup / notice delivery to this Team's TeamLeader)
-     - `closed: Promise<void>` (resolves when the Team durably closes, allowing plugins to release timers/in-memory state)
+     - `closed: Promise<unknown>` resolves after durable Team close and child teardown, allowing plugins to release timers and in-memory state.
+   - A plugin may set `draft.suppressDefaultMemberChannel` in `teammateLaunch` to omit the built-in member MCP tools, owner-messaging guidance, and automatic completion pushback. This applies when the member is first constructed and when it is reopened.
    - `Dispatcher.hooks.stop` (`SyncHook<[]>`) fires during `DispatcherLifecycle.close()` so plugins stop timers cleanly on host shutdown.
 4. **Inbound hook + session-preserving launch refresh (`Team.hooks.leaderInput`)**:
    - Before a TeamLeader submission is handed to the runtime, `team.hooks.leaderInput` runs with `{ source, text, appendInstructions, refreshLaunch }`.
    - A tap may append turn-scoped instructions and/or set `refreshLaunch = true`.
    - When `refreshLaunch` is requested:
      - If the TeamLeader runtime has not started yet, Core simply recomputes `teamLeaderOptions` (re-running `leaderLaunch`) and starts normally with the new MCP servers, skill sources, and system prompt.
-     - If the TeamLeader runtime is already live, Core converges any active turn cleanly, stops the running runtime generation (revoking old MCP leases while preserving persisted `session_id`), recomputes `teamLeaderOptions`, and submits the turn so the next generation resumes the exact `session_id` with the newly injected MCP servers, skill sources, and system prompt.
+     - If the TeamLeader runtime is live, Core waits for admitted turns to settle while ordinary inputs can continue, recomputes `teamLeaderOptions`, and replaces the idle runtime. The next generation resumes the persisted `session_id` with the refreshed MCP servers, skills, and prompt. Teardown events from the retiring runtime must not end the new turn's conversation activity.
    - Works uniformly across all 5 runtime providers (`codex`, `claude-code`, `antigravity`, `pi`, `unagent`) with zero runtime-specific branches in Core.
 
 ### Part B — External Swarm plugin (`packages/plugins/swarm`, `@excitedjs/dreamux-plugin-swarm`)
@@ -40,7 +53,7 @@
 1. **Pure external plugin packaging**:
    - Compiles against `@excitedjs/dreamux-types` only (never imports `@excitedjs/dreamux`).
    - Published independently (`shouldPublish: true` in `rush.json`, bootstrapped on npm with OIDC trusted publishing) and omitted from `@excitedjs/dreamux`'s runtime `dependencies` (referenced in `devDependencies` for E2E integration tests) so operators install and enable `npm:@excitedjs/dreamux-plugin-swarm` on demand.
-   - Durable state stored strictly under `ServerHost.stateDir` (`~/.dreamux/state/plugins/swarm/<dispatcherId>/<teamId>/`): `board.jsonl`, `swarm.json` (title, active flag, roster alias map, groups, channels, read cursors, `added_by` ownership), and `plan.json` (overview plan).
+   - Durable state stored strictly under `ServerHost.stateDir` (`~/.dreamux/state/plugins/swarm/<dispatcherId>/<teamId>/`): `board.jsonl`, `swarm.json` (title, active flag, roster alias map, channels, read cursors, `added_by` ownership), and `plan.json` (overview plan).
 2. **Dynamic `swarm it` activation**:
    - Inactive Teams receive zero Swarm MCP tools, zero Swarm skills, and zero Swarm prompt instructions.
    - When an inbound TeamLeader message contains the keyword `swarm it` (case-insensitive word-boundary match, e.g. `/swarm it ...` or `swarm it ...`), the plugin persists `active: true` for that Team, requests `refreshLaunch = true`, and injects:
@@ -54,15 +67,14 @@
      - `title`: name the swarm.
      - `models`: list available `agent_runtime` capabilities on this Dispatcher.
      - `status`: live table of members (`waiting` / `working` / `stopped` / `killed`, `runtime`, `workspace`, `channels`, `read_seq`, `last_post`, `added_by`, `plan`).
-     - `add`: spawn one worker (`name`, `brief`, optional `model` mapped to `agent_runtime`, optional `workspace: 'inherit' | 'share'` mapped to PR #524 `repo`, optional `channels`, optional `n` or `tasks[]` sharded pools creating `<name>-1..k`), posting the public brief to the board and waking the worker; workers spawned with `memberChannel: 'plugin-only'` get ONLY the Swarm board MCP server (no `member-mcp` `teammate.send`, no #471 turn-end spam).
-     - `kill`: permanently close a worker or `<name>` group (preserving `team.dissolve` / worktree cleanup rules; never deletes branches/commits).
-     - `model`: switch a `waiting`/`stopped` worker's `agent_runtime` (or replace with a fresh runtime handoff pointing at `#seq` when switching across heterogeneous runtimes).
-     - `channel`: `create` / `list` / `subscribe` / `unsubscribe` / `archive` (everyone sees `main` + subscribed channels; coordinator sees all; `@#channel` wakes channel subscribers).
+     - `add`: spawn one worker or a sharded group (`n` or `tasks[]`, creating `<name>-1..k`). Validate any explicit `model` against configured runtimes. Publish the assignment before launching any shard, deliver each scoped brief in its first turn, and report started and failed aliases on a partial start. Workspaces may be inherited or isolated (`workspace: 'inherit' | 'share'`). Swarm worker launch suppresses the ordinary member channel and requested turn-completion pushback.
+     - `kill`: permanently close a worker or `<name>` group and report Core's cleanup outcomes, including the paths of retained checkouts.
+     - `channel`: `create` / `list` / `subscribe` / `unsubscribe` / `archive` (everyone sees `main` and their subscriptions, and the coordinator sees all channels). Subscribe from the current board head, keep archived history readable, and default posts and inherited helper channels to unarchived topics.
      - `plan`: write/update structured `plan.json` (`goal`, `tasks`, `threads`) for Overview rendering without needing an LLM narrator.
    - **Worker-scoped Swarm surface**:
      - Workers receive `post_message`, `read_board`, and restricted `swarm` (`status`, `models`, `add` helpers bound to their channels & workspace, `kill` ONLY helpers they added, `channel` subscribe/unsubscribe for self/helpers).
    - **Zero-token deterministic `StallWatchdog`**:
-     - Optional/enabled periodic check (unreffed timer, stopped on `team.closed` and `dispatcher.hooks.stop`) detecting when all live workers and coordinator are idle, the swarm is not `[done]`, and there is an unread post or unanswered `@mention` — posts one `[stall]` alert citing exact `#seq` to the single member who can unblock it, with backoff/dedup and auto-dormancy after `[done]`.
+     - Optional/enabled periodic check (unreffed timer, stopped on `team.closed` and `dispatcher.hooks.stop`) detecting when all live workers and coordinator are idle, the swarm is not `[done]`, and there is an unread post or unanswered `@mention`. An author can reply in any channel, and the watchdog skips workers absent from Core’s roster. The watchdog posts one `[stall]` alert citing exact `#seq` to the single member who can unblock it, with backoff/dedup and auto-dormancy after `[done]`.
    - **Published plugin API (`DreamuxPluginApis['swarm']`)**:
      - Emits read-only `board.posted`, `member.updated`, and `plan.updated` events so external Channel/UI plugins (e.g. Feishu) can subscribe without Core knowing Swarm exists.
 
@@ -70,7 +82,7 @@
 
 - Bridging AGY's private closed-source Language Server `board.jsonl` with Dreamux external runtimes.
 - Replacing Core's built-in `teammate.send` outside Swarm (ordinary `teammate.spawn`, blind independent reviews, reopen, and Dispatcher-root TeamMates remain untouched).
-- Adding native session `fork` or mid-session provider model-switch ABI changes to the 5 runtime packages in this PR (cross-runtime model/runtime switching uses configured `agent_runtime` profiles + board `#seq` continuity; native `fork` / in-place model switching remain clean follow-up runtime capabilities).
+- Adding native session `fork` or changing runtime providers to support in-place model switching.
 - Allowing Dispatcher-level `swarm it` activation (operator explicitly confirmed Swarm is Team-only: `"没关系，我不希望 dispatcher 能开 swarm"`).
 
 ## Constraints and invariants

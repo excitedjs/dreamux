@@ -1,5 +1,12 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -67,7 +74,7 @@ async function exists(path: string): Promise<boolean> {
 }
 
 describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
-  it('activates dynamically on "swarm it", preserves leader session_id, orchestrates isolated workers/worktrees/channels/helpers/model-handoff, emits API events, and cleans up on dissolve', async () => {
+  it('activates dynamically on "swarm it", preserves leader session_id, orchestrates isolated workers/worktrees/channels/helpers, emits API events, and cleans up on dissolve', async () => {
     const repoDir = await createGitRepo();
     const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-state-'));
     tempDirs.push(stateDir);
@@ -79,11 +86,11 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     provider.planNext({ continuity: 'resumed', publishReady: true });
 
     const fixture = await dispatcherFixture({ provider });
-    // Add a second configured runtime so `models` and `model` handoff can switch to it.
+    // Expose a second configured runtime for discovery and add.
     fixture.config.agents['alt-model'] = {
       provider: 'builtin:controlled',
       config: {},
-      description: 'Secondary model for handoff',
+      description: 'Secondary runtime',
       tags: ['fast'],
     };
 
@@ -225,6 +232,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       action: 'add',
       name: 'coder',
       brief: 'Implement assigned slice',
+      model: 'alt-model',
       workspace: 'share',
       channels: ['main', 'backend'],
       tasks: ['Build REST API', 'Build CLI client'],
@@ -236,6 +244,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
             added: Array<{
               alias: string;
               concrete_name: string;
+              model: string;
               workspace_path: string;
               branch: string | null;
             }>;
@@ -243,6 +252,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
         ).added
       : [];
     expect(addedList.map((a) => a.alias)).toEqual(['coder-1', 'coder-2']);
+    expect(addedList.map((a) => a.model)).toEqual(['alt-model', 'alt-model']);
     // Both workers received isolated managed git worktrees distinct from repoDir!
     expect(addedList[0]!.workspace_path).not.toBe(repoDir);
     expect(addedList[1]!.workspace_path).not.toBe(addedList[0]!.workspace_path);
@@ -411,7 +421,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     });
     expect(forbiddenKill.ok).toBe(false);
 
-    // Round 2 I4: Coordinator CANNOT kill or model-switch coder-1 while its `inherit`
+    // Round 2 I4: Coordinator CANNOT kill coder-1 while its `inherit`
     // helper `lint` is still alive inside coder-1's `share` worktree!
     const killParentWhileBorrowed = await callTool(leaderSwarmToken!, 'swarm', {
       action: 'kill',
@@ -422,64 +432,26 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       expect(killParentWhileBorrowed.message).toContain('@lint');
     }
 
-    // Worker `coder-1` CAN switch the model of its own idle helper `lint`
-    // (preserving coder-1's worktree cwd), but CANNOT switch sibling `coder-2`!
-    const forbiddenModelSwitch = await callTool(coder1Token, 'swarm', {
-      action: 'model',
-      name: 'coder-2',
-      model: 'alt-model',
-    });
-    expect(forbiddenModelSwitch.ok).toBe(false);
-
-    const lintSwitched = await callTool(coder1Token, 'swarm', {
-      action: 'model',
-      name: 'lint',
-      model: 'alt-model',
-    });
-    expect(lintSwitched.ok).toBe(true);
-    const lintReplacement = provider.runtimes[5]!;
-    expect(lintReplacement.context.cwd).toBe(addedList[0]!.workspace_path);
-    lintReplacement.submissions[0]!.complete('Lint handoff clean.');
-
     // coder-1 CAN kill its own helper `lint`!
     const ownKill = await callTool(coder1Token, 'swarm', {
       action: 'kill',
       name: 'lint',
     });
-    expect(ownKill).toEqual({ ok: true, structured: { killed: ['lint'] } });
-
-    // 8. Model handoff: refused while `coder-2` is still busy, succeeds once idle, and NEVER leaks `#backend`!
-    const busySwitch = await callTool(leaderSwarmToken!, 'swarm', {
-      action: 'model',
-      name: 'coder-2',
-      model: 'alt-model',
+    expect(ownKill).toEqual({
+      ok: true,
+      structured: {
+        killed: ['lint'],
+        worktrees: [
+          {
+            alias: 'lint',
+            cleanupState: 'not-managed',
+            path: addedList[0]!.workspace_path,
+            branch: null,
+          },
+        ],
+      },
     });
-    expect(busySwitch.ok).toBe(false);
-    if (!busySwitch.ok) {
-      expect(busySwitch.message).toContain('busy');
-    }
-
     coder2Runtime.submissions[0]!.complete('Client ready.');
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    const switched = await callTool(leaderSwarmToken!, 'swarm', {
-      action: 'model',
-      name: 'coder-2',
-      model: 'alt-model',
-      reason: 'Switch to faster runtime',
-    });
-    expect(switched.ok).toBe(true);
-    const coder2Replacement = provider.runtimes[6]!;
-    expect(coder2Replacement.context.mcpServers.map((s) => s.name)).toEqual([
-      'swarm',
-    ]);
-    // Verify handoff context stays scoped to coder-2's own subscribed channels.
-    expect(coder2Replacement.inputs[0]).not.toContain(
-      'please match the schema in #2',
-    );
-    expect(coder2Replacement.inputs[0]).not.toContain(
-      'API endpoints ready for review!',
-    );
-    coder2Replacement.submissions[0]!.complete('Handoff complete.');
 
     // Verify `swarm(action="status")` and `read_board(status=true)` AGY formats!
     const statusRes = await callTool(leaderSwarmToken!, 'swarm', {
@@ -532,6 +504,29 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     expect(Object.isFrozen(firstBoardEvent.entry)).toBe(true);
     sub.unsubscribe();
 
+    const dirtyCheckout = addedList[1]!;
+    const draftPath = join(dirtyCheckout.workspace_path, 'draft.txt');
+    await writeFile(draftPath, 'Uncommitted work');
+    const killDirty = await callTool(leaderSwarmToken!, 'swarm', {
+      action: 'kill',
+      name: dirtyCheckout.alias,
+    });
+    expect(killDirty).toEqual({
+      ok: true,
+      structured: {
+        killed: [dirtyCheckout.alias],
+        worktrees: [
+          {
+            alias: dirtyCheckout.alias,
+            path: dirtyCheckout.workspace_path,
+            branch: dirtyCheckout.branch,
+            cleanupState: 'retained-dirty',
+          },
+        ],
+      },
+    });
+    expect(await readFile(draftPath, 'utf8')).toBe('Uncommitted work');
+
     // 9. Dissolving the Team stops everything and cleans up ALL `workspace: 'share'` managed worktrees!
     const dissolve = await fixture.teams.dissolve(created.team_name, {
       note: 'Swarm finished',
@@ -543,7 +538,6 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     const managedPaths = [
       addedList[0]!.workspace_path,
       addedList[1]!.workspace_path,
-      coder2Replacement.context.cwd,
     ];
     for (let i = 0; i < 100; i += 1) {
       const remaining = await Promise.all(managedPaths.map((p) => exists(p)));
@@ -884,7 +878,17 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     });
     expect(killCoder).toEqual({
       ok: true,
-      structured: { killed: ['coder-1'] },
+      structured: {
+        killed: ['coder-1'],
+        worktrees: [
+          {
+            alias: 'coder-1',
+            path: coder1Path,
+            branch: expect.any(String),
+            cleanupState: 'deleted',
+          },
+        ],
+      },
     });
     expect(await exists(coder1Path)).toBe(false);
     expect(await exists(subPath)).toBe(true);
@@ -897,7 +901,17 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     });
     expect(killSub).toEqual({
       ok: true,
-      structured: { killed: ['sub'] },
+      structured: {
+        killed: ['sub'],
+        worktrees: [
+          {
+            alias: 'sub',
+            path: subPath,
+            branch: expect.any(String),
+            cleanupState: 'deleted',
+          },
+        ],
+      },
     });
     expect(await exists(subPath)).toBe(false);
 

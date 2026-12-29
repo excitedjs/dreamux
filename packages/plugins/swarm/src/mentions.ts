@@ -7,7 +7,7 @@ import {
 
 /**
  * True when a Swarm member is neither permanently killed nor left pointing at
- * a retired concrete identity (for example after a failed model handoff).
+ * a retired concrete identity (for example after a launch without Swarm tools).
  */
 export function isMemberCollaborating(
   state: SwarmStateFile,
@@ -176,7 +176,7 @@ export function resolveMentions(
         warnings.push(`mentioned member '@${token}' is killed`);
       } else if (!isMemberCollaborating(state, direct)) {
         warnings.push(
-          `mentioned member '@${token}' is stopped after a failed model handoff; retry swarm(action="model")`,
+          `mentioned member '@${token}' no longer has Swarm collaboration privileges`,
         );
       } else {
         addMember(token);

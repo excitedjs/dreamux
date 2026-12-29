@@ -50,7 +50,9 @@ export interface SwarmBoardContext {
   readonly team: Team;
   readonly store: SwarmStore;
   readonly emit: (event: SwarmEvent) => void;
-  readonly getStatusSnapshot: () => Promise<SwarmStatusSnapshot>;
+  readonly getStatusSnapshot: (
+    caller: SwarmCaller,
+  ) => Promise<SwarmStatusSnapshot>;
   readonly isStopped: () => boolean;
   readonly isAliasBusy: (alias: string) => boolean;
   readonly isWorkerToolsAccepted: (concreteName: string) => boolean;
@@ -65,7 +67,7 @@ export function formatSwarmTime(ts: number): string {
 
 /**
  * Verify a worker caller still owns its current non-killed concrete identity.
- * Prevents a retired or replaced concrete instance from continuing to use a
+ * Prevents a retired concrete instance from continuing to use a
  * previously issued worker MCP delegate.
  */
 export function assertActiveWorkerCaller(
@@ -96,6 +98,16 @@ export function canAccessChannel(
   return member !== undefined && member.channels.includes(channel);
 }
 
+export function activeTopicChannels(
+  state: SwarmStateFile,
+  channels: readonly string[],
+): string[] {
+  return channels.filter(
+    (name) =>
+      name !== DEFAULT_CHANNEL && state.channels[name]?.archived === false,
+  );
+}
+
 /**
  * Resolve channels for a newly added worker. Always includes the default
  * public channel `#main` so every participant can always see public traffic.
@@ -110,7 +122,10 @@ export function resolveAddChannels(
     requested !== undefined && requested.length > 0
       ? requested
       : caller.role === 'worker'
-        ? (state.members[caller.alias]?.channels ?? [DEFAULT_CHANNEL])
+        ? activeTopicChannels(
+            state,
+            state.members[caller.alias]?.channels ?? [],
+          )
         : [DEFAULT_CHANNEL];
 
   for (const raw of source) {
@@ -220,9 +235,9 @@ export async function manageSwarmChannel(
       }
       if (!target.channels.includes(chName)) {
         target.channels.push(chName);
-        target.readSeq[chName] ??= 0;
-        await ctx.store.saveState();
       }
+      target.readSeq[chName] = ctx.store.latestSeq();
+      await ctx.store.saveState();
       return { member: targetAlias, channels: [...target.channels] };
     }
     if (chName === DEFAULT_CHANNEL) {
@@ -238,7 +253,6 @@ export async function manageSwarmChannel(
 
 export async function manageSwarmPlan(
   ctx: SwarmBoardContext,
-  caller: SwarmCaller,
   input: {
     readonly op:
       'get' | 'set_goal' | 'upsert_task' | 'remove_task' | 'upsert_thread';
@@ -248,9 +262,6 @@ export async function manageSwarmPlan(
     readonly thread?: SwarmPlanThread | undefined;
   },
 ): Promise<JsonRecord> {
-  if (input.op !== 'get' && caller.role !== 'coordinator') {
-    throw new Error('only the coordinator may mutate the swarm plan');
-  }
   const plan: SwarmPlanFile = await ctx.store.withLock(async () => {
     const current = ctx.store.currentPlan();
     if (input.op === 'get') return structuredClone(current);
@@ -324,9 +335,10 @@ export async function postSwarmMessage(
     const channel =
       explicitChannel ??
       (caller.role === 'worker'
-        ? (state.members[caller.alias]?.channels.find(
-            (c) => c !== DEFAULT_CHANNEL && !state.channels[c]?.archived,
-          ) ?? DEFAULT_CHANNEL)
+        ? (activeTopicChannels(
+            state,
+            state.members[caller.alias]?.channels ?? [],
+          )[0] ?? DEFAULT_CHANNEL)
         : DEFAULT_CHANNEL);
     const ch = state.channels[channel];
     if (ch === undefined) throw new Error(`unknown channel '#${channel}'`);
@@ -478,9 +490,8 @@ async function deliverDoorbells(
         continue;
       }
 
-      // Re-verify live collaborating status and concreteName right before
-      // sending so a concurrent kill or model-switch is respected. Mentions
-      // cross channels so channel subscription is not gated here.
+      // Resolve the live concrete identity just before sending so a
+      // concurrent kill is respected. Mentions can cross channels.
       const resolvedConcrete = await ctx.store.withStateLock(async () => {
         const state = ctx.store.currentState();
         const member = state.members[alias];
@@ -565,10 +576,7 @@ export async function readSwarmBoard(
   },
 ): Promise<{ readonly structured: JsonRecord; readonly text?: string }> {
   if (input.status === true) {
-    await ctx.store.withStateLock(async () => {
-      assertActiveWorkerCaller(ctx.store.currentState(), caller);
-    });
-    const snapshot = await ctx.getStatusSnapshot();
+    const snapshot = await ctx.getStatusSnapshot(caller);
     const table = formatStatusTable(snapshot.head, snapshot.members);
     return {
       structured: {

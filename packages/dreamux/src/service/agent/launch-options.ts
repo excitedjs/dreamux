@@ -11,7 +11,7 @@ import { composeTeammateLaunchDraft } from '../../plugin/hooks.js';
 import type { CompletionOwner } from '../completion-router/index.js';
 import { pluginMcpDelegates } from '../mcp/plugin-delegates.js';
 import type { AgentEntityIdentity } from './identity.js';
-import { createTeamMateMcpDelegate } from './mcp.js';
+import { createTeamMateMcpDelegate, TEAMMATE_MCP_SERVER_NAME } from './mcp.js';
 import type { TeamMateMessagingOwner } from './member-mcp.js';
 import { childAgentRuntimeId } from './runtime-id.js';
 import type {
@@ -39,7 +39,7 @@ export async function buildTeammateServiceOptions(input: {
     input.teammateLaunch,
     identity.skill_sources,
     { teamId: input.teamScope, name: identity.name },
-    { reservedMcpServerNames: ordinary ? ['teammate'] : [] },
+    { reservedMcpServerNames: ordinary ? [TEAMMATE_MCP_SERVER_NAME] : [] },
   );
   const includeDefaultMemberChannel =
     ordinary && !draft.suppressDefaultMemberChannel;

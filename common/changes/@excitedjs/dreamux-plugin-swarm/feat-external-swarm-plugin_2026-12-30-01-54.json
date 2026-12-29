@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@excitedjs/dreamux-plugin-swarm",
-      "comment": "Initial release of the external Dreamux Swarm plugin (`npm:@excitedjs/dreamux-plugin-swarm`): dynamic `swarm it` Team activation, append-only shared message board with cross-channel `@mention` doorbells, worker-scoped isolation and recursive helpers, plan tracking, and a zero-token stall watchdog.",
+      "comment": "Initial release of the external Dreamux Swarm plugin (`npm:@excitedjs/dreamux-plugin-swarm`): dynamic `swarm it` Team activation, append-only shared message board with cross-channel `@mention` doorbells, worker-scoped isolation and recursive helpers, plan tracking, and a zero-token stall watchdog. Sharded assignments are public before launch, partial starts identify successful and failed aliases, and closing a worker reports the worktree cleanup outcome.",
       "type": "minor"
     }
   ],

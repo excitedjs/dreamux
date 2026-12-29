@@ -16,6 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TeamMateSharedWorkspace } from '../src/service/agent/types.js';
 import { WorktreeManager } from '../src/service/worktree/manager.js';
+import { repoWorktree } from '../src/service/worktree/repo-request.js';
+import { WORKTREE_CONFIG_FILENAME } from '../src/service/worktree/setup.js';
 import { TeamStore } from '../src/service/team/store.js';
 import { settleTeamWorktreeCleanup } from '../src/service/team/worktree-cleanup.js';
 import type { TeamRecord } from '../src/service/team/types.js';
@@ -553,6 +555,53 @@ describe('WorktreeManager: nested linked-worktree source_repo resolution', () =>
 
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+  });
+
+  it('uses main repository setup and the linked checkout base ref for an explicit linked repo path', async () => {
+    const repo = await initRepo(root);
+    const linked = join(root, 'linked');
+    const workspace = join(root, 'workspace');
+    await mkdir(workspace);
+    await git(repo, ['worktree', 'add', '--detach', linked, 'HEAD']);
+    await git(linked, ['commit', '--allow-empty', '-m', 'linked commit']);
+    const linkedHead = (await git(linked, ['rev-parse', 'HEAD'])).trim();
+
+    const writeSetup = (dir: string, output: string) =>
+      writeFile(
+        join(dir, WORKTREE_CONFIG_FILENAME),
+        JSON.stringify({
+          setup: {
+            script: `"${process.execPath}" -e "require('node:fs').writeFileSync('${output}', process.env.DREAMUX_SOURCE_REPO)"`,
+          },
+        }),
+      );
+    await writeSetup(repo, 'main-setup.txt');
+    await writeSetup(linked, 'linked-setup.txt');
+
+    const request = repoWorktree({
+      mode: 'managed',
+      path: linked,
+      base_ref: 'HEAD',
+    })!;
+    const checkout = await createCheckout(new WorktreeManager(), {
+      dispatcherId: 'flow',
+      teammateName: 'explicit-linked',
+      cwd: request.cwd!,
+      dispatcherWorkspace: workspace,
+      request: request.worktree,
+    });
+
+    const mainRoot = await realpath(repo);
+    expect(await realpath(checkout.sourceRepo!)).toBe(mainRoot);
+    const setupSource = await readFile(
+      join(checkout.runtimeCwd, 'main-setup.txt'),
+      'utf8',
+    );
+    expect(await realpath(setupSource)).toBe(mainRoot);
+    expect(checkout.worktree.base_ref).toBe(linkedHead);
+    expect((await git(checkout.runtimeCwd, ['rev-parse', 'HEAD'])).trim()).toBe(
+      linkedHead,
+    );
   });
 
   it('persists main repo as source_repo while branching from parent linked worktree HEAD, so child cleanup succeeds after parent deletion', async () => {

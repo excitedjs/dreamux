@@ -49,7 +49,7 @@ export interface SwarmStateFile {
   coordinatorReadSeq: Record<string, number>;
   members: Record<string, SwarmMemberRecord>;
   channels: Record<string, SwarmChannelRecord>;
-  /** Concrete names permanently killed or retired by model handoff. */
+  /** Concrete identities barred from collaboration even if their Core records remain. */
   retiredConcreteNames: string[];
 }
 

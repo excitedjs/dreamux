@@ -92,7 +92,7 @@ Semantics that follow from the sites:
   actually passes validation and merges.
 - `Team` also exposes a controlled plugin orchestration surface: `members`
   (`list` with authoritative Core `busy`, `runtimes`, `spawn` with `onCreated`,
-  `send` with `activeOnly`, `close` with `{ ifIdle }`), `leaderBusy()`,
+  `send` with `activeOnly`, `close(name, note)`), `leaderBusy()`,
   `submitLeader()`, and `closed: Promise<unknown>` (which resolves once
   dissolve/abandonment teardown finishes).
 - `dispatcher.hooks.team` fires before the Team record is written. When the
@@ -100,17 +100,11 @@ Semantics that follow from the sites:
   name. The contract therefore says a `team` tap only taps the Team's own
   hooks: the discarded object never reaches TeamLeader construction, so its
   taps never fire and no revocation signal is needed.
-- `leaderLaunch` fires exactly once per Team construction attempt — once on
-  `createNew`'s create path, once on `rebuild`'s restore-or-create path.
-  `TeamService.buildLeader` invokes the role options in
-  `/packages/dreamux/src/service/team/leader.ts` after creation or alignment;
-  `openTeamLeader` itself only reads and checks the stored identity. The hook
-  does not run again: the Team holds the same leader for its whole life once
-  construction succeeds, so there is no separate lazy-rebuild trigger (R61). A failed
-  creation no longer adopts a durable leader to close it: `abandonCreation`
-  simply closes whatever leader construction already produced (or none, if
-  creation failed before one existed), so the launch hook never fires as part
-  of closing a Team.
+- During Team creation and rebuild, `TeamService.buildLeader` invokes the
+  role options in `/packages/dreamux/src/service/team/leader.ts`. On rebuild,
+  `openTeamLeader` reads and checks the stored identity first. A launch
+  refresh calls the same options builder on the existing leader. If creation
+  fails, `abandonCreation` closes any leader already constructed.
 - No Team close hook exists. There is also no post-creation hook (R48 deleted
   `team.hooks.created`, its background scheduling, and the shutdown drain that
   awaited it): a fact after an action is an event, and the event stream is

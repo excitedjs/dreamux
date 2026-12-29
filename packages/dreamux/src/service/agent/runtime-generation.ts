@@ -5,6 +5,7 @@ import type {
   AgentRuntimeMcpServer,
   AgentRuntimeProvider,
   AgentRuntimeStartOutcome,
+  TeammateRole,
 } from '@excitedjs/dreamux-types';
 
 import { DISABLE_FEATURE_USER_INTERRUPT } from '../../agent-runtime/host-context.js';
@@ -25,8 +26,8 @@ import type {
 } from './runtime-state.js';
 import {
   agentRoleNoun,
+  type TeammateLaunchOptions,
   type TeammateServiceDeps,
-  type TeammateServiceOptions,
 } from './service-types.js';
 import type { RunningLaunch } from './types.js';
 
@@ -63,6 +64,8 @@ export class RuntimeGeneration {
    */
   private live: ({ runtime: AgentRuntime } & RunningLaunch) | null = null;
   private starting: Promise<void> | null = null;
+  /** The generation allowed to publish runtime events. */
+  private eventLease: AgentRuntimeGenerationLease | null = null;
   /**
    * Monotonically incremented synchronously whenever `stopRuntime()` begins so
    * an in-flight start or degraded-runtime recovery never spawns a replacement
@@ -94,7 +97,7 @@ export class RuntimeGeneration {
     private readonly deps: TeammateServiceDeps,
     private readonly dispatcherId: string,
     private readonly state: AgentRuntimeStateStore,
-    private options: TeammateServiceOptions,
+    private options: TeammateLaunchOptions & { role: TeammateRole },
     private readonly owner: { observeRuntimeEvent: AgentRuntimeEventSink },
   ) {}
 
@@ -146,6 +149,9 @@ export class RuntimeGeneration {
     reason: string,
     unprovenDetail: string,
   ): Promise<void> {
+    // Replacement may follow an already projected input. Silence teardown
+    // events while stop can still publish its terminal state.
+    this.eventLease = null;
     const failures: unknown[] = [];
     const attempted = new Set<AgentRuntime>();
     try {
@@ -173,9 +179,7 @@ export class RuntimeGeneration {
    * Runs inside the `starting` slot so `stopRuntime()` and `ensureStarted()`
    * naturally serialize with it without racing.
    */
-  async recycleForLaunchRefresh(
-    next: Omit<TeammateServiceOptions, 'role'>,
-  ): Promise<void> {
+  async recycleForLaunchRefresh(next: TeammateLaunchOptions): Promise<void> {
     if (this.starting !== null) {
       await this.starting.catch(() => undefined);
     }
@@ -330,6 +334,7 @@ export class RuntimeGeneration {
     // below revokes it, so a start that did not complete leaves no partial
     // write authority behind.
     const lease = this.state.leaseRuntimeGeneration();
+    this.eventLease = lease;
     let launch: RuntimeLaunchSpec;
     let runtime: AgentRuntime;
     try {
@@ -462,12 +467,12 @@ export class RuntimeGeneration {
     }
   }
 
-  /** Admit observations synchronously while this runtime owns the generation. */
+  /** Fence event delivery at replacement or lease revocation. */
   private generationEventSink(
     lease: AgentRuntimeGenerationLease,
   ): AgentRuntimeEventSink {
     return (event) => {
-      if (!lease.isCurrent()) return;
+      if (this.eventLease !== lease || !lease.isCurrent()) return;
       this.owner.observeRuntimeEvent(event);
     };
   }

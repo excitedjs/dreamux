@@ -265,11 +265,7 @@ export interface TeamPluginMembersPort {
     name: string,
     input: TeamPluginMessageInput,
   ): Promise<TeamPluginSubmissionResult>;
-  close(
-    name: string,
-    note: string,
-    options?: { readonly ifIdle?: boolean },
-  ): Promise<TeamPluginMemberCloseResult>;
+  close(name: string, note: string): Promise<TeamPluginMemberCloseResult>;
 }
 
 /**

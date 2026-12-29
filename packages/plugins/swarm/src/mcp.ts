@@ -177,8 +177,8 @@ export function buildSwarmMcpServer(
 ): PluginMcpServer {
   const allowedActions =
     caller.role === 'coordinator'
-      ? ['title', 'models', 'status', 'add', 'kill', 'model', 'channel', 'plan']
-      : ['models', 'status', 'add', 'kill', 'model', 'channel'];
+      ? ['title', 'models', 'status', 'add', 'kill', 'channel', 'plan']
+      : ['models', 'status', 'add', 'kill', 'channel'];
 
   const swarmTool: PluginMcpTool = {
     descriptor: {
@@ -186,8 +186,12 @@ export function buildSwarmMcpServer(
       title: 'Manage Dreamux Swarm',
       description:
         caller.role === 'coordinator'
-          ? 'Manage the swarm of agents working with you on the shared message board. Actions: `add` spawns a worker under a roster name (or `<name>-1`..`<name>-<k>` when `tasks` or `n` is set) and posts `brief` publicly as `@<name> <brief>` (by default a worker starts fresh, so `brief` must state what it owns, what it must not touch, and what done looks like; `workspace:"share"` allocates an isolated managed git worktree while `"inherit"` shares your workspace); `models` lists configured runtimes; `status` reports every member\'s state (`waiting`, `working`, `stopped`, `killed`), model, read/post seqs, and channels; `model` hands off an idle worker or group to another runtime keeping its alias and recent visible board context; `kill` permanently closes a worker or group and deletes its `share` worktree (land work first); `title` names the swarm; `channel` manages topic channels (`create`, `list`, `subscribe`, `unsubscribe`, `archive`); `plan` maintains the shared goal, tasks, and threads.'
-          : 'Inspect swarm `status` and `models`, `add` scoped helpers (reporting back to you by name), `kill` or switch `model` of idle helpers you added, or manage `channel` (`list`, `subscribe`, `unsubscribe`) for yourself and your helpers.',
+          ? 'Manage agents collaborating on the shared swarm board. ' +
+            '`add` publishes a brief and starts a worker or numbered group (`tasks` or `n`). State each worker’s ownership, constraints, and completion criteria. A partial start reports `added` and `failed` aliases. ' +
+            '`models` lists configured runtimes. `status` shows member states, runtimes, read and post sequences, and channels. ' +
+            '`kill` permanently closes a worker or group and reports `worktrees` with cleanup states and paths, including retained checkouts. ' +
+            '`title` names the swarm. `channel` manages topic channels. `plan` maintains the shared goal, tasks, and threads.'
+          : 'Inspect swarm `status` and `models`, `add` scoped helpers (reporting back to you by name), `kill` helpers you added, or manage `channel` (`list`, `subscribe`, `unsubscribe`) for yourself and your helpers.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -196,8 +200,7 @@ export function buildSwarmMcpServer(
           action: {
             type: 'string',
             enum: allowedActions,
-            description:
-              'What to do: status, models, add, model, kill, title, channel, or plan.',
+            description: 'Select a swarm action.',
           },
           title: {
             type: 'string',
@@ -207,7 +210,7 @@ export function buildSwarmMcpServer(
           name: {
             type: 'string',
             description:
-              'Roster name of the worker for add, model, and kill (or base name when n > 1 or tasks is set). Lowercase, up to 24 of a-z, 0-9, -, _; not all, watchdog, coordinator, or coordinator-*.',
+              'Roster name of the worker for add and kill (or base name when n > 1 or tasks is set). Lowercase, up to 24 of a-z, 0-9, -, _; not all, watchdog, coordinator, or coordinator-*.',
           },
           brief: {
             type: 'string',
@@ -217,23 +220,19 @@ export function buildSwarmMcpServer(
           model: {
             type: 'string',
             description:
-              'Configured Dreamux agent runtime id for add or model handoff. Leave unset on add to use the Team default.',
-          },
-          reason: {
-            type: 'string',
-            description: 'Optional reason recorded in a model handoff prompt.',
+              'Configured Dreamux agent runtime id for add. Leave unset on add to use the Team default.',
           },
           workspace: {
             type: 'string',
             enum: ['inherit', 'share'],
             description:
-              'Where each worker works on add: `inherit` (default) reuses your workspace; `share` allocates an isolated managed git worktree deleted on kill.',
+              'Where each worker works on add: `inherit` (default) reuses your workspace. `share` allocates an isolated managed git worktree eligible for cleanup on kill.',
           },
           channels: {
             type: 'array',
             items: { type: 'string' },
             description:
-              'Topic channels to subscribe the worker to on add (everyone always sees main; first non-main channel becomes the worker default post channel).',
+              'Topic channels to subscribe the worker to on add. The first unarchived topic is the default post channel, with main as the fallback.',
           },
           n: {
             type: 'integer',
@@ -312,7 +311,7 @@ export function buildSwarmMcpServer(
       },
       annotations: {
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
       },
     },
     execute: (args) =>
@@ -329,7 +328,7 @@ export function buildSwarmMcpServer(
           case 'models':
             return swarm.listModels();
           case 'status':
-            return swarm.status();
+            return swarm.status(caller);
           case 'add': {
             const workspace = asString(args, 'workspace') as
               SwarmWorkspaceMode | undefined;
@@ -345,12 +344,6 @@ export function buildSwarmMcpServer(
           }
           case 'kill':
             return swarm.killWorkers(caller, asString(args, 'name', true)!);
-          case 'model':
-            return swarm.switchModel(caller, {
-              name: asString(args, 'name', true)!,
-              model: asString(args, 'model', true)!,
-              reason: asString(args, 'reason'),
-            });
           case 'channel': {
             const op = (asString(args, 'channel_op') ?? 'list') as
               'create' | 'list' | 'subscribe' | 'unsubscribe' | 'archive';
@@ -368,7 +361,7 @@ export function buildSwarmMcpServer(
               | 'upsert_task'
               | 'remove_task'
               | 'upsert_thread';
-            return swarm.managePlan(caller, {
+            return swarm.managePlan({
               op,
               goal: asString(args, 'goal'),
               task: parsePlanTask(args['task']),
@@ -401,7 +394,7 @@ export function buildSwarmMcpServer(
           channel: {
             type: 'string',
             description:
-              "Channel to post in (without leading #). Defaults to the worker's first subscribed non-main channel, or 'main' for the coordinator and main-only workers.",
+              "Channel to post in (without leading #). Defaults to the worker's first unarchived subscribed topic, with 'main' as the fallback and the coordinator default.",
           },
         },
       },
@@ -460,7 +453,6 @@ export function buildSwarmMcpServer(
         },
       },
       annotations: {
-        readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
       },

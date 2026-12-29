@@ -1,5 +1,7 @@
 # Draft Technical Design: Plugin Platform Extensions & External Swarm Plugin
 
+The [final design](final.md) and [operator decision](../requirement.md#operator-decision-after-the-architecture-audit) supersede this draft.
+
 ## 1. Guiding Principles (Entropy & Boundaries)
 
 - **Core knows zero Swarm concepts.** Every change in `@excitedjs/dreamux-types` and `@excitedjs/dreamux` is a general-purpose plugin platform capability usable by any external plugin (Swarm, memory, issue trackers, review boards).
@@ -87,7 +89,7 @@ Package: `@excitedjs/dreamux-plugin-swarm` (`packages/plugins/swarm/`, `shouldPu
 - `src/mentions.ts`: Deterministic mention parser supporting `@<alias>`, `@<group>`, `@all`, `@#<channel>`, `@coordinator`, plus placeholder/unknown/killed/archived diagnostics (explicit warnings, never silent drops).
 - `src/coordinator.ts`: Per-Team `TeamSwarm` runtime orchestrator:
   - Handles `activateOnInbound(text)` (word-boundary case-insensitive `swarm it` match -> persists `active = true`, triggers `refreshLaunch = true`).
-  - Executes `post_message`, `read_board`, `swarm` (`title`, `models`, `status`, `add` including `n`/`tasks` pools + `workspace: 'inherit' | 'share'` + `channels`, `kill` single/group, `model` runtime switch/handoff, `channel` ops, `plan` update).
+  - Executes `post_message`, `read_board`, `swarm` (`title`, `models`, `status`, `add` including `n`/`tasks` pools + `workspace: 'inherit' | 'share'` + `channels`, `kill` single/group, `channel` ops, `plan` update).
   - Routes doorbell wakeups through `team.members.send` / `team.submitLeader`, excluding self, honoring channel subscriptions & cross-channel `@mention` / `@#channel`.
   - Runs zero-token `StallWatchdog` (unreffed timer, stopped on `team.closed` & `dispatcher.hooks.stop`; auto-dormant after `[done]`; detects all-idle + unread posts or unanswered `@mention` and posts at most one `[stall]` alert with cooldown).
 - `src/mcp.ts`: Builds `PluginMcpServer` (`name: 'swarm'`) for Coordinator (full actions) and for Workers (restricted `post_message`, `read_board`, `swarm` with `status`/`models`/`add` helper/`kill` own helpers/`channel` self+helpers).

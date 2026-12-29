@@ -65,6 +65,7 @@ import {
   teammateClosedFact,
   type EntityPhase,
   type LockedTeammate,
+  type PrepareLaunchRefresh,
   type TeammateClosedFact,
   type TeammateServiceDeps,
   type TeammateServiceOptions,
@@ -141,7 +142,7 @@ export class AgentService {
     private readonly deps: TeammateServiceDeps,
     dispatcherId: string,
     identity: AgentEntityIdentity,
-    options: TeammateServiceOptions,
+    { nativeResultRecipient, ...runtimeOptions }: TeammateServiceOptions,
   ) {
     this.admissions = deps.admissions;
     this.ledgerKey = {
@@ -153,8 +154,8 @@ export class AgentService {
     deps.identities.committed.on('committed', (identity) =>
       this.events.emit('state', identity),
     );
-    this.role = options.role;
-    this.nativeResultRecipient = options.nativeResultRecipient;
+    this.role = runtimeOptions.role;
+    this.nativeResultRecipient = nativeResultRecipient;
     this.closed = new Promise<TeammateClosedFact>((resolve) => {
       this.resolveClosed = resolve;
     });
@@ -162,7 +163,7 @@ export class AgentService {
       deps,
       dispatcherId,
       this.state,
-      options,
+      runtimeOptions,
       this,
     );
   }
@@ -268,10 +269,7 @@ export class AgentService {
   async submitInput(
     input: TeammateSubmitInput,
     options?: {
-      prepareLaunch?: () => Promise<Omit<
-        TeammateServiceOptions,
-        'role'
-      > | null>;
+      prepareLaunch?: PrepareLaunchRefresh;
     },
   ): Promise<TurnAdmission> {
     const leave = this.enterOrdinaryMutation('submission');
@@ -302,10 +300,7 @@ export class AgentService {
     input: TeammateSubmitInput,
     options: {
       wake: boolean;
-      prepareLaunch?: () => Promise<Omit<
-        TeammateServiceOptions,
-        'role'
-      > | null>;
+      prepareLaunch?: PrepareLaunchRefresh;
     },
   ): Promise<TurnAdmission> {
     // Rendering is validated before the key is reserved: an unsafe source or
@@ -343,7 +338,7 @@ export class AgentService {
     input: TeammateSubmitInput,
     text: string,
     wake: boolean,
-    prepareLaunch?: () => Promise<Omit<TeammateServiceOptions, 'role'> | null>,
+    prepareLaunch?: PrepareLaunchRefresh,
   ): Promise<TurnAdmission> {
     let leavePreSubmit: (() => void) | null;
     if (prepareLaunch !== undefined) {
@@ -372,7 +367,7 @@ export class AgentService {
   }
 
   private performLaunchRefresh(
-    prepareLaunch: () => Promise<Omit<TeammateServiceOptions, 'role'> | null>,
+    prepareLaunch: PrepareLaunchRefresh,
   ): Promise<(() => void) | null> {
     const isActive = () => this.phase === 'active' && this.hostStop === null;
     return this.refreshGate.runRefresh({

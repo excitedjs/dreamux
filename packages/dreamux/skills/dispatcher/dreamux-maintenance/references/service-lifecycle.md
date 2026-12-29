@@ -246,8 +246,13 @@ or change a cleanup decision.
 | `preparing` | The path was free and creation may have begun. No runtime has used this checkout. After interruption Dreamux removes the Git registration and checkout at that path, even if Git was still initializing it and had not set the branch. It then records `deleted`. This also applies to unfinished `keep` requests. |
 | `managed-active` | Git added the checkout and any foreground setup succeeded. The record's `worktree.cleanup` controls removal. |
 
-Creation validates `<source_repo>/.dreamux-worktree.json` before adding a
-checkout. An existing path, even a dangling symlink, or an existing Git
+If `repo.path` points to a linked checkout, Dreamux uses the main repository
+root for the managed worktree's `source_repo` and the setup script's
+`DREAMUX_SOURCE_REPO`. Dreamux validates `<source_repo>/.dreamux-worktree.json`
+before adding the checkout. For a new branch it resolves `base_ref` (default
+`HEAD`) in the linked checkout.
+
+An existing path, even a dangling symlink, or an existing Git
 registration at a missing path blocks creation. Inspect the named path and
 `git -C "<source_repo>" worktree list --porcelain` to identify the owner.
 Leave conflicting directories and registrations intact.

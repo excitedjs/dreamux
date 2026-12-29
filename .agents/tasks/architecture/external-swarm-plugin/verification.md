@@ -13,20 +13,47 @@
 ## Independent Implementation Reviews (Rounds 1–5)
 
 - Reviewer: `tm-review-swarm-impl-x9zel7` (`gpt-astra`, read-only verification against compiled outputs and controlled runtimes).
-- **Round 1 -> Round 2**: Fixed truncated `board.jsonl` EOF repair (`store.ts`), strict channel visibility across mentions/doorbells/handoff (`mentions.ts`, `board.ts`, `handoff.ts`), alias/group reservation mutual exclusion, `LaunchRefreshGate` non-blocking #63 compliance + host-close abort on failing stop, frozen `teammateLaunch` context, `onAccepted` merge callback, `activeOnly` doorbell send, and `close({ ifIdle })`.
-- **Round 2 -> Round 3**: Fixed atomic `LaunchRefreshGate.acquirePreSubmit()` + synchronous post-swap pre-submit ownership, preserved `ambiguous` spawn mappings, bound worker `SwarmCaller` to `concreteName`, split `teammateLaunch` into fail-closed `swarm-isolation` + `swarm-tools` taps, protected live `inherit` borrowers on `share` worktrees and preserved `inherit` helper worktree across model handoff, hardened per-tap `plugin/hooks.ts` validation, and derived `StallWatchdog` dedupe/cooldown from persisted `kind: 'stall'` entries.
+- **Round 1 -> Round 2**: Fixed truncated `board.jsonl` EOF repair (`store.ts`), then-current channel visibility rules for mentions and doorbells, alias/group reservation mutual exclusion, `LaunchRefreshGate` non-blocking #63 compliance + host-close abort on failing stop, frozen `teammateLaunch` context, `onAccepted` merge callback, and `activeOnly` doorbell send.
+- **Round 2 -> Round 3**: Fixed atomic `LaunchRefreshGate.acquirePreSubmit()` + synchronous post-swap pre-submit ownership, preserved `ambiguous` spawn mappings, bound worker `SwarmCaller` to `concreteName`, split `teammateLaunch` into fail-closed `swarm-isolation` + `swarm-tools` taps, protected live `inherit` borrowers on `share` worktrees, hardened per-tap `plugin/hooks.ts` validation, and derived `StallWatchdog` dedupe/cooldown from persisted `kind: 'stall'` entries.
 - **Round 3 -> Round 4**: Serialized worktree borrow vs. close with ref-counted `activeHelperAdds` + post-reservation Core snapshot, split `SwarmStore.withStateLock` (`swarm.json` only, independent of `plan.json` / `board.jsonl`), verified worker tool acceptance via `draft.onAccepted`, excluded archived channels from watchdog and stall append, and unified `isMemberCollaborating` across mentions, doorbells, watchdog, and status.
 - **Round 4 -> Round 5 (Converged: 0 Blocking)** & **Independent Entropy Audit (`tm-entropy-audit-kne3046a` vs. `tm-review-swarm-impl-x9zel7`)**: After 2 direct peer-debate rounds between the correctness reviewer and a dedicated entropy/over-defense auditor (`gpt-astra`), both agreed 100% on a clean Keep vs. Delete/Simplify prescription:
-  - Fixed worktree ownership boundary: `TeamPluginMembersPort.close()` now returns Core's authoritative `{ worktree: { path, branch, cleanupState } }` so Swarm's `handoff.ts` never probes the filesystem with `stat()`.
+  - Fixed worktree ownership boundary: `TeamPluginMembersPort.close()` now returns Core's authoritative `{ worktree: { path, branch, cleanupState } }` so Swarm never probes the filesystem with `stat()`.
   - Simplified Core: `LaunchRefreshGate` reuses `InFlightWork`, `team/plugin-port.ts` reuses `repoWorktree` and `toSubmissionResult` (removing unused `turnId` and dead `'appended'` branch), and `mcp/plugin-delegates.ts` makes `guard` required and drops duplicate result assertions.
   - Stripped over-defense in Swarm: deleted blanket `EACCES` suppression / `mayHaveState` / `origin` patch, deleted nested `spawnErr` second-order compensation, unified `busyAliases` + `busyGroups` + `activeHelperAdds` into one `reservations` map, removed `restoreIfActive` and test-only root exports, restricted `board.jsonl` repair strictly to unterminated EOF lines, and shared one deep-frozen event snapshot per `emit()`.
 - **4-Model Live Dogfooding Swarm Review (`@kimi`, `@glm`, `@claude`, `@astra`) & AGY Verbatim Alignment Pass**:
   - Fixed nested `share` worktree `source_repo` resolution in `WorktreeManager.resolveGitRepo` (stable main repo root while keeping `baseRefCwd` on the linked checkout) + standard and bare nested worktree tests.
   - Guarded TeamLeader plugin MCP delegates with `team.assertOpen()` during dissolve.
   - Deleted `suppressRequestedCompletion`, `ordinary` boolean, and dead `composeLaunchDraft` export; renamed `hasActiveTurn()` -> `isBusy()`; made `DispatcherLifecycleOptions.onStop` required; fixed Pi runtime `dreamux-` MCP prefix collision.
-  - Aligned `@excitedjs/dreamux-plugin-swarm` verbatim with AGY built-in Swarm across `skills/swarm/SKILL.md`, MCP tool/parameter descriptions, worker prompts, cross-channel `@mention` semantics, worker default post channel, `read_board(channel="*")`, worker `model` switching for own helpers, `{ messages, head }` + `read_board(status=true)` Markdown table + `swarm(action="status")` schema, full-body wakeup delivery (4,000-char cap + automatic `readSeq` advancement), single-lock `[done]`-epoch `StallWatchdog` skipping Core-`closed` members, and derived group membership without persisted `state.groups`.
+  - Aligned `@excitedjs/dreamux-plugin-swarm` verbatim with AGY built-in Swarm across `skills/swarm/SKILL.md`, MCP tool/parameter descriptions, worker prompts, cross-channel `@mention` semantics, worker default post channel, `read_board(channel="*")`, `{ messages, head }` + `read_board(status=true)` Markdown table + `swarm(action="status")` schema, full-body wakeup delivery (4,000-char cap + automatic `readSeq` advancement), single-lock `[done]`-epoch `StallWatchdog` skipping Core-`closed` members, and derived group membership without persisted `state.groups`.
 
-## Automated Verification Gates
+## Architecture Audit Follow-up
+
+The [operator decision](requirement.md#operator-decision-after-the-architecture-audit)
+removes Swarm runtime replacement and its sole dependency on Core's idle-only
+close option. The audit fixes cover:
+
+- A2. Invalid explicit runtimes are rejected before worker creation. Sharded
+  assignments precede replies, preserve successful shards through partial
+  failures, and start read cursors at the assignment without duplicate doorbells.
+- A3. Replies can cross channels. Subscribing resets the channel cursor to the
+  current head, archived channels are skipped for default posts and helper
+  inheritance, and vanished Core members are ineligible for stall alerts.
+- A4. The integration test exercises `kill` through real managed worktrees and
+  verifies clean deletion and dirty retention, including the checkout path.
+  MCP annotations reflect the close operation and durable read cursors.
+- A5. An explicit linked checkout uses the main repository's setup config and
+  `DREAMUX_SOURCE_REPO`, while resolving `base_ref` in the linked checkout.
+  A worktree-manager test provides distinct setup files in both checkouts.
+- A6. Swarm shares the roster snapshot and relies on MCP action scoping for plan
+  management. Core shares launch-refresh typing, the unavailable result, and
+  worktree-path parsing, and simplifies turn tracking while preserving the
+  non-blocking inbound contract.
+
+- Feishu launch-refresh regression. The Core integration test emits an
+  interrupted turn end and publishes terminal status during the old runtime's
+  stop. The channel sees only the replacement runtime's completed turn end.
+
+## Automated Verification Gates Before the Audit Follow-up
 
 - `node common/scripts/install-run-rush.js build`: passed across all 13 monorepo packages.
 - `node common/scripts/install-run-rush.js lint`: passed across all 13 monorepo packages (ESLint including 700-line cap & no-sync-IO, Prettier, `.dependency-cruiser.cjs`, `knip`, and `withProviderImportBoundary` proving `@excitedjs/dreamux-plugin-swarm` compiles strictly against `@excitedjs/dreamux-types`).

@@ -65,8 +65,6 @@ export interface SendTeamMateInput {
 export interface CloseTeamMateInput {
   name: string;
   note: string;
-  /** When true, refuses to close if the member currently has an active turn or start. */
-  ifIdle?: boolean;
 }
 
 export interface TeamMateSharedWorkspace {

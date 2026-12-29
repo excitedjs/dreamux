@@ -55,7 +55,6 @@ import { matchesRecordQuery, toRecordRow, toStatus } from './records.js';
 import type {
   CreateLockedTeammateOptions,
   LockedTeammate,
-  TeammateServiceOptions,
   TeammateAgentMcp,
 } from './service-types.js';
 import { AgentService } from './service.js';
@@ -332,17 +331,11 @@ export class TeammateCollection implements TeammateOps {
   ): Promise<AgentEntityCloseResult> {
     const name = validateAgentEntityName(input.name);
     const note = requireLifecycleText(input.note, 'TeamMate close note');
-    if (input.ifIdle === true && this.isMemberBusy(name)) {
-      throw new Error(`TeamMate ${JSON.stringify(name)} is busy`);
-    }
     // One record read decides, so a close that lost the race to a concurrent
     // one reads the committed record here and answers from it: closing what is
     // already history constructs nothing.
     const resolved = await this.resolveEntity(name);
     if (resolved instanceof AgentService) {
-      if (input.ifIdle === true && resolved.isBusy()) {
-        throw new Error(`TeamMate ${JSON.stringify(name)} is busy`);
-      }
       return resolved.close({ note });
     }
     return { teammate: toStatus(resolved.identity, null) };
@@ -834,7 +827,7 @@ export class TeammateCollection implements TeammateOps {
   private teammateOptions(
     identity: AgentEntityIdentity,
     options?: CreateLockedTeammateOptions,
-  ): Promise<Omit<TeammateServiceOptions, 'role'>> {
+  ) {
     return buildTeammateServiceOptions({
       identity,
       teamScope: this.teamScope,

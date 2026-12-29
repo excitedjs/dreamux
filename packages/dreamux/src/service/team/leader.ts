@@ -20,7 +20,7 @@ import type {
 } from '../agent/identity.js';
 import { childAgentRuntimeId } from '../agent/runtime-id.js';
 import type { AgentService } from '../agent/service.js';
-import type { TeammateServiceOptions } from '../agent/service-types.js';
+import type { TeammateLaunchOptions } from '../agent/service-types.js';
 import type { TurnAdmission } from '../agent/turn.js';
 import type { TeammateOps } from '../agent/types.js';
 import type {
@@ -123,7 +123,7 @@ export interface TeamLeaderOptions {
 export async function teamLeaderOptions(
   deps: TeamLeaderOptions,
   identity: AgentEntityIdentity,
-): Promise<Omit<TeammateServiceOptions, 'role'>> {
+): Promise<TeammateLaunchOptions> {
   const leaderName = identity.name;
   const { team, mcp, fence } = deps;
   const baseSkills = [
@@ -219,18 +219,17 @@ export async function prepareTeamLeaderCompletion(
   leader: () => AgentService,
   completion: PreparedCompletionFact,
 ): Promise<PreparedCompletionDelivery> {
-  const unsupported = (): PreparedCompletionDelivery =>
-    Object.freeze({
-      submit: async () => ({
-        status: 'unsupported' as const,
-        reason: 'Team is closing or unavailable',
-      }),
-    });
+  const unavailable = () => ({
+    status: 'unsupported' as const,
+    reason: 'Team is closing or unavailable',
+  });
   let prepared: PreparedCompletionDelivery;
   try {
     prepared = await admitTeam(() => leader().prepareCompletion(completion));
   } catch (error) {
-    if (isTeamUnavailable(error)) return unsupported();
+    if (isTeamUnavailable(error)) {
+      return Object.freeze({ submit: async () => unavailable() });
+    }
     throw error;
   }
   return Object.freeze({
@@ -238,12 +237,7 @@ export async function prepareTeamLeaderCompletion(
       try {
         return await admitTeam(() => prepared.submit());
       } catch (error) {
-        if (isTeamUnavailable(error)) {
-          return {
-            status: 'unsupported' as const,
-            reason: 'Team is closing or unavailable',
-          };
-        }
+        if (isTeamUnavailable(error)) return unavailable();
         throw error;
       }
     },

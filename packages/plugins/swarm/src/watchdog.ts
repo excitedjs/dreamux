@@ -154,7 +154,9 @@ function isActiveWatchdogMember(
   coreByConcrete: ReadonlyMap<string, WatchdogCoreMember> | null,
 ): boolean {
   if (!isMemberCollaborating(state, member)) return false;
-  return coreByConcrete?.get(member.concreteName)?.status !== 'closed';
+  if (coreByConcrete === null) return true;
+  const core = coreByConcrete.get(member.concreteName);
+  return core !== undefined && core.status !== 'closed';
 }
 
 function hasBusyActiveMember(
@@ -218,12 +220,10 @@ function evaluateStallCandidate(
     if (now - lastStallPost.ts < cooldownMs) return null;
   }
 
-  // Track latest real post seq per (author, channel) and per author (for cross-channel replies).
-  const lastReplyByChannel = new Map<string, number>();
+  // Mentions and replies can cross channels.
   const lastReplyByAuthor = new Map<string, number>();
   for (const entry of epochBoard) {
     if (entry.kind === 'stall') continue;
-    lastReplyByChannel.set(`${entry.from}\0${entry.channel}`, entry.seq);
     lastReplyByAuthor.set(entry.from, entry.seq);
   }
 
@@ -232,10 +232,8 @@ function evaluateStallCandidate(
     if (entry.kind === 'stall') continue;
     if (isArchived(entry.channel)) continue;
     for (const mentioned of entry.mentions) {
+      if ((lastReplyByAuthor.get(mentioned) ?? 0) > entry.seq) continue;
       if (mentioned === COORDINATOR_ALIAS) {
-        const repliedSeq =
-          lastReplyByChannel.get(`${COORDINATOR_ALIAS}\0${entry.channel}`) ?? 0;
-        if (repliedSeq > entry.seq) continue;
         const cursor = state.coordinatorReadSeq[entry.channel] ?? 0;
         return {
           targetAlias: COORDINATOR_ALIAS,
@@ -252,11 +250,6 @@ function evaluateStallCandidate(
         member !== undefined &&
         isActiveWatchdogMember(state, member, coreByConcrete)
       ) {
-        const subscribed = member.channels.includes(entry.channel);
-        const repliedSeq = subscribed
-          ? (lastReplyByChannel.get(`${member.alias}\0${entry.channel}`) ?? 0)
-          : (lastReplyByAuthor.get(member.alias) ?? 0);
-        if (repliedSeq > entry.seq) continue;
         const cursor = member.readSeq[entry.channel] ?? 0;
         return {
           targetAlias: member.alias,
@@ -271,11 +264,15 @@ function evaluateStallCandidate(
     }
   }
 
-  // Priority 2: unread plain post in an active (non-archived) channel.
+  // Priority 2: unread board traffic in an active channel. Named recipients
+  // were already considered above, including replies made in another channel.
   for (const entry of epochBoard) {
     if (entry.kind === 'stall') continue;
     if (isArchived(entry.channel)) continue;
-    if (entry.from !== COORDINATOR_ALIAS) {
+    if (
+      entry.from !== COORDINATOR_ALIAS &&
+      !entry.mentions.includes(COORDINATOR_ALIAS)
+    ) {
       const coordCursor = state.coordinatorReadSeq[entry.channel] ?? 0;
       if (entry.seq > coordCursor) {
         return {
@@ -288,6 +285,7 @@ function evaluateStallCandidate(
     }
     for (const member of liveMembers) {
       if (entry.from === member.alias) continue;
+      if (entry.mentions.includes(member.alias)) continue;
       if (!member.channels.includes(entry.channel)) continue;
       const cursor = member.readSeq[entry.channel] ?? 0;
       if (entry.seq > cursor) {

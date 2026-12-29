@@ -2,10 +2,17 @@ import { appendFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { DreamuxLogger } from '@excitedjs/dreamux-types';
+import type {
+  DreamuxLogger,
+  Team,
+  TeamPluginMembersPort,
+  TeammateLaunchDraft,
+} from '@excitedjs/dreamux-types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TeamSwarm } from '../src/coordinator.js';
 import createSwarmPlugin from '../src/index.js';
+import { buildSwarmMcpServer } from '../src/mcp.js';
 import {
   extractMentionTokens,
   resolveMentions,
@@ -17,6 +24,7 @@ import {
   DEFAULT_CHANNEL,
   DEFAULT_SWARM_CONFIG,
   type SwarmBoardEntry,
+  type SwarmMemberRecord,
 } from '../src/types.js';
 import {
   StallWatchdog,
@@ -541,7 +549,72 @@ describe('StallWatchdog', () => {
     watchdog.stop();
   });
 
-  it('skips Core-closed members and resets evaluation epoch strictly after coordinator [done] posts', async () => {
+  it.each([
+    { from: 'coordinator', to: 'engineer', ask: 'topic', reply: 'main' },
+    { from: 'engineer', to: 'coordinator', ask: 'main', reply: 'topic' },
+  ])(
+    'recognizes replies by $to in #$reply to mentions in #$ask',
+    async ({ from, to, ask, reply }) => {
+      const state = createInitialState();
+      state.active = true;
+      state.channels['topic'] = {
+        name: 'topic',
+        description: 'Work area',
+        archived: false,
+        createdAt: 0,
+      };
+      state.coordinatorReadSeq = {
+        [ask]: to === 'coordinator' ? 0 : 1,
+        [reply]: 2,
+      };
+      state.members['engineer'] = {
+        alias: 'engineer',
+        concreteName: 'swarm-engineer-1',
+        addedBy: 'coordinator',
+        group: null,
+        workspace: 'inherit',
+        model: 'm1',
+        channels: ['main', 'topic'],
+        killed: false,
+        readSeq: { [ask]: to === 'engineer' ? 0 : 1, [reply]: 2 },
+      };
+      const board = [
+        {
+          seq: 1,
+          ts: 1_000,
+          from,
+          channel: ask,
+          text: `@${to} any news?`,
+          mentions: [to],
+        },
+        {
+          seq: 2,
+          ts: 2_000,
+          from: to,
+          channel: reply,
+          text: 'Yes, fixed.',
+          mentions: [],
+        },
+      ];
+      const commitStallAlert = vi.fn(async () => true);
+      const watchdog = new StallWatchdog(
+        { ...DEFAULT_SWARM_CONFIG, stallIdleThresholdMs: 5_000 },
+        {
+          readSnapshot: async () => ({ state, board }),
+          isLeaderBusy: () => false,
+          listCoreMembers: async () => [
+            { name: 'swarm-engineer-1', busy: false, status: 'running' },
+          ],
+          commitStallAlert,
+        },
+        silentLog,
+      );
+      expect(await watchdog.tick(20_000)).toBe(false);
+      expect(commitStallAlert).not.toHaveBeenCalled();
+    },
+  );
+
+  it('skips absent and Core-closed members and resets evaluation epoch strictly after coordinator [done] posts', async () => {
     const state = createInitialState();
     state.active = true;
     state.coordinatorReadSeq['main'] = 1;
@@ -555,6 +628,11 @@ describe('StallWatchdog', () => {
       channels: ['main'],
       killed: false,
       readSeq: { main: 0 },
+    };
+    state.members['missing-worker'] = {
+      ...state.members['closed-worker']!,
+      alias: 'missing-worker',
+      concreteName: 'swarm-missing-1',
     };
     state.members['live-worker'] = {
       alias: 'live-worker',
@@ -574,8 +652,8 @@ describe('StallWatchdog', () => {
         ts: 1_000,
         from: 'coordinator',
         channel: 'main',
-        text: '@closed-worker @live-worker round 1 task',
-        mentions: ['closed-worker', 'live-worker'],
+        text: '@missing-worker @closed-worker @live-worker round 1 task',
+        mentions: ['missing-worker', 'closed-worker', 'live-worker'],
       },
     ];
     let coreMembers: WatchdogCoreMember[] = [
@@ -698,6 +776,245 @@ describe('StallWatchdog', () => {
   });
 });
 
+const coordinator = { role: 'coordinator', alias: 'coordinator' } as const;
+
+async function createActiveSwarm(
+  onStart?: (swarm: TeamSwarm, member: SwarmMemberRecord) => Promise<void>,
+) {
+  const send = vi.fn<TeamPluginMembersPort['send']>(async () => ({
+    status: 'submitted',
+  }));
+  const spawn = vi.fn<TeamPluginMembersPort['spawn']>(async (input) => {
+    const concreteName = `${input.namePrefix}-concrete`;
+    await input.onCreated?.(concreteName);
+    const draft: TeammateLaunchDraft = {
+      instructions: [],
+      skillSources: [],
+      mcpServers: [],
+      suppressDefaultMemberChannel: false,
+    };
+    await swarm.handleTeammateTools(draft, concreteName);
+    draft.onAccepted?.();
+    await onStart?.(
+      swarm,
+      swarm.store.currentState().members[
+        input.namePrefix.slice('swarm-'.length)
+      ]!,
+    );
+    return {
+      status: 'submitted',
+      member: {
+        name: concreteName,
+        status: 'running',
+        runtimeStatus: null,
+        busy: false,
+        agentRuntime: input.agentRuntime ?? 'm1',
+        intent: input.intent,
+        workspacePath: '/repo',
+        branch: null,
+      },
+    };
+  });
+
+  const swarm = new TeamSwarm({
+    dispatcherId: 'd1',
+    team: {
+      id: 'team-test',
+      name: 'team-test',
+      workspace: '/repo',
+      closed: new Promise(() => {}),
+      leaderBusy: () => false,
+      submitLeader: async () => ({ status: 'submitted' }),
+      hooks: {} as Team['hooks'],
+      members: {
+        list: async () => [],
+        runtimes: async () => [{ id: 'm1' }],
+        spawn,
+        send,
+        close: async () => ({
+          worktree: {
+            path: '/repo',
+            branch: null,
+            cleanupState: 'not-managed',
+          },
+        }),
+      },
+    },
+    stateDir: dir,
+    skillsDir: dir,
+    config: DEFAULT_SWARM_CONFIG,
+    logger: silentLog,
+    emit: vi.fn(),
+  });
+  await swarm.handleLeaderInput({
+    source: 'channel',
+    text: 'swarm it',
+    appendInstructions: [],
+    refreshLaunch: false,
+  });
+  return { swarm, spawn, send };
+}
+
+describe('Swarm coordinator', () => {
+  it('publishes the sharded assignment before replies and retains successful shards after a spawn fails', async () => {
+    const { swarm, spawn, send } = await createActiveSwarm(
+      async (instance, member) => {
+        if (member.alias === 'parser-1') {
+          await instance.postMessage(
+            {
+              role: 'worker',
+              alias: member.alias,
+              concreteName: member.concreteName,
+            },
+            { text: 'First slice ready' },
+          );
+        }
+      },
+    );
+    const launch = spawn.getMockImplementation()!;
+    spawn.mockImplementation(async (input) => {
+      if (input.namePrefix === 'swarm-parser-2')
+        throw new Error('worktree setup failed');
+      return launch(input);
+    });
+    await swarm.manageChannel(coordinator, { op: 'create', channel: 'lexer' });
+    const { tools } = buildSwarmMcpServer(swarm, coordinator);
+    const tool = tools.find(
+      (candidate) => candidate.descriptor.name === 'swarm',
+    )!;
+    const readTool = tools.find(
+      (candidate) => candidate.descriptor.name === 'read_board',
+    )!;
+    expect(tool.descriptor.annotations?.destructiveHint).toBe(true);
+    expect(readTool.descriptor.annotations?.readOnlyHint).toBeUndefined();
+    const result = await tool.execute({
+      action: 'add',
+      name: 'parser',
+      brief: 'Implement the parser',
+      channels: ['lexer'],
+      tasks: ['Tokens', 'Expressions', 'Diagnostics'],
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      structured: {
+        added: [{ alias: 'parser-1' }, { alias: 'parser-3' }],
+        failed: [{ alias: 'parser-2', error: 'worktree setup failed' }],
+        board_seq: 1,
+      },
+    });
+    expect(swarm.store.currentBoard()).toMatchObject([
+      {
+        seq: 1,
+        from: 'coordinator',
+        channel: 'lexer',
+        text: '@parser-1 @parser-2 @parser-3 Implement the parser\n\n- @parser-1: Tokens\n- @parser-2: Expressions\n- @parser-3: Diagnostics',
+        mentions: ['parser-1', 'parser-2', 'parser-3'],
+      },
+      { seq: 2, from: 'parser-1', text: 'First slice ready' },
+    ]);
+    const state = swarm.store.currentState();
+    expect(Object.keys(state.members)).toEqual(['parser-1', 'parser-3']);
+    expect(state.members['parser-1']?.readSeq).toEqual({ main: 1, lexer: 2 });
+    expect(state.members['parser-3']?.readSeq).toEqual({ main: 1, lexer: 1 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown requested runtime before publishing or starting any worker', async () => {
+    const { swarm, spawn } = await createActiveSwarm();
+    await expect(
+      swarm.addWorkers(coordinator, {
+        name: 'parser',
+        brief: 'Implement the parser',
+        n: 2,
+        workspace: 'share',
+        model: 'misspelled',
+      }),
+    ).rejects.toThrow("unknown model 'misspelled'. Available models: m1");
+    expect(spawn).not.toHaveBeenCalled();
+    expect(swarm.store.currentBoard()).toEqual([]);
+    expect(swarm.store.currentState().members).toEqual({});
+  });
+
+  it('resets the cursor to the current head on subscribe and resubscribe', async () => {
+    const { swarm } = await createActiveSwarm();
+    await swarm.manageChannel(coordinator, { op: 'create', channel: 'topic' });
+    await swarm.addWorkers(coordinator, {
+      name: 'reviewer',
+      brief: 'Review later',
+    });
+    const first = await swarm.postMessage(coordinator, {
+      channel: 'topic',
+      text: 'Earlier work',
+    });
+    await swarm.manageChannel(coordinator, {
+      op: 'subscribe',
+      member: 'reviewer',
+      channel: 'topic',
+    });
+    const member = swarm.store.currentState().members['reviewer']!;
+    expect(member.readSeq['topic']).toBe(first['seq']);
+    await swarm.manageChannel(coordinator, {
+      op: 'unsubscribe',
+      member: 'reviewer',
+      channel: 'topic',
+    });
+    const second = await swarm.postMessage(coordinator, {
+      channel: 'topic',
+      text: 'Since leaving',
+    });
+    await swarm.manageChannel(coordinator, {
+      op: 'subscribe',
+      member: 'reviewer',
+      channel: 'topic',
+    });
+    expect(member.readSeq['topic']).toBe(second['seq']);
+    expect(member.readSeq['main']).toBe(1);
+  });
+
+  it('skips archived default topics when posting, inheriting helper channels, and rebuilding worker tools', async () => {
+    const { swarm } = await createActiveSwarm();
+    for (const channel of ['earlier', 'current']) {
+      await swarm.manageChannel(coordinator, { op: 'create', channel });
+    }
+    await swarm.addWorkers(coordinator, {
+      name: 'parser',
+      brief: 'Implement the parser',
+      channels: ['earlier', 'current'],
+    });
+    const worker = {
+      role: 'worker',
+      alias: 'parser',
+      concreteName: swarm.store.currentState().members['parser']!.concreteName,
+    } as const;
+    await swarm.manageChannel(coordinator, {
+      op: 'archive',
+      channel: 'earlier',
+    });
+    const draft: TeammateLaunchDraft = {
+      instructions: [],
+      skillSources: [],
+      mcpServers: [],
+      suppressDefaultMemberChannel: false,
+    };
+    await swarm.handleTeammateTools(draft, worker.concreteName);
+    expect(draft.instructions[0]).toContain('default post channel: #current');
+    draft.onAccepted?.();
+    await expect(
+      swarm.postMessage(worker, { text: 'Working here now' }),
+    ).resolves.toMatchObject({ channel: 'current' });
+    await expect(
+      swarm.addWorkers(worker, { name: 'reviewer', brief: 'Review it' }),
+    ).resolves.toMatchObject({
+      added: [{ alias: 'reviewer', channels: ['main', 'current'] }],
+    });
+    expect(
+      (await swarm.readBoard(worker, { channel: 'earlier' })).structured,
+    ).toMatchObject({
+      messages: [{ text: '@parser Implement the parser', channel: 'earlier' }],
+    });
+  });
+});
+
 describe('plugin config validation', () => {
   it('accepts default or valid numeric config and rejects invalid keys or values', () => {
     const plugin = createSwarmPlugin();
@@ -717,202 +1034,7 @@ describe('plugin config validation', () => {
     unsub.unsubscribe();
   });
 
-  it('keeps borrower protection across concurrent helper model handoff and honors Core close worktree cleanupState', async () => {
-    const { TeamSwarm } = await import('../src/coordinator.js');
-    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-r4-'));
-    try {
-      const members = new Map<
-        string,
-        {
-          name: string;
-          workspacePath: string;
-          branch: string | null;
-          agentRuntime: string;
-          status: 'running' | 'closed';
-          busy: boolean;
-        }
-      >();
-      const spawnRepos: Array<
-        { mode?: string; path?: string; branch?: string } | undefined
-      > = [];
-      let seq = 0;
-      let listBarrier: Promise<void> | null = null;
-      let listEntered: (() => void) | null = null;
-      let nextCleanupState: 'deleted' | 'retained-dirty' | 'not-managed' =
-        'not-managed';
-
-      const fakeTeam = {
-        id: 'team-r4',
-        name: 'team-r4',
-        workspace: '/repo/root',
-        closed: new Promise<void>(() => undefined),
-        leaderBusy: () => false,
-        submitLeader: async () => ({ status: 'submitted' as const }),
-        hooks: {} as never,
-        members: {
-          list: async () => {
-            const snapshot = [...members.values()].map((m) => ({
-              name: m.name,
-              status: m.status,
-              runtimeStatus: null,
-              busy: m.busy,
-              agentRuntime: m.agentRuntime,
-              intent: null,
-              workspacePath: m.workspacePath,
-              branch: m.branch,
-            }));
-            if (listBarrier !== null) {
-              const gate = listBarrier;
-              listBarrier = null;
-              listEntered?.();
-              await gate;
-            }
-            return snapshot;
-          },
-          runtimes: async () => [{ id: 'm1' }, { id: 'm2' }],
-          spawn: async (input: {
-            agentRuntime?: string;
-            repo?: { mode: string; path?: string; branch?: string };
-            onCreated?: (name: string) => void | Promise<void>;
-          }) => {
-            spawnRepos.push(input.repo);
-            const concrete = `real-${seq++}`;
-            const workspacePath =
-              input.repo?.mode === 'managed'
-                ? `/wt/${concrete}`
-                : (input.repo?.path ?? '/repo/root');
-            const row = {
-              name: concrete,
-              workspacePath,
-              branch:
-                input.repo?.mode === 'managed'
-                  ? (input.repo.branch ?? `b-${concrete}`)
-                  : null,
-              agentRuntime: input.agentRuntime ?? 'm1',
-              status: 'running' as const,
-              busy: false,
-            };
-            members.set(concrete, row);
-            await input.onCreated?.(concrete);
-            const draft = {
-              instructions: [] as string[],
-              skillSources: [],
-              mcpServers: [],
-              suppressDefaultMemberChannel: false,
-            };
-            await swarm.handleTeammateIsolation(draft, concrete);
-            await swarm.handleTeammateTools(draft, concrete);
-            (draft as { onAccepted?: () => void }).onAccepted?.();
-            return {
-              status: 'submitted' as const,
-              member: {
-                name: row.name,
-                status: row.status,
-                runtimeStatus: null,
-                busy: false,
-                agentRuntime: row.agentRuntime,
-                intent: null,
-                workspacePath: row.workspacePath,
-                branch: row.branch,
-              },
-            };
-          },
-          send: async () => ({ status: 'submitted' as const }),
-          close: async (name: string) => {
-            const row = members.get(name);
-            if (row !== undefined) row.status = 'closed';
-            const state = nextCleanupState;
-            nextCleanupState = 'not-managed';
-            return {
-              worktree: {
-                path: row?.workspacePath ?? '/repo/root',
-                branch: row?.branch ?? null,
-                cleanupState: state,
-              },
-            };
-          },
-        },
-      };
-
-      const swarm = new TeamSwarm({
-        dispatcherId: 'd1',
-        team: fakeTeam as never,
-        stateDir,
-        skillsDir: stateDir,
-        config: DEFAULT_SWARM_CONFIG,
-        logger: silentLog,
-        emit: () => {},
-      });
-      await swarm.store.withLock(async () => {
-        swarm.store.currentState().active = true;
-        await swarm.store.saveState();
-      });
-
-      // Create @owner (share) and @helper (inherit borrowing @owner's worktree).
-      await swarm.addWorkers(
-        { role: 'coordinator', alias: 'coordinator' },
-        { name: 'owner', brief: 'Own worktree', workspace: 'share' },
-      );
-      const ownerConcrete =
-        swarm.store.currentState().members['owner']!.concreteName;
-      await swarm.addWorkers(
-        { role: 'worker', alias: 'owner', concreteName: ownerConcrete },
-        { name: 'helper', brief: 'Borrow worktree', workspace: 'inherit' },
-      );
-
-      // Pause kill(owner) right after members.list(), switchModel(helper) to completion,
-      // then resume kill(owner) -> MUST STILL refuse because @helper borrows @owner's checkout!
-      let releaseList!: () => void;
-      listBarrier = new Promise<void>((resolve) => {
-        releaseList = resolve;
-      });
-      const entered = new Promise<void>((resolve) => {
-        listEntered = resolve;
-      });
-      const killPromise = swarm.killWorkers(
-        { role: 'coordinator', alias: 'coordinator' },
-        'owner',
-      );
-      await entered;
-      await swarm.switchModel(
-        { role: 'coordinator', alias: 'coordinator' },
-        { name: 'helper', model: 'm2' },
-      );
-      releaseList();
-      await expect(killPromise).rejects.toThrow(/live helper.*@helper/);
-
-      // After killing @helper, switching @owner's model follows Core's authoritative
-      // close worktree cleanupState ('retained-dirty' -> reuse-cwd; 'deleted' -> managed).
-      await swarm.killWorkers(
-        { role: 'coordinator', alias: 'coordinator' },
-        'helper',
-      );
-      nextCleanupState = 'retained-dirty';
-      await swarm.switchModel(
-        { role: 'coordinator', alias: 'coordinator' },
-        { name: 'owner', model: 'm2' },
-      );
-      expect(spawnRepos.at(-1)).toEqual({
-        mode: 'reuse-cwd',
-        path: '/wt/real-0',
-      });
-
-      nextCleanupState = 'deleted';
-      await swarm.switchModel(
-        { role: 'coordinator', alias: 'coordinator' },
-        { name: 'owner', model: 'm1' },
-      );
-      expect(spawnRepos.at(-1)).toMatchObject({
-        mode: 'managed',
-        cleanup: 'delete-on-close',
-      });
-    } finally {
-      await rm(stateDir, { recursive: true, force: true });
-    }
-  });
-
   it('delivers full wakeup body up to 4000 chars advancing readSeq, falls back to read_board(seqs=[seq]) when truncated, keeps handleLeaderInput pure, and enforces derived group collisions', async () => {
-    const { TeamSwarm } = await import('../src/coordinator.js');
     const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-align-'));
     try {
       const leaderDelivered: string[] = [];
@@ -1165,7 +1287,7 @@ describe('plugin config validation', () => {
       expect(statusBoard.text).toContain('| coder-1 |');
 
       // swarm(action="status") returns coordinator + worker rows with AGY fields.
-      const statusPayload = await swarm.status();
+      const statusPayload = await swarm.status(coordinator);
       expect(statusPayload['head']).toBe(backendSeq);
       const rows = statusPayload['members'] as Array<{
         name: string;
