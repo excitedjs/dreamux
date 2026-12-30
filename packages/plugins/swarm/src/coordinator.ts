@@ -241,7 +241,7 @@ export class TeamSwarm {
         'Communicate strictly through `post_message` and `read_board` on the Dreamux `swarm` MCP server; ending your turn parks you at zero cost until an `@mention` wakes you.',
         '`@name` is a wakeup doorbell, never a CC: on peer-to-peer handoffs (`author <-> verifier`), `@mention` only the peer(s) who act next, and tag `@coordinator` only when your final deliverable is ready (`@coordinator [done] <summary>`), on a blocker/decision, or when no next peer exists.',
         'Start your final completion post with `[done]` after the `@mention` (e.g. `@coordinator [done] <summary>`). Refer to earlier posts by `#seq` instead of copy-pasting reports. Post claims, questions, or results only — no greetings or empty acknowledgements. Never reply to `[stall]` alerts.',
-        `You may call \`swarm\` with \`status\`, \`models\`, \`add\` (helpers report back to @${member.alias}), \`kill\` (only helpers you added), and \`channel\` (\`list\`, \`subscribe\`, \`unsubscribe\` for yourself or your helpers). Report blockers to @${member.addedBy} or @coordinator.`,
+        `You may call \`swarm\` with \`status\`, \`agent_runtimes\`, \`add\` (helpers report back to @${member.alias}), \`kill\` (only helpers you added), and \`channel\` (\`list\`, \`subscribe\`, \`unsubscribe\` for yourself or your helpers). Report blockers to @${member.addedBy} or @coordinator.`,
       ].join(' '),
     );
     draft.onAccepted = () => {
@@ -259,10 +259,10 @@ export class TeamSwarm {
     return { title: trimmed };
   }
 
-  async listModels(): Promise<JsonRecord> {
+  async listAgentRuntimes(): Promise<JsonRecord> {
     const runtimes = await this.deps.team.members.runtimes();
     return {
-      models: runtimes.map((rt) => ({
+      agent_runtimes: runtimes.map((rt) => ({
         id: rt.id,
         ...(rt.description !== undefined
           ? { description: rt.description }
@@ -340,7 +340,7 @@ export class TeamSwarm {
           concrete_name: m.concreteName,
           added_by: m.addedBy,
           group: m.group,
-          model: core?.agentRuntime ?? m.model,
+          agent_runtime: core?.agentRuntime ?? m.agentRuntime ?? null,
           workspace: m.workspace,
           workspace_path: core?.workspacePath ?? null,
           branch: core?.branch ?? null,
@@ -370,7 +370,7 @@ export class TeamSwarm {
     input: {
       readonly name: string;
       readonly brief: string;
-      readonly model?: string | undefined;
+      readonly agentRuntime?: string | undefined;
       readonly workspace?: SwarmWorkspaceMode | undefined;
       readonly channels?: readonly string[] | undefined;
       readonly n?: number | undefined;
@@ -392,12 +392,12 @@ export class TeamSwarm {
     ];
     const parentAlias = caller.role === 'worker' ? caller.alias : null;
 
-    const model = input.model;
-    if (model !== undefined) {
+    const agentRuntime = input.agentRuntime;
+    if (agentRuntime !== undefined) {
       const runtimes = await this.deps.team.members.runtimes();
-      if (!runtimes.some((runtime) => runtime.id === model)) {
+      if (!runtimes.some((runtime) => runtime.id === agentRuntime)) {
         throw new Error(
-          `unknown model '${model}'. Available models: ${runtimes.map((runtime) => runtime.id).join(', ')}`,
+          `unknown agent_runtime '${agentRuntime}'. Available agent_runtimes: ${runtimes.map((runtime) => runtime.id).join(', ')}`,
         );
       }
     }
@@ -499,7 +499,7 @@ export class TeamSwarm {
                 '',
                 'Coordinate through `post_message` and `read_board` on the `swarm` MCP server.',
               ].join('\n'),
-              ...(model !== undefined ? { agentRuntime: model } : {}),
+              ...(agentRuntime !== undefined ? { agentRuntime } : {}),
               ...(repo !== undefined ? { repo } : {}),
               ...(caller.role === 'worker'
                 ? {
@@ -521,7 +521,7 @@ export class TeamSwarm {
                     addedBy: caller.alias,
                     group: slice.group,
                     workspace,
-                    model: model ?? null,
+                    agentRuntime: agentRuntime ?? null,
                     channels: [...resolvedChannels],
                     killed: false,
                     readSeq,
@@ -568,7 +568,7 @@ export class TeamSwarm {
             alias: slice.alias,
             concreteName: result.member.name,
             killed: false,
-            model: result.member.agentRuntime,
+            agentRuntime: result.member.agentRuntime,
           });
           if (result.status === 'ambiguous') {
             throw new Error(
@@ -579,7 +579,7 @@ export class TeamSwarm {
           added.push({
             alias: slice.alias,
             concrete_name: result.member.name,
-            model: result.member.agentRuntime,
+            agent_runtime: result.member.agentRuntime,
             workspace,
             workspace_path: result.member.workspacePath,
             branch: result.member.branch,

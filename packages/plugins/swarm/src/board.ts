@@ -33,7 +33,7 @@ export interface SwarmRosterMemberRow {
   readonly concrete_name?: string;
   readonly added_by?: string;
   readonly group?: string | null;
-  readonly model?: string | null;
+  readonly agent_runtime?: string | null;
   readonly workspace?: string;
   readonly workspace_path?: string | null;
   readonly branch?: string | null;

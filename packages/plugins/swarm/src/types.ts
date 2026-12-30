@@ -27,7 +27,7 @@ export interface SwarmMemberRecord {
   addedBy: string;
   group: string | null;
   workspace: SwarmWorkspaceMode;
-  model: string | null;
+  agentRuntime: string | null;
   channels: string[];
   killed: boolean;
   /** Per-channel last-read board `seq` cursor for this member. */
@@ -100,7 +100,7 @@ export interface SwarmMemberUpdatedEvent {
   readonly alias: string;
   readonly concreteName: string;
   readonly killed: boolean;
-  readonly model: string | null;
+  readonly agentRuntime: string | null;
 }
 
 export interface SwarmPlanUpdatedEvent {

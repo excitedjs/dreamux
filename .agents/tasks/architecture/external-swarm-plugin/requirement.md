@@ -18,6 +18,14 @@ audit items A2–A6. That plan selects the main repository as the source and
 setup configuration for explicit linked checkouts (A5, Option A), with
 `base_ref` resolved in the linked checkout.
 
+On naming inside Dreamux Swarm, the operator ruled:
+
+> 我觉得 dreamux 里的 swarm不应该再用 model 了，应该改成 dreamux 的概念，叫 agent runtime
+
+Accordingly, Swarm replaces `models` / `model` with Dreamux's canonical
+`agent_runtimes` / `agent_runtime` terminology across its MCP tool surface,
+status/add payloads, persisted member metadata, events, and skill prompt.
+
 ## Desired behavior
 
 ### Part A — Runtime-neutral Dreamux plugin platform extensions (`@excitedjs/dreamux-types` + `@excitedjs/dreamux`)
@@ -65,14 +73,14 @@ setup configuration for explicit linked checkouts (A5, Option A), with
    - **Addressing & doorbell wakeups**: `@<alias>`, `@<group>` (numbered pool `<name>-1..k`), `@all`, `@#<channel>`, `@coordinator`; explicit warnings for unknown/killed/placeholder mentions (`@name`, `@worker`); `#seq` citations; `[done]` marker support; non-interrupting wakeups via Core `members.send` / `submitLeader`.
    - **Coordinator `swarm` management tool**:
      - `title`: name the swarm.
-     - `models`: list available `agent_runtime` capabilities on this Dispatcher.
-     - `status`: live table of members (`waiting` / `working` / `stopped` / `killed`, `runtime`, `workspace`, `channels`, `read_seq`, `last_post`, `added_by`, `plan`).
-     - `add`: spawn one worker or a sharded group (`n` or `tasks[]`, creating `<name>-1..k`). Validate any explicit `model` against configured runtimes. Publish the assignment before launching any shard, deliver each scoped brief in its first turn, and report started and failed aliases on a partial start. Workspaces may be inherited or isolated (`workspace: 'inherit' | 'share'`). Swarm worker launch suppresses the ordinary member channel and requested turn-completion pushback.
+     - `agent_runtimes`: list available `agent_runtime` capabilities on this Dispatcher.
+     - `status`: live table of members (`waiting` / `working` / `stopped` / `killed`, `agent_runtime`, `workspace`, `channels`, `read_seq`, `last_post`, `added_by`, `plan`).
+     - `add`: spawn one worker or a sharded group (`n` or `tasks[]`, creating `<name>-1..k`). Validate any explicit `agent_runtime` against configured runtimes. Publish the assignment before launching any shard, deliver each scoped brief in its first turn, and report started and failed aliases on a partial start. Workspaces may be inherited or isolated (`workspace: 'inherit' | 'share'`). Swarm worker launch suppresses the ordinary member channel and requested turn-completion pushback.
      - `kill`: permanently close a worker or `<name>` group and report Core's cleanup outcomes, including the paths of retained checkouts.
      - `channel`: `create` / `list` / `subscribe` / `unsubscribe` / `archive` (everyone sees `main` and their subscriptions, and the coordinator sees all channels). Subscribe from the current board head, keep archived history readable, and default posts and inherited helper channels to unarchived topics.
      - `plan`: write/update structured `plan.json` (`goal`, `tasks`, `threads`) for Overview rendering without needing an LLM narrator.
    - **Worker-scoped Swarm surface**:
-     - Workers receive `post_message`, `read_board`, and restricted `swarm` (`status`, `models`, `add` helpers bound to their channels & workspace, `kill` ONLY helpers they added, `channel` subscribe/unsubscribe for self/helpers).
+     - Workers receive `post_message`, `read_board`, and restricted `swarm` (`status`, `agent_runtimes`, `add` helpers bound to their channels & workspace, `kill` ONLY helpers they added, `channel` subscribe/unsubscribe for self/helpers).
    - **Zero-token deterministic `StallWatchdog`**:
      - Optional/enabled periodic check (unreffed timer, stopped on `team.closed` and `dispatcher.hooks.stop`) detecting when all live workers and coordinator are idle, the swarm is not `[done]`, and there is an unread post or unanswered `@mention`. An author can reply in any channel, and the watchdog skips workers absent from Core’s roster. The watchdog posts one `[stall]` alert citing exact `#seq` to the single member who can unblock it, with backoff/dedup and auto-dormancy after `[done]`.
    - **Published plugin API (`DreamuxPluginApis['swarm']`)**:

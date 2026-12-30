@@ -43,6 +43,9 @@ close option. The audit fixes cover:
   MCP annotations reflect the close operation and durable read cursors.
 - A5. An explicit linked checkout uses the main repository's setup config and
   `DREAMUX_SOURCE_REPO`, while resolving `base_ref` in the linked checkout.
+- Terminology alignment: per operator ruling, replaced Swarm's `models` / `model`
+  naming with Dreamux's canonical `agent_runtimes` / `agent_runtime` across the
+  MCP surface, payloads, member metadata, events, skill prompt, and tests.
   A worktree-manager test provides distinct setup files in both checkouts.
 - A6. Swarm shares the roster snapshot and relies on MCP action scoping for plan
   management. Core shares launch-refresh typing, the unavailable result, and

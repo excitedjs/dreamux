@@ -179,7 +179,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       return res;
     };
 
-    // 3. Coordinator sets title, lists models, creates topic channel `#backend`, updates plan.
+    // 3. Coordinator sets title, lists agent_runtimes, creates topic channel `#backend`, updates plan.
     const titleRes = await callTool(leaderSwarmToken!, 'swarm', {
       action: 'title',
       title: 'Parallelize full-stack feature',
@@ -189,14 +189,15 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       structured: { title: 'Parallelize full-stack feature' },
     });
 
-    const modelsRes = await callTool(leaderSwarmToken!, 'swarm', {
-      action: 'models',
+    const runtimesRes = await callTool(leaderSwarmToken!, 'swarm', {
+      action: 'agent_runtimes',
     });
-    expect(modelsRes.ok).toBe(true);
-    if (modelsRes.ok) {
-      const models = (modelsRes.structured as { models: Array<{ id: string }> })
-        .models;
-      expect(models.map((m) => m.id)).toEqual(
+    expect(runtimesRes.ok).toBe(true);
+    if (runtimesRes.ok) {
+      const agentRuntimes = (
+        runtimesRes.structured as { agent_runtimes: Array<{ id: string }> }
+      ).agent_runtimes;
+      expect(agentRuntimes.map((rt) => rt.id)).toEqual(
         expect.arrayContaining(['controlled', 'alt-model']),
       );
     }
@@ -232,7 +233,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       action: 'add',
       name: 'coder',
       brief: 'Implement assigned slice',
-      model: 'alt-model',
+      agent_runtime: 'alt-model',
       workspace: 'share',
       channels: ['main', 'backend'],
       tasks: ['Build REST API', 'Build CLI client'],
@@ -244,7 +245,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
             added: Array<{
               alias: string;
               concrete_name: string;
-              model: string;
+              agent_runtime: string;
               workspace_path: string;
               branch: string | null;
             }>;
@@ -252,7 +253,10 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
         ).added
       : [];
     expect(addedList.map((a) => a.alias)).toEqual(['coder-1', 'coder-2']);
-    expect(addedList.map((a) => a.model)).toEqual(['alt-model', 'alt-model']);
+    expect(addedList.map((a) => a.agent_runtime)).toEqual([
+      'alt-model',
+      'alt-model',
+    ]);
     // Both workers received isolated managed git worktrees distinct from repoDir!
     expect(addedList[0]!.workspace_path).not.toBe(repoDir);
     expect(addedList[1]!.workspace_path).not.toBe(addedList[0]!.workspace_path);

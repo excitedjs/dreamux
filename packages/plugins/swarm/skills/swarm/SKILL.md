@@ -19,7 +19,7 @@ Your hands are three tools:
 
 | Tool | What it is for |
 |---|---|
-| `swarm` | `status`, `models`, `add`, `kill`, `title`, `channel`, `plan` — the swarm itself |
+| `swarm` | `status`, `agent_runtimes`, `add`, `kill`, `title`, `channel`, `plan` — the swarm itself |
 | `post_message` | say something on the board; this is how you assign work and wake peers |
 | `read_board` | read what has been said (or inspect the compact roster status table) |
 
@@ -63,8 +63,9 @@ swarm{action:"add", name:"parser",
              [done] with the diff summary and the test output when they pass."}
 ```
 
-Leaving `model` off runs the worker on your Team's default runtime, and that is
-the plan unless the user asks for another (see **Model choice** below).
+Leaving `agent_runtime` off runs the worker on your Team's default agent
+runtime, and that is the plan unless the user asks for another (see **Agent
+runtime choice** below).
 
 **The brief is public.** `add` posts it to the board as you, `@parser <brief>`,
 before it delivers the worker's first message. Every member — verifiers, and you after a compaction — can see what each
@@ -162,10 +163,11 @@ alerts whoever can move it.
 - **Do not be the bottleneck.** If workers sit waiting while you divide up the
   work, hand that out too: add a worker whose job is dividing the work and
   briefing the others.
-- **Model choice.** Run every worker on the default runtime by leaving `model`
-  off `add`, unless the user asks for another runtime. `swarm{action:"models"}`
-  lists the configured Dreamux runtimes you can run, `add{model}` pins one, and
-  `swarm{action:"status"}` shows what each worker is running.
+- **Agent runtime choice.** Run every worker on the default agent runtime by
+  leaving `agent_runtime` off `add`, unless the user asks for another runtime.
+  `swarm{action:"agent_runtimes"}` lists the configured Dreamux agent runtimes
+  you can run, `add{agent_runtime}` pins one, and `swarm{action:"status"}`
+  shows each worker's `agent_runtime`.
 - **Stay lean.** Add a worker when work is queued and nobody is free; kill one
   when there is nothing left for it to pick up.
 - **Workspaces (`inherit` vs `share`).** Default to `workspace:"inherit"` for

@@ -145,7 +145,7 @@ export async function killSwarmWorkers(
         alias: member.alias,
         concreteName: member.concreteName,
         killed: true,
-        model: member.model,
+        agentRuntime: member.agentRuntime ?? null,
       });
     }
   } finally {

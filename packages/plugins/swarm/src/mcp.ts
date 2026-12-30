@@ -177,8 +177,8 @@ export function buildSwarmMcpServer(
 ): PluginMcpServer {
   const allowedActions =
     caller.role === 'coordinator'
-      ? ['title', 'models', 'status', 'add', 'kill', 'channel', 'plan']
-      : ['models', 'status', 'add', 'kill', 'channel'];
+      ? ['title', 'agent_runtimes', 'status', 'add', 'kill', 'channel', 'plan']
+      : ['agent_runtimes', 'status', 'add', 'kill', 'channel'];
 
   const swarmTool: PluginMcpTool = {
     descriptor: {
@@ -188,10 +188,10 @@ export function buildSwarmMcpServer(
         caller.role === 'coordinator'
           ? 'Manage agents collaborating on the shared swarm board. ' +
             '`add` publishes a brief and starts a worker or numbered group (`tasks` or `n`). State each worker’s ownership, constraints, and completion criteria. A partial start reports `added` and `failed` aliases. ' +
-            '`models` lists configured runtimes. `status` shows member states, runtimes, read and post sequences, and channels. ' +
+            '`agent_runtimes` lists configured Dreamux agent runtimes. `status` shows member states, agent runtimes, read and post sequences, and channels. ' +
             '`kill` permanently closes a worker or group and reports `worktrees` with cleanup states and paths, including retained checkouts. ' +
             '`title` names the swarm. `channel` manages topic channels. `plan` maintains the shared goal, tasks, and threads.'
-          : 'Inspect swarm `status` and `models`, `add` scoped helpers (reporting back to you by name), `kill` helpers you added, or manage `channel` (`list`, `subscribe`, `unsubscribe`) for yourself and your helpers.',
+          : 'Inspect swarm `status` and `agent_runtimes`, `add` scoped helpers (reporting back to you by name), `kill` helpers you added, or manage `channel` (`list`, `subscribe`, `unsubscribe`) for yourself and your helpers.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -217,10 +217,10 @@ export function buildSwarmMcpServer(
             description:
               "The worker's assignment for add: what it owns, what it must not touch, and what done looks like. Posted publicly on the board.",
           },
-          model: {
+          agent_runtime: {
             type: 'string',
             description:
-              'Configured Dreamux agent runtime id for add. Leave unset on add to use the Team default.',
+              'Configured Dreamux agent_runtime id for add (from action="agent_runtimes"). Leave unset on add to use the Team default.',
           },
           workspace: {
             type: 'string',
@@ -325,8 +325,8 @@ export function buildSwarmMcpServer(
         switch (action) {
           case 'title':
             return swarm.setTitle(asString(args, 'title', true)!);
-          case 'models':
-            return swarm.listModels();
+          case 'agent_runtimes':
+            return swarm.listAgentRuntimes();
           case 'status':
             return swarm.status(caller);
           case 'add': {
@@ -335,7 +335,7 @@ export function buildSwarmMcpServer(
             return swarm.addWorkers(caller, {
               name: asString(args, 'name', true)!,
               brief: asString(args, 'brief', true)!,
-              model: asString(args, 'model'),
+              agentRuntime: asString(args, 'agent_runtime'),
               workspace,
               channels: asStringArray(args, 'channels'),
               n: asNumber(args, 'n'),
