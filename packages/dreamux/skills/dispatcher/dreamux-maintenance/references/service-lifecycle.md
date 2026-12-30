@@ -182,9 +182,11 @@ check for leftover runtime processes after such an exit.
   one that failed or was stopped without a native provider result, unless that
   Agent's own close, a Workflow stop, a Team dissolve, or the service's own
   stop ended it: those produce no push, and a service that is stopping delivers
-  nothing that settles behind its fence. A missing completion for a turn the
-  owner did not end is therefore a delivery problem, not evidence that the
-  turn ended badly.
+  nothing that settles behind its fence. A plugin that sets
+  `teammateLaunch.suppressDefaultMemberChannel` also disables automatic
+  member-to-owner completion reporting for that TeamMate. For a turn with
+  an eligible recipient, investigate a missing completion as a delivery
+  problem.
 - Completion preparation and each prepared submission attempt have an internal
   deadline. Deadline expiry is admission-ambiguous and terminal: Dreamux logs
   and drops that delivery instead of retrying or blocking entity, Workflow,
@@ -425,9 +427,12 @@ refuses, report the reason. Leave the branch, commits and server records intact.
 Bundled skills are injected by role. Inspect the runtime skill-source config
 and logs instead of copying bundled skills into a workspace. A missing skill is
 an injection/source-readiness problem, not evidence that workspace installation
-is required. Plugin launch hooks may add skill roots for the Dispatcher and
-TeamLeaders; they are appended after the bundled roots and cannot shadow a
-bundled skill.
+is required. Plugin launch hooks can add instructions, skill sources, and
+MCP servers for the Dispatcher (`launch`), TeamLeaders (`leaderLaunch`), and
+TeamMates (`teammateLaunch`). Skill sources follow the required roots and
+cannot shadow them. Each `mcpServers` contribution is validated against
+built-in and previously accepted server names before it is registered for
+the runtime launch.
 
 ## Same-Version Restart Cautions
 

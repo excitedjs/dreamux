@@ -21,6 +21,7 @@ import { WORKTREE_CONFIG_FILENAME } from '../src/service/worktree/setup.js';
 import { TeamStore } from '../src/service/team/store.js';
 import { settleTeamWorktreeCleanup } from '../src/service/team/worktree-cleanup.js';
 import type { TeamRecord } from '../src/service/team/types.js';
+import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -715,5 +716,48 @@ describe('WorktreeManager: nested linked-worktree source_repo resolution', () =>
     expect(childCleaned.cleanup_state).toBe('deleted');
     expect(childCleaned.cleanup_error).toBeNull();
     expect(await pathIsDirectory(child.runtimeCwd)).toBe(false);
+  });
+
+  it('reopens a managed TeamMate checkout after its source linked checkout is deleted', async () => {
+    const repo = await initRepo(root);
+    const linked = join(root, 'linked');
+    await git(repo, ['worktree', 'add', '--detach', linked, 'HEAD']);
+    await git(linked, ['commit', '--allow-empty', '-m', 'linked commit']);
+    const linkedHead = (await git(linked, ['rev-parse', 'HEAD'])).trim();
+
+    const fixture = await dispatcherFixture();
+    const { team_name: teamName } = await fixture.teams.createFromRequest(
+      teamRequest('nested-member-reopen'),
+    );
+    const team = await fixture.teams.open(teamName);
+    const spawned = await team.teammates.spawn({
+      name: 'worker',
+      intent: 'Inspect linked checkout',
+      prompt: 'Inspect',
+      cwd: linked,
+      worktree: { mode: 'managed' },
+    });
+    expect(spawned.status).toBe('submitted');
+    const { name, repo: child } = spawned.teammate;
+    expect((await git(child.path, ['rev-parse', 'HEAD'])).trim()).toBe(
+      linkedHead,
+    );
+
+    const closed = await team.teammates.close({ name, note: 'Pause work' });
+    expect(closed.teammate.repo.cleanup_state).toBe('deleted');
+    expect(await pathIsDirectory(child.path)).toBe(false);
+    await git(repo, ['worktree', 'remove', linked]);
+    expect(await pathIsDirectory(linked)).toBe(false);
+
+    const reopened = await team.teammates.send({ name, prompt: 'Continue' });
+    expect(reopened.status).toBe('submitted');
+    expect(reopened.teammate.repo).toMatchObject({
+      path: child.path,
+      branch: child.branch,
+      cleanup_state: 'managed-active',
+    });
+    expect((await git(child.path, ['rev-parse', 'HEAD'])).trim()).toBe(
+      linkedHead,
+    );
   });
 });

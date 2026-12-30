@@ -76,9 +76,9 @@ export async function killSwarmWorkers(
       if (aliases.length === 0) {
         throw new Error(`unknown swarm member or group '${targetName}'`);
       }
-      const targets = aliases.map((alias) => state.members[alias]!);
+      const members = aliases.map((alias) => state.members[alias]!);
       if (caller.role === 'worker') {
-        for (const member of targets) {
+        for (const member of members) {
           if (member.addedBy !== caller.alias) {
             throw new Error(
               `worker @${caller.alias} may only kill helpers it added; @${member.alias} was added by @${member.addedBy}`,
@@ -86,7 +86,8 @@ export async function killSwarmWorkers(
           }
         }
       }
-      for (const alias of aliases) {
+      const targets = members.filter((member) => !member.killed);
+      for (const { alias } of targets) {
         if (ctx.reservations.has(alias)) {
           throw new Error(
             `swarm member '@${alias}' has another lifecycle operation in progress`,
@@ -107,6 +108,8 @@ export async function killSwarmWorkers(
     },
   );
 
+  if (targets.length === 0) return { killed: [], worktrees: [] };
+
   const killed: string[] = [];
   const worktrees: ({
     alias: string;
@@ -116,24 +119,29 @@ export async function killSwarmWorkers(
     const coreMembers = await ctx.team.members.list();
     const byConcrete = new Map(coreMembers.map((m) => [m.name, m]));
     for (const member of targets) {
-      if (!member.killed) {
-        assertNoLiveBorrowers(potentialBorrowers, byConcrete, member);
-      }
+      assertNoLiveBorrowers(potentialBorrowers, byConcrete, member);
     }
 
-    for (const member of targets) {
-      if (!member.killed) {
-        const closed = await ctx.team.members.close(
-          member.concreteName,
-          `Swarm worker @${member.alias} killed by @${caller.alias}`,
-        );
-        worktrees.push({ alias: member.alias, ...closed.worktree });
-      }
+    // Close inherit borrowers before any share owner can remove a checkout.
+    const closingOrder = targets.toSorted(
+      (first, second) =>
+        Number(first.workspace === 'share') -
+        Number(second.workspace === 'share'),
+    );
+    for (const member of closingOrder) {
+      const closed = await ctx.team.members.close(
+        member.concreteName,
+        `Swarm worker @${member.alias} killed by @${caller.alias}`,
+      );
+      worktrees.push({ alias: member.alias, ...closed.worktree });
       ctx.clearWorkerToolsAccepted(member.concreteName);
       await ctx.store.withStateLock(async () => {
         const current = ctx.store.currentState().members[member.alias];
         if (current !== undefined) {
-          current.killed = true;
+          ctx.store.currentState().members[member.alias] = {
+            ...current,
+            killed: true,
+          };
           await ctx.store.saveState();
         }
       });
@@ -145,7 +153,9 @@ export async function killSwarmWorkers(
         alias: member.alias,
         concreteName: member.concreteName,
         killed: true,
-        agentRuntime: member.agentRuntime ?? null,
+        agentRuntime:
+          byConcrete.get(member.concreteName)?.agentRuntime ??
+          member.agentRuntime,
       });
     }
   } finally {

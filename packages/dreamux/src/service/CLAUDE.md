@@ -282,7 +282,7 @@ the Team.
   neutral kernel those directories read, not a tier ranked ahead of or behind
   them. The service tier (`runtime-generation.ts`, `turn.ts`, `admission.ts`,
   `submission.ts`, `channel-submission.ts`, `completion-renderer.ts`,
-  `launch-options.ts`, `factory.ts`, `service.ts`, `service-types.ts`) is `AgentService` — named
+  `factory.ts`, `service.ts`, `service-types.ts`) is `AgentService` — named
   for the entity rather than for `TeammateCollection`, because the same class
   also serves as the dispatcher agent and a Team's leader. It owns one
   identity, its process-local Workflow lock, its runtime, its canonical Turn
@@ -316,7 +316,7 @@ the Team.
   disabled dispatcher still fails before a child can run without a recipient. `channel-submission.ts` (the
   Channel-facing submission reader) sits in this tier because it needs
   `submission.ts`, not the store or collection tier. The collection tier
-  (`index.ts`, `commands.ts`, `mcp.ts`, `system-prompt.ts`, `errors.ts`) is
+  (`index.ts`, `commands.ts`, `launch-options.ts`, `mcp.ts`, `system-prompt.ts`, `errors.ts`) is
   `TeammateCollection`: it
   constructs, subscribes to, caches, resolves, and reads ordinary-TeamMate
   entities only — never the dispatcher agent or a Team's leader — and owns

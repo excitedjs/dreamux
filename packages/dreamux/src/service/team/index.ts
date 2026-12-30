@@ -1,6 +1,5 @@
 import type {
   AgentRuntimeInterruptOutcome,
-  TeamCreateCommand,
   TeamSummary,
 } from '@excitedjs/dreamux-types';
 
@@ -32,7 +31,6 @@ import {
   agentCollectionMemberCount,
   readAgentIdentity,
 } from '../agent/store.js';
-import type { TeammateSubmitInput } from '../agent/submission.js';
 import type { TurnAdmission } from '../agent/turn.js';
 import type { RunningLaunch, TeamMateSharedWorkspace } from '../agent/types.js';
 import { ensureDispatcherWorkspace } from '../dispatcher-workspace.js';
@@ -148,13 +146,9 @@ export class TeamCollection implements TeamsPort {
    * mandatory-root injection and repo→worktree mapping an admin-supplied one
    * gets, rather than skipping it by running before the hook.
    */
-  async createFromRequest(input: {
-    requestId: string;
-    payloadHash: string;
-    command: TeamCreateCommand;
-    deliverCompletionToDispatcher: boolean;
-    reminder?: string;
-  }): Promise<TeamSummary> {
+  async createFromRequest(
+    input: Parameters<TeamsPort['createFromRequest']>[0],
+  ): Promise<TeamSummary> {
     return this.opts.fence.admit(() =>
       this.createRequestLifecycle.run(input.requestId, async () => {
         const accepted = await this.acceptedRequest(input.requestId);
@@ -225,6 +219,7 @@ export class TeamCollection implements TeamsPort {
             outcome.created = await this.createAtCandidate({
               ...options,
               name: candidate,
+              initialInputOrigin: input.initialInputOrigin ?? 'dispatcher',
               createRequest: {
                 requestId: input.requestId,
                 payloadHash: input.payloadHash,
@@ -492,17 +487,24 @@ export class TeamCollection implements TeamsPort {
    */
   submitToLeader(
     teamId: string,
-    input: TeammateSubmitInput & { deliverCompletionToDispatcher: boolean },
+    input: Parameters<TeamsPort['submitToLeader']>[1],
   ): Promise<TurnAdmission> {
     return this.opts.fence.admit(async () => {
-      const { deliverCompletionToDispatcher, ...submission } = input;
+      const {
+        deliverCompletionToDispatcher,
+        origin = 'dispatcher',
+        ...submission
+      } = input;
       const completionRecipient = deliverCompletionToDispatcher
         ? this.opts.completionOwner.completionRecipient()
         : null;
-      return (await this.open(teamId)).submitInput({
-        ...submission,
-        ...(completionRecipient !== null ? { completionRecipient } : {}),
-      });
+      return (await this.open(teamId)).submitInput(
+        {
+          ...submission,
+          ...(completionRecipient !== null ? { completionRecipient } : {}),
+        },
+        origin,
+      );
     });
   }
 
@@ -644,7 +646,7 @@ export class TeamCollection implements TeamsPort {
         name: input.name,
         createRequest: input.createRequest,
         prompt: input.prompt,
-        // Creating a Team is the owning Dispatcher assigning its leader the first task.
+        initialInputOrigin: input.initialInputOrigin,
         reminder: input.reminder ?? DISPATCHER_TASK_REMINDER,
         deliverCompletionToDispatcher: input.deliverCompletionToDispatcher,
         leaderAgentRuntime: input.leaderAgentRuntime,

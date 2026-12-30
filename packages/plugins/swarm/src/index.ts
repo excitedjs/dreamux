@@ -20,7 +20,7 @@ export type {
   SwarmMemberRecord,
   SwarmMemberUpdatedEvent,
   SwarmPlanFile,
-  SwarmPlanTask,
+  SwarmPlanGoal,
   SwarmPlanThread,
   SwarmPlanUpdatedEvent,
   SwarmPluginApi,

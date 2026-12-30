@@ -62,12 +62,11 @@ as a living thing every task must leave at least as clean as it found it.
   in the same change. A change to user-visible behavior is a requirement
   decision for the operator — diff refactors against
   [`.agents/product/README.md`](.agents/product/README.md).
-- **Operator rulings are quoted, never stretched.** Restate an operator ruling
-  verbatim or narrower — a named entry point is not a category, and a ruling on
-  one object does not extrapolate to its neighbors. Anything recorded as a
-  confirmed operator decision must carry the operator's actual words;
-  inferences are labeled and confirmed before implementation or review cites
-  them.
+- **Operator rulings are scoped, never stretched.** Record confirmed operator
+  decisions accurately at the scope they were given (never broader) — a named
+  entry point is not a category, and a ruling on one object does not
+  extrapolate to its neighbors. Label inferences separately and confirm them
+  before implementation or review cites them.
 - **Do not weaken a load-bearing test to make a change pass.** Some tests encode
   a locked contract (e.g. the issue #63 non-blocking-inbound live gate). If a
   change makes such a test fail, the change is usually wrong — fix the change,

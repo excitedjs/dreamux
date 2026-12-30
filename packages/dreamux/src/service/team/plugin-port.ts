@@ -6,8 +6,10 @@ import type {
   DreamuxLogger,
   Team,
   TeamLeaderInputContext,
+  TeamLeaderInputOrigin,
   TeamLeaderLaunchDraft,
   TeamPluginMemberCloseResult,
+  TeamPluginMemberMessageInput,
   TeamPluginMemberSpawnInput,
   TeamPluginMemberSpawnResult,
   TeamPluginMemberSummary,
@@ -26,6 +28,7 @@ import {
 import { toSubmissionResult } from '../agent/admission.js';
 import type { AgentEntityRuntimeStatus } from '../agent/identity.js';
 import type { TeammateCollection } from '../agent/index.js';
+import type { AgentService } from '../agent/service.js';
 import type { PrepareLaunchRefresh } from '../agent/service-types.js';
 import type { TeammateSubmitInput } from '../agent/submission.js';
 import type { TurnAdmission } from '../agent/turn.js';
@@ -52,12 +55,11 @@ export function createTeamPluginHooks(log: DreamuxLogger): Team['hooks'] {
 export async function prepareLeaderInputForPlugins(
   hooks: Team['hooks'],
   input: TeammateSubmitInput,
+  origin: TeamLeaderInputOrigin,
   buildRefreshOptions: PrepareLaunchRefresh,
-): Promise<{
-  input: TeammateSubmitInput;
-  prepareLaunch?: PrepareLaunchRefresh;
-}> {
+): Promise<Parameters<AgentService['submitInput']>> {
   const outcome = await runLeaderInputHook(hooks.leaderInput, {
+    origin,
     source: input.source,
     text: input.text,
   });
@@ -72,8 +74,8 @@ export async function prepareLeaderInputForPlugins(
       ? { ...input, reminder: reminderParts.join('\n\n') }
       : input;
   return outcome.refreshLaunch
-    ? { input: effectiveInput, prepareLaunch: buildRefreshOptions }
-    : { input: effectiveInput };
+    ? [effectiveInput, { prepareLaunch: buildRefreshOptions }]
+    : [effectiveInput];
 }
 
 export function createTeamPluginMembersPort(
@@ -125,18 +127,17 @@ export function createTeamPluginMembersPort(
     },
     async send(
       name: string,
-      input: TeamPluginMessageInput,
+      input: TeamPluginMemberMessageInput,
     ): Promise<TeamPluginSubmissionResult> {
       const result = await teammateCollection.send({
         name,
         prompt: input.text,
-        ...(input.intent !== undefined ? { intent: input.intent } : {}),
         ...(input.attrs !== undefined ? { attrs: input.attrs } : {}),
         ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
         ...(input.activeOnly !== undefined
           ? { activeOnly: input.activeOnly }
           : {}),
-        reminder: input.reminder ?? AGENT_PEER_REMINDER,
+        reminder: AGENT_PEER_REMINDER,
       });
       return {
         status: result.status,
@@ -161,18 +162,23 @@ export function createTeamPluginMembersPort(
 
 export async function submitTeamLeaderFromPlugin(
   admit: <T>(task: () => Promise<T>) => Promise<T>,
-  submitInput: (input: TeammateSubmitInput) => Promise<TurnAdmission>,
+  submitInput: (
+    input: TeammateSubmitInput,
+    origin: 'plugin',
+  ) => Promise<TurnAdmission>,
   input: TeamPluginMessageInput,
 ): Promise<TeamPluginSubmissionResult> {
   const admission = await admit(() =>
-    submitInput({
-      source: AGENT_TASK_SOURCE,
-      text: input.text,
-      reminder: input.reminder ?? AGENT_PEER_REMINDER,
-      ...(input.intent !== undefined ? { intent: input.intent } : {}),
-      ...(input.attrs !== undefined ? { attrs: input.attrs } : {}),
-      ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
-    }),
+    submitInput(
+      {
+        source: AGENT_TASK_SOURCE,
+        text: input.text,
+        reminder: AGENT_PEER_REMINDER,
+        ...(input.attrs !== undefined ? { attrs: input.attrs } : {}),
+        ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+      },
+      'plugin',
+    ),
   );
   return toSubmissionResult(admission);
 }

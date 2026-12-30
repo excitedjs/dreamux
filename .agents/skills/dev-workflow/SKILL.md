@@ -23,8 +23,8 @@ mechanical handoffs between in-flight stages:
 1. **Ambiguous task selection** in `intake` (when a plausible candidate exists
    to reuse; clearly independent new tasks do not need a separate card).
 2. **Unsettled product, behavior, or scope decisions** in `clarification` or
-   `solution` (ask one decision per card; record the operator's words verbatim
-   or narrower).
+   `solution` (ask one decision per card; record the decided scope clearly
+   without broadening it).
 3. **Final solution confirmation and development authorization** at the end of
    `solution` (one card approves the final requirement, solution, and
    implementation boundary, and authorizes entering `implementation`).

@@ -3,9 +3,10 @@ import type {
   TeamPluginMemberSummary,
 } from '@excitedjs/dreamux-types';
 
-import { isMemberCollaborating } from './mentions.js';
+import { stripBoardCode } from './mentions.js';
 import {
   COORDINATOR_ALIAS,
+  DEFAULT_CHANNEL,
   type SwarmBoardEntry,
   type SwarmMemberRecord,
   type SwarmPluginConfig,
@@ -15,7 +16,6 @@ import {
 export interface StallWatchdogAlert {
   readonly targetAlias: string;
   readonly channel: string;
-  readonly seq: number;
   readonly text: string;
 }
 
@@ -44,7 +44,7 @@ export interface StallWatchdogHost {
   ): Promise<boolean>;
 }
 
-const DONE_MARKER = /\[done\]/i;
+const DONE_MARKER = /^\[done\](?:\s|$)/i;
 
 /**
  * Zero-token deterministic stall watchdog.
@@ -55,11 +55,9 @@ const DONE_MARKER = /\[done\]/i;
  * `kind: 'stall'` entries in `board.jsonl`, so rebuilds never re-alert the
  * same stagnant seq and a failed write never blocks a retry.
  *
- * Goes dormant after a coordinator `[done]` post (with no `@mentions`), when
- * no live non-closed workers exist, or when there are neither unanswered
- * mentions nor unread posts in the current round. Only evaluates board entries
- * strictly after the latest coordinator `[done]` post so a new round in the
- * same Team never alerts on stale posts from an earlier completed round.
+ * Each quiet interval gets one alert to the responsible member and may get
+ * one escalation to the coordinator. A main-channel coordinator `[done]`
+ * starts a new epoch so completed rounds never contribute stale posts.
  */
 export class StallWatchdog {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -125,11 +123,14 @@ export class StallWatchdog {
           coreByConcrete,
         );
         if (verified === null) return null;
+        const { seq, channel } = verified.trigger;
         return {
           targetAlias: verified.targetAlias,
-          channel: verified.channel,
-          seq: verified.triggerSeq,
-          text: `[stall] @${verified.targetAlias} ${verified.reason} (#${verified.triggerSeq} in #${verified.channel}) while all members are idle. Call read_board(since=${Math.max(0, verified.triggerSeq - 1)}, channel="${verified.channel}") to unblock or post [done].`,
+          channel:
+            state.channels[channel]?.archived === false
+              ? channel
+              : DEFAULT_CHANNEL,
+          text: `[stall] @${verified.targetAlias} ${verified.reason} (#${seq} in #${channel}) while all members are idle. Call read_board(since=${seq - 1}, channel="${channel}") to review the context, assign the next step, or post [done] in #main.`,
         };
       });
     } catch (error) {
@@ -143,17 +144,15 @@ export class StallWatchdog {
 
 interface StallCandidate {
   readonly targetAlias: string;
-  readonly channel: string;
-  readonly triggerSeq: number;
+  readonly trigger: SwarmBoardEntry;
   readonly reason: string;
 }
 
 function isActiveWatchdogMember(
-  state: SwarmStateFile,
   member: SwarmMemberRecord,
   coreByConcrete: ReadonlyMap<string, WatchdogCoreMember> | null,
 ): boolean {
-  if (!isMemberCollaborating(state, member)) return false;
+  if (member.killed) return false;
   if (coreByConcrete === null) return true;
   const core = coreByConcrete.get(member.concreteName);
   return core !== undefined && core.status !== 'closed';
@@ -164,7 +163,7 @@ function hasBusyActiveMember(
   coreByConcrete: ReadonlyMap<string, WatchdogCoreMember>,
 ): boolean {
   for (const member of Object.values(state.members)) {
-    if (!isActiveWatchdogMember(state, member, coreByConcrete)) continue;
+    if (!isActiveWatchdogMember(member, coreByConcrete)) continue;
     if (coreByConcrete.get(member.concreteName)?.busy === true) return true;
   }
   return false;
@@ -174,8 +173,9 @@ function isSwarmDonePost(entry: SwarmBoardEntry): boolean {
   return (
     entry.kind !== 'stall' &&
     entry.from === COORDINATOR_ALIAS &&
+    entry.channel === DEFAULT_CHANNEL &&
     entry.mentions.length === 0 &&
-    DONE_MARKER.test(entry.text)
+    DONE_MARKER.test(stripBoardCode(entry.text).trimStart())
   );
 }
 
@@ -189,9 +189,8 @@ function evaluateStallCandidate(
 ): StallCandidate | null {
   if (!state.active) return null;
   const liveMembers = Object.values(state.members).filter((m) =>
-    isActiveWatchdogMember(state, m, coreByConcrete),
+    isActiveWatchdogMember(m, coreByConcrete),
   );
-  if (liveMembers.length === 0) return null;
 
   const isArchived = (channel: string): boolean => {
     const ch = state.channels[channel];
@@ -213,11 +212,22 @@ function evaluateStallCandidate(
   if (lastRealPost === null) return null;
   if (now - lastRealPost.ts < idleThresholdMs) return null;
 
-  // Durable dedupe & cooldown derived from persisted `kind: 'stall'` entries.
-  const lastStallPost = findLastEntry(epochBoard, (e) => e.kind === 'stall');
-  if (lastStallPost !== null) {
-    if (lastStallPost.seq > lastRealPost.seq) return null;
-    if (now - lastStallPost.ts < cooldownMs) return null;
+  const stalls = epochBoard.filter(
+    (entry) => entry.kind === 'stall' && entry.seq > lastRealPost.seq,
+  );
+  const firstStall = stalls[0];
+  if (firstStall !== undefined) {
+    if (
+      stalls.length > 1 ||
+      firstStall.mentions.includes(COORDINATOR_ALIAS) ||
+      now - firstStall.ts < cooldownMs
+    )
+      return null;
+    return {
+      targetAlias: COORDINATOR_ALIAS,
+      trigger: firstStall,
+      reason: `needs to follow up after the alert to @${firstStall.mentions[0]}`,
+    };
   }
 
   // Mentions and replies can cross channels.
@@ -237,8 +247,7 @@ function evaluateStallCandidate(
         const cursor = state.coordinatorReadSeq[entry.channel] ?? 0;
         return {
           targetAlias: COORDINATOR_ALIAS,
-          channel: entry.channel,
-          triggerSeq: entry.seq,
+          trigger: entry,
           reason:
             entry.seq > cursor
               ? 'has an unread mention'
@@ -248,13 +257,12 @@ function evaluateStallCandidate(
       const member = state.members[mentioned];
       if (
         member !== undefined &&
-        isActiveWatchdogMember(state, member, coreByConcrete)
+        isActiveWatchdogMember(member, coreByConcrete)
       ) {
         const cursor = member.readSeq[entry.channel] ?? 0;
         return {
           targetAlias: member.alias,
-          channel: entry.channel,
-          triggerSeq: entry.seq,
+          trigger: entry,
           reason:
             entry.seq > cursor
               ? 'has an unread mention'
@@ -264,42 +272,41 @@ function evaluateStallCandidate(
     }
   }
 
-  // Priority 2: unread board traffic in an active channel. Named recipients
-  // were already considered above, including replies made in another channel.
+  // Priority 2: unread plain posts in an active channel.
   for (const entry of epochBoard) {
     if (entry.kind === 'stall') continue;
+    if (entry.mentions.length > 0) continue;
     if (isArchived(entry.channel)) continue;
-    if (
-      entry.from !== COORDINATOR_ALIAS &&
-      !entry.mentions.includes(COORDINATOR_ALIAS)
-    ) {
+    if (entry.from !== COORDINATOR_ALIAS) {
       const coordCursor = state.coordinatorReadSeq[entry.channel] ?? 0;
       if (entry.seq > coordCursor) {
         return {
           targetAlias: COORDINATOR_ALIAS,
-          channel: entry.channel,
-          triggerSeq: entry.seq,
+          trigger: entry,
           reason: 'has an unread board post',
         };
       }
     }
     for (const member of liveMembers) {
       if (entry.from === member.alias) continue;
-      if (entry.mentions.includes(member.alias)) continue;
       if (!member.channels.includes(entry.channel)) continue;
       const cursor = member.readSeq[entry.channel] ?? 0;
       if (entry.seq > cursor) {
         return {
           targetAlias: member.alias,
-          channel: entry.channel,
-          triggerSeq: entry.seq,
+          trigger: entry,
           reason: 'has an unread board post',
         };
       }
     }
   }
 
-  return null;
+  // Priority 3: a round with no outstanding reads or replies still needs closure.
+  return {
+    targetAlias: COORDINATOR_ALIAS,
+    trigger: lastRealPost,
+    reason: 'needs to move the swarm forward or close the round',
+  };
 }
 
 function findLastEntry(

@@ -754,9 +754,12 @@ export async function composeTeammateLaunchDraft(
   };
 }
 
-interface LeaderInputAccumulator {
-  readonly source: string;
-  readonly text: string;
+type LeaderInputFacts = Pick<
+  TeamLeaderInputContext,
+  'origin' | 'source' | 'text'
+>;
+
+interface LeaderInputAccumulator extends LeaderInputFacts {
   readonly appendInstructions: string[];
   refreshLaunch: boolean;
 }
@@ -780,6 +783,7 @@ export function leaderInputTaps(
       fn: async (handle) => {
         const acc = leaderInputsByHandle.get(handle as object)!;
         const sub: TeamLeaderInputContext = {
+          origin: acc.origin,
           source: acc.source,
           text: acc.text,
           appendInstructions: [],
@@ -816,20 +820,18 @@ export function leaderInputTaps(
 /** Run `team.hooks.leaderInput` safely against an opaque handle. */
 export async function runLeaderInputHook(
   hook: AsyncSeriesHook<[TeamLeaderInputContext]>,
-  input: { readonly source: string; readonly text: string },
+  input: LeaderInputFacts,
 ): Promise<{
   readonly appendInstructions: string[];
   readonly refreshLaunch: boolean;
 }> {
   const acc: LeaderInputAccumulator = {
-    source: input.source,
-    text: input.text,
+    ...input,
     appendInstructions: [],
     refreshLaunch: false,
   };
   const handle: TeamLeaderInputContext = {
-    source: input.source,
-    text: input.text,
+    ...input,
     appendInstructions: [],
     refreshLaunch: false,
   };

@@ -1,31 +1,11 @@
-import type {
-  TeammateInputNotice,
-  TeammateRole,
-} from '@excitedjs/dreamux-types';
+import type { TeammateRole } from '@excitedjs/dreamux-types';
 
 import { resolveCompletionBody } from '@excitedjs/dreamux-utils';
 
 import type {
-  PreparedCompletionDelivery,
   PreparedCompletionFact,
   WorkflowCompletionFact,
 } from '../completion-router/index.js';
-
-export function completionInputNotice(
-  completion: PreparedCompletionFact,
-): TeammateInputNotice {
-  return completion.kind === 'teammate'
-    ? { kind: 'teammate_completion', producer: completion.source }
-    : { kind: 'workflow_completion' };
-}
-
-export function unsupportedPreparedCompletion(
-  reason: string,
-): PreparedCompletionDelivery {
-  return Object.freeze({
-    submit: async () => ({ status: 'unsupported' as const, reason }),
-  });
-}
 
 /**
  * The submission seam carries text only, so a pushed completion reaches the

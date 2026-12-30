@@ -2,6 +2,7 @@ import type {
   AgentRuntimeSkillSource,
   Dispatcher,
   DreamuxLogger,
+  TeamLeaderInputOrigin,
   TeamStatus,
 } from '@excitedjs/dreamux-types';
 import type { WorkAdmission } from '../../platform/work-fence.js';
@@ -166,6 +167,7 @@ interface TeamCreateOptions {
 export interface TeamCreateAtNameInput extends TeamCreateOptions {
   name: string;
   createRequest?: TeamCreateRequestIdentity;
+  initialInputOrigin: TeamLeaderInputOrigin;
   /**
    * Whether the leader's first-turn completion (when `prompt` is given)
    * reports back to the Dispatcher Agent. `team.submit`'s
@@ -313,6 +315,7 @@ export interface TeamServiceCreateInput {
   /** Written into the published Team record; absent for internal creation. */
   createRequest?: TeamCreateRequestIdentity | undefined;
   prompt?: string | undefined;
+  initialInputOrigin: TeamLeaderInputOrigin;
   /** Standing note for the initial prompt's delivery; see `submission-sources`. */
   reminder?: string | undefined;
   /**

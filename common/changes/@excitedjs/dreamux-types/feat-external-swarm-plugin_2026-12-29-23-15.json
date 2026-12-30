@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Extend the runtime-neutral plugin contract with plugin MCP server injection (`McpToolDescriptor`, `PluginMcpServer`, `LaunchDraft.mcpServers`, `onAccepted`), launch identity (`TeamLeaderLaunchDraft.leaderName`, `teammateLaunch` `{ teamId, name }`), `TeammateLaunchDraft.suppressDefaultMemberChannel`, inbound `Team.hooks.leaderInput` (`appendInstructions`, `refreshLaunch`), controlled `Team` member/leader ports (`members`, `leaderBusy()`, `submitLeader()`, `closed`), and `Dispatcher.hooks.stop`.",
+      "comment": "Extend the runtime-neutral plugin contract with plugin MCP server injection (`McpToolDescriptor`, `PluginMcpServer`, `LaunchDraft.mcpServers`, `onAccepted`), launch identity (`TeamLeaderLaunchDraft.leaderName`, `teammateLaunch` `{ teamId, name }`), `TeammateLaunchDraft.suppressDefaultMemberChannel`, inbound `Team.hooks.leaderInput` (`origin`, `appendInstructions`, `refreshLaunch`), controlled `Team` member/leader ports (`members`, `leaderBusy()`, `submitLeader()`, `closed`), and `Dispatcher.hooks.stop`. Plugin messages carry text, attributes, and a source ID, with `activeOnly` available on `members.send`.",
       "type": "minor",
       "packageName": "@excitedjs/dreamux-types"
     }

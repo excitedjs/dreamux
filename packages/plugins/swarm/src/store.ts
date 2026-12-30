@@ -9,9 +9,14 @@ import {
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { loadPlan } from './plan.js';
+
 import {
   DEFAULT_CHANNEL,
+  UNKNOWN_LEGACY_RUNTIME,
   type SwarmBoardEntry,
+  type SwarmMemberRecord,
+  type SwarmPlanContent,
   type SwarmPlanFile,
   type SwarmStateFile,
 } from './types.js';
@@ -41,17 +46,48 @@ export function createInitialState(): SwarmStateFile {
         createdAt: Date.now(),
       },
     },
-    retiredConcreteNames: [],
   };
 }
 
-export function createInitialPlan(): SwarmPlanFile {
+type StoredMember = Omit<SwarmMemberRecord, 'agentRuntime'> & {
+  readonly agentRuntime?: string | null;
+};
+
+function loadState(
+  raw:
+    | (Omit<SwarmStateFile, 'members'> & {
+        readonly members: Record<string, StoredMember>;
+      })
+    | null,
+): SwarmStateFile {
+  if (raw === null) return createInitialState();
   return {
-    version: 1,
-    goal: null,
-    tasks: [],
-    threads: [],
-    updatedAt: Date.now(),
+    version: raw.version,
+    active: raw.active,
+    title: raw.title,
+    coordinatorReadSeq: raw.coordinatorReadSeq,
+    channels: raw.channels,
+    members: Object.fromEntries(
+      Object.entries(raw.members).map(([key, member]) => [
+        key,
+        {
+          alias: member.alias,
+          concreteName: member.concreteName,
+          addedBy: member.addedBy,
+          workspace: member.workspace,
+          agentRuntime: member.agentRuntime ?? UNKNOWN_LEGACY_RUNTIME,
+          channels: member.channels,
+          killed: member.killed,
+          readSeq: Object.fromEntries(
+            Object.entries(member.readSeq).filter(
+              ([channel]) =>
+                channel === DEFAULT_CHANNEL ||
+                member.channels.includes(channel),
+            ),
+          ),
+        },
+      ]),
+    ),
   };
 }
 
@@ -69,8 +105,8 @@ export function createInitialPlan(): SwarmPlanFile {
  * All mutations serialize through an internal promise tail that wraps ONLY
  * local state/disk IO — callers must invoke Core APIs (`members.*`,
  * `submitLeader`) and external event listeners OUTSIDE `withLock`.
- * On any persistence failure, the in-memory cache is invalidated so a failed
- * write never leaves dirty unpersisted mutations visible to subsequent calls.
+ * Failed state mutations and board appends invalidate their cached data. A
+ * plan replacement enters the cache only after its atomic write succeeds.
  */
 export class SwarmStore {
   private readonly statePath: string;
@@ -80,7 +116,7 @@ export class SwarmStore {
   private stateLoaded = false;
   private boardAndPlanLoaded = false;
   private state: SwarmStateFile = createInitialState();
-  private plan: SwarmPlanFile = createInitialPlan();
+  private plan: SwarmPlanFile = loadPlan(null);
   private board: SwarmBoardEntry[] = [];
 
   constructor(private readonly dir: string) {
@@ -120,16 +156,13 @@ export class SwarmStore {
 
   private async ensureStateLoaded(): Promise<void> {
     if (this.stateLoaded) return;
-    this.state =
-      (await readJsonFile<SwarmStateFile>(this.statePath)) ??
-      createInitialState();
+    this.state = loadState(await readJsonFile(this.statePath));
     this.stateLoaded = true;
   }
 
   private async ensureBoardAndPlanLoaded(): Promise<void> {
     if (this.boardAndPlanLoaded) return;
-    this.plan =
-      (await readJsonFile<SwarmPlanFile>(this.planPath)) ?? createInitialPlan();
+    this.plan = loadPlan(await readJsonFile(this.planPath));
     this.board = await readAndRepairBoardEntries(this.boardPath);
     this.boardAndPlanLoaded = true;
   }
@@ -159,14 +192,15 @@ export class SwarmStore {
     }
   }
 
-  async savePlan(): Promise<void> {
-    this.plan.updatedAt = Date.now();
-    try {
-      await atomicWriteJson(this.planPath, this.plan);
-    } catch (error) {
-      this.boardAndPlanLoaded = false;
-      throw error;
-    }
+  async savePlan(content: SwarmPlanContent): Promise<SwarmPlanFile> {
+    const plan: SwarmPlanFile = {
+      ...content,
+      version: 1,
+      updatedAt: Date.now(),
+    };
+    await atomicWriteJson(this.planPath, plan);
+    this.plan = plan;
+    return plan;
   }
 
   async appendBoard(input: {

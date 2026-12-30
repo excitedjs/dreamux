@@ -183,14 +183,12 @@ export class RuntimeGeneration {
     if (this.starting !== null) {
       await this.starting.catch(() => undefined);
     }
-    const stopGen = this.stopGeneration;
     const promise = (async () => {
       if (this.live !== null) {
         await this.retireRuntimeForReplacement(
           'runtime launch refresh required replacement',
           'runtime termination during launch refresh could not be proved',
         );
-        if (stopGen !== this.stopGeneration) return;
       }
       this.options = { ...next, role: this.options.role };
     })().finally(() => {
@@ -440,7 +438,9 @@ export class RuntimeGeneration {
       const workspace = await worktrees.prepare({
         dispatcherId: this.dispatcherId,
         teammateName: identity.name,
-        cwd: identity.source_cwd,
+        // The original linked checkout can be gone while its repository and
+        // the branch recorded for this member are still available.
+        cwd: identity.source_repo ?? identity.source_cwd,
         dispatcherWorkspace: await ensureDispatcherWorkspace(
           config.current(),
           this.dispatcherId,
@@ -457,8 +457,9 @@ export class RuntimeGeneration {
         creation.signal,
         (next) =>
           this.state.update({
-            ...workspace,
+            sourceRepo: workspace.sourceRepo,
             cwd: workspace.runtimeCwd,
+            runtimeCwd: workspace.runtimeCwd,
             worktree: next,
           }),
       );

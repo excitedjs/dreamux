@@ -206,12 +206,12 @@ the unknowing change:
   holds under the current scenario, change the design and update the record in
   the same change.
 - The operator's rulings bind until the operator changes them — and only at
-  the scope they were given. Restate a ruling verbatim or narrower, never
-  broader; a named entry point does not generalize into a category, and a
-  ruling on one object does not extrapolate to its neighbor without asking.
-  Anything recorded as a confirmed operator decision must be traceable to the
-  operator's actual words; inferences are labeled as inferences and confirmed
-  separately before any implementation or review cites them.
+  the scope they were given. Record a ruling at the scope it was given or
+  narrower, never broader; a named entry point does not generalize into a
+  category, and a ruling on one object does not extrapolate to its neighbor
+  without asking. State confirmed operator decisions plainly without requiring
+  verbatim quotes; label inferences as inferences and confirm them separately
+  before any implementation or review cites them.
   *Case: an inferred "all channel input must carry a team name" was committed
   into the confirmed-decisions section four minutes after a narrower remark,
   deleted a real fallback path, and misled an independent auditor into

@@ -5,25 +5,18 @@ import {
   type SwarmStateFile,
 } from './types.js';
 
-/**
- * True when a Swarm member is neither permanently killed nor left pointing at
- * a retired concrete identity (for example after a launch without Swarm tools).
- */
-export function isMemberCollaborating(
-  state: SwarmStateFile,
-  member: SwarmMemberRecord,
-): boolean {
-  return (
-    !member.killed && !state.retiredConcreteNames.includes(member.concreteName)
-  );
-}
-
-/** Derive ordered member records belonging to a `<name>-<k>` group from `state.members`. */
+/** Derive the numbered group when the prefix does not name a standalone member. */
 export function groupMembers(
   state: SwarmStateFile,
-  groupName: string,
+  prefix: string,
 ): SwarmMemberRecord[] {
-  return Object.values(state.members).filter((m) => m.group === groupName);
+  if (Object.hasOwn(state.members, prefix)) return [];
+  const start = `${prefix}-`;
+  return Object.values(state.members).filter(
+    (member) =>
+      member.alias.startsWith(start) &&
+      /^\d+$/.test(member.alias.slice(start.length)),
+  );
 }
 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,23}$/;
@@ -75,37 +68,37 @@ export interface MentionResolution {
   readonly warnings: readonly string[];
 }
 
-/**
- * Parse `@<alias>`, `@<group>`, `@all`, `@#<channel>`, and `@coordinator`
- * mentions from a board message. Ignores email addresses (requires start of
- * text or whitespace / punctuation before `@`).
- */
+/** Strip Markdown code examples before interpreting board control markers. */
+export function stripBoardCode(text: string): string {
+  return text.replace(
+    /```[\s\S]*?(?:```|$)|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g,
+    ' ',
+  );
+}
+
+/** Parse wakeup addresses outside code examples and identifiers such as email user names. */
 export function extractMentionTokens(text: string): string[] {
-  const tokens: string[] = [];
-  const seen = new Set<string>();
-  const regex = /(?:^|[\s([{"'.,:;!?])@(#?[a-zA-Z0-9][a-zA-Z0-9_-]*)/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
-    const token = match[1]!.toLowerCase();
-    if (!seen.has(token)) {
-      seen.add(token);
-      tokens.push(token);
-    }
-  }
-  return tokens;
+  const pattern =
+    /(?<![a-zA-Z0-9._+-])@(#?[a-zA-Z0-9][a-zA-Z0-9_-]*)(?![a-zA-Z0-9_-])/g;
+  return [
+    ...new Set(
+      Array.from(stripBoardCode(text).matchAll(pattern), (match) =>
+        match[1]!.toLowerCase(),
+      ),
+    ),
+  ];
 }
 
 /**
- * Resolve extracted mentions against current Swarm state and posting channel.
+ * Resolve extracted mentions against current Swarm state.
  * Mentions cross channels (`@<alias>`, `@<group>`, and `@all` reach live
  * targets whatever channel the post is in; `@#<channel>` wakes subscribed live
  * members plus `@coordinator`). Deduplicates by concrete recipient, excludes
- * sender, killed, and retired members, and emits explicit warnings.
+ * sender and killed members, and emits explicit warnings.
  */
 export function resolveMentions(
   state: SwarmStateFile,
   senderAlias: string,
-  _channel: string,
   text: string,
 ): MentionResolution {
   const tokens = extractMentionTokens(text);
@@ -123,7 +116,7 @@ export function resolveMentions(
   const addMember = (alias: string): boolean => {
     if (alias === senderAlias) return false;
     const member = state.members[alias];
-    if (member === undefined || !isMemberCollaborating(state, member)) {
+    if (member === undefined || member.killed) {
       return false;
     }
     if (seenConcrete.has(member.concreteName)) return true;
@@ -138,8 +131,8 @@ export function resolveMentions(
       continue;
     }
     if (token === 'all') {
+      addCoordinator();
       for (const member of Object.values(state.members)) {
-        if (!isMemberCollaborating(state, member)) continue;
         addMember(member.alias);
       }
       continue;
@@ -162,7 +155,6 @@ export function resolveMentions(
         continue;
       }
       for (const member of Object.values(state.members)) {
-        if (!isMemberCollaborating(state, member)) continue;
         if (member.channels.includes(chName)) {
           addMember(member.alias);
         }
@@ -174,10 +166,6 @@ export function resolveMentions(
     if (direct !== undefined) {
       if (direct.killed) {
         warnings.push(`mentioned member '@${token}' is killed`);
-      } else if (!isMemberCollaborating(state, direct)) {
-        warnings.push(
-          `mentioned member '@${token}' no longer has Swarm collaboration privileges`,
-        );
       } else {
         addMember(token);
       }
@@ -187,7 +175,7 @@ export function resolveMentions(
     if (grouped.length > 0) {
       let alive = 0;
       for (const member of grouped) {
-        if (isMemberCollaborating(state, member)) {
+        if (!member.killed) {
           alive += 1;
           addMember(member.alias);
         }
@@ -217,7 +205,6 @@ export function expandWorkerSlices(
   alias: string;
   promptBrief: string;
   sliceTask: string | null;
-  group: string | null;
 }[] {
   if (tasks !== undefined) {
     if (tasks.length === 0) {
@@ -227,7 +214,6 @@ export function expandWorkerSlices(
       alias: validateSwarmAlias(`${baseName}-${index + 1}`),
       promptBrief: `${brief}\n\nAssigned slice: ${task}`,
       sliceTask: task,
-      group: baseName,
     }));
   }
   if (n !== undefined) {
@@ -235,29 +221,23 @@ export function expandWorkerSlices(
       throw new Error('n must be an integer between 1 and 32');
     }
     if (n === 1) {
-      return [
-        { alias: baseName, promptBrief: brief, sliceTask: null, group: null },
-      ];
+      return [{ alias: baseName, promptBrief: brief, sliceTask: null }];
     }
     const out: {
       alias: string;
       promptBrief: string;
       sliceTask: string | null;
-      group: string | null;
     }[] = [];
     for (let i = 1; i <= n; i += 1) {
       out.push({
         alias: validateSwarmAlias(`${baseName}-${i}`),
         promptBrief: brief,
         sliceTask: null,
-        group: baseName,
       });
     }
     return out;
   }
-  return [
-    { alias: baseName, promptBrief: brief, sliceTask: null, group: null },
-  ];
+  return [{ alias: baseName, promptBrief: brief, sliceTask: null }];
 }
 
 /** Resolve a single member alias or a `<name>-<k>` group base name to member aliases. */

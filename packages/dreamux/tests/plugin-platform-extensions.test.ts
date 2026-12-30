@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { PluginMcpServer } from '@excitedjs/dreamux-types';
+import type {
+  PluginMcpServer,
+  TeamLeaderInputOrigin,
+} from '@excitedjs/dreamux-types';
 
+import { mustNonEmptyString, mustRecord } from '../src/command/payload.js';
+import { CoreCommands } from '../src/command/registry.js';
 import { DREAMUX_MCP_LEASE_ENV } from '../src/mcp/launch.js';
+import { teamCommands } from '../src/service/team/commands.js';
 import {
   ControlledRuntimeProvider,
   deferred,
@@ -44,6 +50,107 @@ function mcpToken(
 }
 
 describe('Core plugin platform extensions', () => {
+  it('gives leaderInput the trusted origin at every TeamLeader input boundary', async () => {
+    const fixture = await dispatcherFixture();
+    const origins = new Map<string, TeamLeaderInputOrigin>();
+    fixture.host.hooks.team.tap('observe-origin', (team) => {
+      team.hooks.leaderInput.tap('record-origin', ({ text, origin }) => {
+        origins.set(text, origin);
+      });
+    });
+    await fixture.host.start();
+    const dispatcher = await fixture.host.submitInput({
+      source: 'channel',
+      text: 'Start Dispatcher',
+    });
+    if (dispatcher.status !== 'submitted')
+      throw new Error('Dispatcher did not start');
+    const runtime = fixture.provider.runtimes[0]!;
+    const teamToken = mcpToken(runtime.context.mcpServers, 'team');
+    runtime.submissions[0]!.complete('ready');
+    await dispatcher.turn.settled;
+
+    const created = await fixture.mcpLeases.invoke(teamToken, {
+      name: 'create',
+      arguments: {
+        name_prefix: 'check-origin',
+        intent: 'Check TeamLeader input origins',
+        leader_agent_runtime: 'controlled',
+        prompt: 'from dispatcher create',
+      },
+    });
+    if (!created.ok) throw new Error(created.message);
+    const receipt = mustRecord(created, 'structured');
+    const teamName = mustNonEmptyString(receipt, 'team_name');
+    const leaderName = mustNonEmptyString(receipt, 'leader_name');
+    const team = await fixture.teams.open(teamName);
+    await expect(
+      fixture.mcpLeases.invoke(teamToken, {
+        name: 'send',
+        arguments: { team_name: teamName, prompt: 'from dispatcher send' },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    const commands = new CoreCommands(
+      teamCommands({ addressedDispatcher: () => fixture.host }),
+    );
+    for (const source of ['channel', 'admin_socket'] as const) {
+      await commands.invoke({ source, dispatcher_id: 'test' }, 'team.submit', {
+        team_name: teamName,
+        text: `from ${source}`,
+        attrs: { origin: 'plugin' },
+      });
+    }
+
+    const member = await team.teammates.spawn({
+      name: 'member',
+      intent: 'Report to leader',
+      prompt: 'Send a message',
+    });
+    expect(member.status).toBe('submitted');
+    const memberToken = mcpToken(
+      fixture.provider.runtimes.at(-1)!.context.mcpServers,
+      'teammate',
+    );
+    await expect(
+      fixture.mcpLeases.invoke(memberToken, {
+        name: 'send',
+        arguments: {
+          name: leaderName,
+          prompt: 'from member',
+        },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      team.submitLeader({ text: 'from plugin', attrs: { origin: 'channel' } }),
+    ).resolves.toEqual({ status: 'submitted' });
+
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:59Z'));
+      await team.scheduler.create({
+        cron: '* * * * *',
+        tz: 'UTC',
+        prompt: 'from cron',
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(origins.get('from cron')).toBe('cron'));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(origins).toEqual(
+      new Map([
+        ['from dispatcher create', 'dispatcher'],
+        ['from dispatcher send', 'dispatcher'],
+        ['from channel', 'channel'],
+        ['from admin_socket', 'dispatcher'],
+        ['from member', 'member'],
+        ['from plugin', 'plugin'],
+        ['from cron', 'cron'],
+      ]),
+    );
+  });
+
   it('validates plugin MCP servers per tap, rejects reserved/duplicate collisions atomically, and keeps healthy taps', async () => {
     const fixture = await dispatcherFixture();
     fixture.host.hooks.team.tap('mcp-validation', (team) => {
@@ -255,6 +362,135 @@ describe('Core plugin platform extensions', () => {
 
     expect(turnEndStatuses()).toEqual(['completed']);
   });
+
+  it.each([
+    'waiting for the active turn',
+    'composing launch options',
+    'tearing down the runtime',
+  ] as const)(
+    'cancels a launch refresh when /stop interrupts while %s',
+    async (phase) => {
+      const composingLaunch = phase === 'composing launch options';
+      const stoppingRuntime = phase === 'tearing down the runtime';
+      const replacesRuntime = composingLaunch || stoppingRuntime;
+      const launchEntered = deferred<void>();
+      const launchBarrier = deferred<void>();
+      const stopBarrier = deferred<void>();
+      const acceptedOptions = vi.fn();
+      const provider = new ControlledRuntimeProvider();
+      provider.planNext({
+        publishReady: true,
+        sessionId: 'sess-interrupt-refresh',
+        ...(stoppingRuntime ? { stopBarrier: stopBarrier.promise } : {}),
+      });
+      provider.planNext({ continuity: 'resumed', publishReady: true });
+      const fixture = await dispatcherFixture({ provider, channel: true });
+      fixture.releases.push(
+        () => launchBarrier.resolve(),
+        () => stopBarrier.resolve(),
+      );
+      let refreshRequested = false;
+      fixture.host.hooks.team.tap('interrupt-refresh', (team) => {
+        team.hooks.leaderInput.tap('refresh', (ctx) => {
+          if (ctx.text !== 'refresh now') return;
+          ctx.refreshLaunch = true;
+          refreshRequested = true;
+        });
+        team.hooks.leaderLaunch.tap('refresh-options', (draft) => {
+          if (!refreshRequested) return;
+          draft.instructions.push('refreshed launch');
+          draft.mcpServers.push(pingServer('refreshed'));
+          draft.onAccepted = acceptedOptions;
+        });
+        team.hooks.leaderLaunch.tapPromise('hold-composition', async () => {
+          if (!refreshRequested || !composingLaunch) return;
+          launchEntered.resolve();
+          await launchBarrier.promise;
+        });
+      });
+      await fixture.host.start();
+      const created = await fixture.teams.createFromRequest(
+        teamRequest('interrupt-refresh', 'Initial turn'),
+      );
+      const team = await fixture.teams.open(created.team_name);
+      const initial = provider.runtimes[0]!;
+      const originalTurn = initial.submissions[0]!;
+      const nativeInterrupt = vi
+        .spyOn(initial.runtime, 'interrupt')
+        .mockImplementationOnce(async () => {
+          if (composingLaunch) return { status: 'idle' };
+          originalTurn.stop();
+          return { status: 'interrupted' };
+        });
+      if (replacesRuntime) originalTurn.complete('done');
+
+      const refresh = fixture.teams.submitToLeader(created.team_name, {
+        origin: 'channel',
+        source: 'channel',
+        sourceId: 'refresh-interrupt',
+        text: 'refresh now',
+        deliverCompletionToDispatcher: false,
+      });
+      const { receivedEvents } =
+        fixture.channel.sessions.get('fixture-channel')!;
+      await vi.waitFor(() => {
+        expect(receivedEvents).toContainEqual(
+          expect.objectContaining({
+            kind: 'teammate.input',
+            teammateName: created.leader_name,
+            sourceId: 'refresh-interrupt',
+          }),
+        );
+      });
+      if (stoppingRuntime) await initial.stopStarted.promise;
+      else if (composingLaunch) await launchEntered.promise;
+      expect(acceptedOptions).toHaveBeenCalledTimes(replacesRuntime ? 1 : 0);
+      expect(initial.stopCount).toBe(stoppingRuntime ? 1 : 0);
+
+      const interrupt = team.interruptLeader();
+      if (!stoppingRuntime) await interrupt;
+      launchBarrier.resolve();
+      stopBarrier.resolve();
+      await expect(interrupt).resolves.toEqual({
+        status: replacesRuntime ? 'idle' : 'interrupted',
+      });
+      await expect(refresh).resolves.toEqual({ status: 'stopped' });
+      expect(nativeInterrupt).toHaveBeenCalledTimes(stoppingRuntime ? 0 : 1);
+      expect(provider.runtimes).toHaveLength(1);
+      expect(initial.inputs).toHaveLength(1);
+      expect(receivedEvents).toContainEqual(
+        expect.objectContaining({
+          kind: 'teammate.activity',
+          teammateName: created.leader_name,
+          activity: expect.objectContaining({
+            kind: 'turn.ended',
+            status: 'failed',
+          }),
+        }),
+      );
+
+      const followup = await team.submitInput(
+        { source: 'channel', text: 'ordinary follow-up' },
+        'channel',
+      );
+      expect(followup.status).toBe('submitted');
+      expect(provider.runtimes).toHaveLength(replacesRuntime ? 2 : 1);
+      const resumed = provider.runtimes.at(-1)!;
+      const refreshedServer = resumed.context.mcpServers.some(
+        (server) => server.name === 'refreshed',
+      );
+      expect(refreshedServer).toBe(replacesRuntime);
+      expect(
+        resumed.context.systemPrompt?.append?.includes('refreshed launch'),
+      ).toBe(replacesRuntime);
+      if (replacesRuntime) {
+        expect(resumed.context.identity.sessionId).toBe(
+          'sess-interrupt-refresh',
+        );
+      }
+      resumed.submissions.at(-1)!.complete('done');
+    },
+  );
 
   it('moves AgentService to closing and refuses reuse when stop fails during launch refresh', async () => {
     const provider = new ControlledRuntimeProvider();

@@ -6,7 +6,6 @@ import type {
   AgentRuntimeStatus,
   RuntimeAdmission,
   RuntimeCompletion,
-  TeammateInputNotice,
   TeammateRole,
 } from '@excitedjs/dreamux-types';
 import { EventEmitter } from 'node:events';
@@ -27,23 +26,15 @@ import type {
   PreparedCompletionDelivery,
   PreparedCompletionFact,
 } from '../completion-router/index.js';
-import {
-  COMPLETION_REMINDER,
-  COMPLETION_SOURCE,
-  triggerForSource,
-} from '../submission-sources.js';
+import { triggerForSource } from '../submission-sources.js';
 import type { AgentEntityLedgerKey } from './admission.js';
 import {
   asCompletionDeliveryResult,
   failedAdmissionReason,
   toSubmissionResult,
+  unsupportedPreparedCompletion,
   type AdmissionLedger,
 } from './admission.js';
-import {
-  buildCompletionTurnText,
-  completionInputNotice,
-  unsupportedPreparedCompletion,
-} from './completion-renderer.js';
 import {
   hasWorktreeToReclaim,
   requireLifecycleText,
@@ -71,7 +62,11 @@ import {
   type TeammateServiceOptions,
   type WorkflowTeammateSubmitInput,
 } from './service-types.js';
-import { renderSubmission, type TeammateSubmitInput } from './submission.js';
+import {
+  prepareCompletionSubmission,
+  renderSubmission,
+  type TeammateSubmitInput,
+} from './submission.js';
 import {
   asError,
   LaunchRefreshGate,
@@ -111,6 +106,7 @@ export class AgentService {
   private readonly nativeResultRecipient: CompletionInitiator | undefined;
   private lockToken: object | null = null;
   private readonly refreshGate = new LaunchRefreshGate();
+  private interruptAbort = new AbortController();
   /** Aborted synchronously when host stop or close begins so idle waits never strand shutdown. */
   private stopAbort = new AbortController();
   /**
@@ -342,8 +338,16 @@ export class AgentService {
   ): Promise<TurnAdmission> {
     let leavePreSubmit: (() => void) | null;
     if (prepareLaunch !== undefined) {
-      leavePreSubmit = await this.performLaunchRefresh(prepareLaunch);
+      const signal = AbortSignal.any([
+        this.stopAbort.signal,
+        this.interruptAbort.signal,
+      ]);
+      leavePreSubmit = await this.performLaunchRefresh(prepareLaunch, signal);
       if (leavePreSubmit === null) return { status: 'stopped' };
+      if (signal.aborted) {
+        leavePreSubmit();
+        return { status: 'stopped' };
+      }
     } else {
       leavePreSubmit = await this.refreshGate.acquirePreSubmit();
     }
@@ -368,15 +372,18 @@ export class AgentService {
 
   private performLaunchRefresh(
     prepareLaunch: PrepareLaunchRefresh,
+    signal: AbortSignal,
   ): Promise<(() => void) | null> {
     const isActive = () => this.phase === 'active' && this.hostStop === null;
     return this.refreshGate.runRefresh({
       turns: this.turns,
-      signal: () => this.stopAbort.signal,
+      signal,
       isActive,
       performSwap: async () => {
         const nextOptions = await prepareLaunch();
-        if (nextOptions === null || !isActive()) return false;
+        if (nextOptions === null) return false;
+        // Launch hooks have accepted this configuration. Finish the swap
+        // even if the gate has canceled the turn that requested it.
         try {
           await this.runtimeGeneration.recycleForLaunchRefresh(nextOptions);
         } catch (error) {
@@ -482,6 +489,9 @@ export class AgentService {
    * running.
    */
   async interrupt(): Promise<AgentRuntimeInterruptOutcome> {
+    // Cancel refreshes already waiting to swap. New input uses a fresh signal.
+    this.interruptAbort.abort();
+    this.interruptAbort = new AbortController();
     const runtime = await this.runtimeGeneration
       .existingRuntimeAfterStart()
       .catch(() => null);
@@ -546,16 +556,12 @@ export class AgentService {
       if (runtime === null) {
         return unsupportedPreparedCompletion('teammate runtime not running');
       }
-      const body = await buildCompletionTurnText(
+      const input = await prepareCompletionSubmission(
         completion,
         dispatcherCompletionSpillDir(this.current().dispatcher_id),
       );
-      // The body says whose work finished in prose the model reads; the notice
-      // says the same in facts, so a display can show one line without parsing
-      // that prose back apart.
       return Object.freeze({
-        submit: () =>
-          this.submitCompletionInput(body, completionInputNotice(completion)),
+        submit: () => this.submitCompletionInput(input),
       });
     } finally {
       leave();
@@ -783,8 +789,7 @@ export class AgentService {
    * is one stated mapping of the admission the entity already made.
    */
   private async submitCompletionInput(
-    body: string,
-    notice: TeammateInputNotice,
+    input: TeammateSubmitInput,
   ): Promise<CompletionDeliveryResult> {
     let leave: (() => void) | null = null;
     try {
@@ -794,15 +799,7 @@ export class AgentService {
     }
     try {
       return asCompletionDeliveryResult(
-        await this.submitAdmitted(
-          {
-            source: COMPLETION_SOURCE,
-            text: body,
-            reminder: COMPLETION_REMINDER,
-            notice,
-          },
-          { wake: false },
-        ),
+        await this.submitAdmitted(input, { wake: false }),
       );
     } finally {
       leave();

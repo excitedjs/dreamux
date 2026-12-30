@@ -18,20 +18,20 @@ export const DEFAULT_SWARM_CONFIG: SwarmPluginConfig = Object.freeze({
 
 export const DEFAULT_CHANNEL = 'main';
 export const COORDINATOR_ALIAS = 'coordinator';
+export const UNKNOWN_LEGACY_RUNTIME = 'unknown';
 
 export type SwarmWorkspaceMode = 'inherit' | 'share';
 
 export interface SwarmMemberRecord {
   readonly alias: string;
-  concreteName: string;
-  addedBy: string;
-  group: string | null;
-  workspace: SwarmWorkspaceMode;
-  agentRuntime: string | null;
-  channels: string[];
-  killed: boolean;
+  readonly concreteName: string;
+  readonly addedBy: string;
+  readonly workspace: SwarmWorkspaceMode;
+  readonly agentRuntime: string;
+  readonly channels: readonly string[];
+  readonly killed: boolean;
   /** Per-channel last-read board `seq` cursor for this member. */
-  readSeq: Record<string, number>;
+  readonly readSeq: Record<string, number>;
 }
 
 export interface SwarmChannelRecord {
@@ -49,8 +49,6 @@ export interface SwarmStateFile {
   coordinatorReadSeq: Record<string, number>;
   members: Record<string, SwarmMemberRecord>;
   channels: Record<string, SwarmChannelRecord>;
-  /** Concrete identities barred from collaboration even if their Core records remain. */
-  retiredConcreteNames: string[];
 }
 
 export interface SwarmBoardEntry {
@@ -63,28 +61,28 @@ export interface SwarmBoardEntry {
   readonly kind?: 'stall';
 }
 
-export interface SwarmPlanTask {
+export type SwarmPlanGoal = {
+  readonly title: string;
+  readonly line?: string;
+};
+
+export type SwarmPlanThread = {
   readonly id: string;
   readonly title: string;
-  readonly owner: string | null;
-  readonly status: 'pending' | 'in_progress' | 'done' | 'blocked';
-  readonly notes?: string;
-}
+  readonly goal?: string;
+  readonly tasks: readonly string[];
+};
 
-export interface SwarmPlanThread {
-  readonly id: string;
-  readonly title: string;
-  readonly channel: string;
-  readonly status: 'open' | 'resolved';
-}
+export type SwarmPlanContent = {
+  readonly goal: SwarmPlanGoal | null;
+  readonly tasks: Readonly<Record<string, string>>;
+  readonly threads: readonly SwarmPlanThread[];
+};
 
-export interface SwarmPlanFile {
+export type SwarmPlanFile = SwarmPlanContent & {
   readonly version: 1;
-  goal: string | null;
-  tasks: SwarmPlanTask[];
-  threads: SwarmPlanThread[];
-  updatedAt: number;
-}
+  readonly updatedAt: number;
+};
 
 export interface SwarmBoardPostedEvent {
   readonly kind: 'board.posted';
@@ -100,7 +98,7 @@ export interface SwarmMemberUpdatedEvent {
   readonly alias: string;
   readonly concreteName: string;
   readonly killed: boolean;
-  readonly agentRuntime: string | null;
+  readonly agentRuntime: string;
 }
 
 export interface SwarmPlanUpdatedEvent {
@@ -128,8 +126,7 @@ export type SwarmCaller =
       readonly role: 'worker';
       readonly alias: string;
       readonly concreteName: string;
-    }
-  | { readonly role: 'system'; readonly alias: 'watchdog' };
+    };
 
 export type JsonRecord = Readonly<Record<string, JsonValue>>;
 

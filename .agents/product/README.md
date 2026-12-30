@@ -459,6 +459,13 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   keep their meaning.
   (Requirements: [remove-creation-repo-slug](/.agents/tasks/mcp/remove-creation-repo-slug/requirement.md),
   [member-worktree-record-owned](/.agents/tasks/workspace/member-worktree-record-owned/requirement.md).)
+- **A managed worktree can start from an explicit linked checkout.** When
+  `repo.path` names a linked checkout, the record stores the main repository
+  root as `source_repo`, and Dreamux reads `.dreamux-worktree.json` from that
+  root. For a new branch, Dreamux resolves `base_ref` (default `HEAD`) in the
+  linked checkout. A TeamMate can reopen or recover its managed checkout from
+  the recorded repository and branch after the source linked checkout is
+  removed.
 - **Managed worktrees run an optional repository-root setup script.** When
   Dreamux creates a new managed Git worktree (`team.create`, a Dispatcher or
   Team member's first start after a managed `teammate.spawn`, a managed
@@ -1178,12 +1185,25 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   A plugin callback that
   fails while an agent launches is logged and skipped, and the launch goes on
   without that plugin's additions. (Domain: [plugins](/.agents/domains/plugins.md).)
-- **A plugin can append to every TeamMate's launch, the same way it already
-  can for the Dispatcher and a TeamLeader.** Every ordinary TeamMate —
-  dispatcher-spawned, a Team's own member, or a Workflow agent — gets a
-  plugin's prompt instructions and skill sources appended before it launches,
-  told which Team (if any) owns that TeamMate. (Domain:
+- **Plugins can extend Agent launches.** Launch hooks can append prompt
+  instructions, skill sources, and MCP servers (`mcpServers`) for the
+  Dispatcher, a TeamLeader, or a TeamMate. A `teammateLaunch` tap receives the
+  TeamMate's name and owning Team ID, if it has one. For an ordinary
+  TeamMate, `suppressDefaultMemberChannel` removes the default member MCP
+  channel and automatic completion reports to its owner. Plugin-provided
+  MCP servers remain available. (Domain: [plugins](/.agents/domains/plugins.md).)
+- **Plugins can request a TeamLeader launch refresh on input.** The
+  `leaderInput` hook receives the trusted input origin and can append
+  instructions for the turn. It can also request a launch refresh that
+  waits for active turns to settle, reruns `leaderLaunch`, and
+  preserves the runtime session. An interrupt cancels a refresh submission
+  waiting for idle or in runtime teardown. A refresh that has begun composing
+  launch options keeps the accepted options for the next runtime start. (Domain:
   [plugins](/.agents/domains/plugins.md).)
+- **Swarm is an optional external plugin.** Operators can enable
+  `@excitedjs/dreamux-plugin-swarm` with
+  `npm:@excitedjs/dreamux-plugin-swarm`. The plugin handles Swarm activation
+  and orchestration through the Team hook and member interfaces.
 - **A plugin can adjust a Team's creation parameters.** Before a Team is
   built from a `team.create` request that is not a replay of an already
   accepted one, a plugin may change the requested name prefix, intent, leader

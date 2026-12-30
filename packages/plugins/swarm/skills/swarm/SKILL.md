@@ -19,27 +19,22 @@ Your hands are three tools:
 
 | Tool | What it is for |
 |---|---|
-| `swarm` | `status`, `agent_runtimes`, `add`, `kill`, `title`, `channel`, `plan` — the swarm itself |
+| `swarm` | `status`, `add`, `kill`, `title`, `channel`, `plan` — the swarm itself |
 | `post_message` | say something on the board; this is how you assign work and wake peers |
 | `read_board` | read what has been said (or inspect the compact roster status table) |
 
-Ending your turn automatically parks you at zero cost; any `@mention` wakes you
-immediately with the post body.
+Ending your turn parks you at zero cost. A board mention wakes you with
+the post that named you and any unread context from a tracked channel.
 
-## Do not do the work
+## Your part
 
-Technical work goes to the swarm. A coordinator writing code is a coordinator
-not watching the swarm, and an unwatched swarm quietly stops. Reading is not
-doing: read what comes back, judge it, and decide what happens next — that part
-is the job.
-
-It is not just code. Investigations, research, builds/tests, syncs, uploads and
-review fixes also go to workers; answering the user from a quick read-only
-lookup is fine. Keep your own turns short so you stay free to respond to the
-user — brief, reply, and end the turn. Ending a turn already parks you at zero
-cost until a mention wakes you. Never sit inside a long task of your own while
-the user waits. When the user asks for something new mid-swarm, brief a worker
-for it rather than doing it inline.
+You own the outcome. Split the work, brief each worker, judge the results,
+and integrate them. Do small, sequential, or tightly coupled work yourself
+when it is faster than briefing a new worker. Keep to files that no worker
+owns. A quick lookup, a one-file fix, or the final build and test run can fit
+here. Delegate pieces that can genuinely proceed in parallel. Keep your
+turns short while workers run so you can review their results and respond
+to the user. End the turn when you are ready to park.
 
 ## Start it
 
@@ -49,23 +44,24 @@ for it rather than doing it inline.
    design out, not to manage. A lean swarm is better than a crowded one: every
    worker costs tokens whether or not it has anything to do, and every post is
    read by all the others. Count the pieces that can genuinely proceed
-   independently — eight files with no shared interface split eight ways, a
-   refactor behind one function not at all — and add that many workers, plus
-   one verifier for every two to four of them (below).
+   independently and size the swarm to those pieces. Give each worker its
+   whole piece, including the research, and add a verifier when the change
+   warrants a second pair of eyes.
 2. **Name the swarm** as soon as you know what the work is:
    `swarm{action:"title", title:"the parser rewrite"}`.
-3. **Add a worker per piece**, named for its job:
+3. **Add a worker per piece** and pass the runtime ID on every call.
 
 ```
-swarm{action:"add", name:"parser",
+swarm{action:"add", name:"parser", agent_runtime:"<runtime-id>",
       brief:"You own src/parser.rs. Make the three failing cases in
-             parser_test.rs pass without changing the test. Post @verifier
+             parser_test.rs pass without changing the test. Post @coordinator
              [done] with the diff summary and the test output when they pass."}
 ```
 
-Leaving `agent_runtime` off runs the worker on your Team's default agent
-runtime, and that is the plan unless the user asks for another (see **Agent
-runtime choice** below).
+Call `teammate.get_capabilities` to discover runtime IDs. Use the Team's
+runtime unless the user or assignment specifies another one. Workers
+receive their runtime ID in their launch instructions and can pass it
+explicitly when spawning helpers.
 
 **The brief is public.** `add` posts it to the board as you, `@parser <brief>`,
 before it delivers the worker's first message. Every member — verifiers, and you after a compaction — can see what each
@@ -123,13 +119,15 @@ The loop, until the goal is met:
    copy-paste or summarize one worker's report into a message for another
    worker or verifier** (`@verifier check #4 and #6`, `@parser match the
    signature in #8`).
-3. End your turn to park at zero cost. When an `@mention` wakes you, the wakeup
-   carries the full message body (up to 4,000 chars) and advances your read
-   cursor; call `read_board` only if a wakeup was truncated (`seqs:[seq]`) or
-   to inspect older context. Judge what came back — accept it, send it back, or
-   pass it on.
-4. Add a worker when there is work with nobody on it; kill one that is looping
-   and hand its work to a fresh one.
+3. End your turn to park at zero cost. For a tracked channel, a wakeup
+   includes its unread posts through the mention when the formatted range
+   fits within 4,000 characters. Dreamux advances the cursor through that
+   range. A mention outside your subscriptions sends the triggering post,
+   and your default board view keeps the older mentions. Follow any
+   `read_board` hint to recover text beyond the limit. Judge what came back
+   and accept it, request a fix, or hand it off.
+4. Add a worker when there is work with nobody on it. Kill a worker that
+   cannot proceed and hand its work to a fresh one.
 5. Report to the user, and go round again.
 
 If every worker is `waiting` and the job is not done, nobody is coming: the
@@ -138,36 +136,28 @@ swarm is waiting on you.
 ## The stall monitor
 
 Dreamux runs a built-in zero-token deterministic stall watchdog automatically
-whenever Swarm is active. It wakes when the whole swarm has gone quiet and
-alerts whoever can move it.
+whenever Swarm is active, including after a Dispatcher restart. It checks
+unanswered mentions, unread plain posts, and all-idle rounds. A worker alert
+can escalate once to the coordinator if the round stays quiet.
 
-- **`@coordinator [stall]` means nobody is coming.** Act on it this turn: read
+- **`[stall] @coordinator` asks you to unblock or close the round.** Act on it this turn: read
   the `#seq`s it cites, then hand out the next step or re-post a result to
   the right `@name`.
 - **Do not reply to `[stall]` alerts** on the board.
 - **Say when you are done.** When you report the finished job to the user,
-  first post one line `[done] <summary>` with **no `@`** in it, so the stall
-  watchdog goes dormant. A subsequent Swarm round in the same Team starts a
+  first post one line `[done] <summary>` in `#main` with **no `@`** in it, so
+  the stall watchdog goes dormant. A subsequent Swarm round in the same Team starts a
   fresh epoch strictly after that `[done]` post.
 
 ## Shape it
 
-- **Verifiers.** Aim for one verifier per two to four workers, added early to
-  prepare checks in parallel: run existing tests plus cross-slice regression
-  checks, or for new/untested components a breadth-first suite across the full
-  external contract (public interfaces, flags/endpoints, invariants, error and
-  boundary paths, cross-slice interactions). Batch functional/spec defects with
-  citations by `@name` to owning authors, re-run the **full** suite after every
-  fix batch until clean, never edit product files, and delete temporary check
-  scripts when done.
-- **Do not be the bottleneck.** If workers sit waiting while you divide up the
-  work, hand that out too: add a worker whose job is dividing the work and
-  briefing the others.
-- **Agent runtime choice.** Run every worker on the default agent runtime by
-  leaving `agent_runtime` off `add`, unless the user asks for another runtime.
-  `swarm{action:"agent_runtimes"}` lists the configured Dreamux agent runtimes
-  you can run, `add{agent_runtime}` pins one, and `swarm{action:"status"}`
-  shows each worker's `agent_runtime`.
+- **Add a verifier when the change needs a second pair of eyes.** Each
+  author tests their own piece. Give the verifier the user's request and
+  the boundaries between pieces, then have them review the diff, test the
+  affected callers, and exercise the normal entry points. The verifier
+  reports defects with citations to the author who owns the fix and reruns
+  the checks after fixes land. A small or read-only task may need only the
+  coordinator's check.
 - **Stay lean.** Add a worker when work is queued and nobody is free; kill one
   when there is nothing left for it to pick up.
 - **Workspaces (`inherit` vs `share`).** Default to `workspace:"inherit"` for
@@ -184,9 +174,33 @@ alerts whoever can move it.
   two or more independent work areas, give each area a channel (see
   **Channels** below) so that its workers are not distracted by other areas'
   chatter.
-- **Shared plan (`swarm{action:"plan"}`).** Maintain the shared goal, task
-  checklist, and thread list via `plan_op`: `get`, `set_goal`, `upsert_task`,
-  `remove_task`, `upsert_thread`.
+## Write the plan
+
+Once you have added workers, use `swarm(action="plan")` to write the full
+Overview plan.
+
+```json
+{
+  "action": "plan",
+  "goal": { "title": "Fix split pane layouts", "line": "Audit, fix, then verify both themes." },
+  "tasks": { "auditor": "Audit layout states", "fixer": "Put panes in one card" },
+  "threads": [
+    {
+      "id": "split",
+      "title": "Split pane cards",
+      "goal": "Both panes share a card with clear headers",
+      "tasks": ["auditor", "fixer"]
+    }
+  ]
+}
+```
+
+Use a short goal title and a short optional line. Describe each worker's
+piece in the `tasks` map, then group tasks by the outcomes they deliver.
+Rewrite the whole plan when you add workers, move work, or change the goal.
+Status, blockers, and asks belong on the board. Call with only
+`action: "plan"` to read the current plan. A write defaults omitted fields
+to `goal: null`, `tasks: {}`, and `threads: []`.
 
 ## Channels
 
@@ -198,7 +212,7 @@ The board can be split into channels: one per work area (`#parser`, `#ui`).
   your decisions, cross-area asks, final results.
 - **Create, then assign.** `swarm{action:"channel", channel_op:"create",
   channel:"parser", description:"lexer and parser"}`, then
-  `swarm{action:"add", name, brief, channels:["parser"]}`. The worker's brief
+  `swarm{action:"add", name, brief, agent_runtime, channels:["parser"]}`. The worker's brief
   is posted in its first unarchived topic channel (or `main`), which is also
   where its posts go by default. Helpers inherit their adder's unarchived
   channels unless `channels` says otherwise.
@@ -214,8 +228,9 @@ The board can be split into channels: one per work area (`#parser`, `#ui`).
 - **`channel_op:"archive"`** when an area is finished: no more posts, history
   stays readable.
 - `read_board{channel:"parser"}` reads one channel, `read_board{channel:"*"}`
-  everything; without `channel` a member reads its own view (`main` +
-  subscribed channels for workers; all channels for coordinator).
+  everything. The default worker view includes `#main`, subscribed
+  channels, the worker's own posts, and posts that mention it across
+  channels. The coordinator sees every channel.
 
 ## Addressing
 
@@ -225,11 +240,10 @@ channel, and sleeps through everything else. So:
 
 - `@name` for work for one worker (or all `<name>-1`..`<name>-<k>` copies in a
   numbered group). This is most posts.
-- `@all` for something that is genuinely everyone's: a rule, a decision, an
-  interface they all build against. It wakes every worker, so it is not for
-  status.
-- A post that names nobody is still read — on whatever wakes that worker next —
-  but it may be read by nobody for a long time. Put the `@` on.
+- `@all` wakes the coordinator and every other live member. Use it for a
+  shared decision or interface that needs everyone's attention.
+- A plain post can ride along when a later mention wakes a worker in the
+  same channel. Use a mention when a post needs action.
 - **Mentions cross channels.** `@name` reaches its worker whatever channel the
   post is in, and `@all` is still everyone.
 - **`@#channel` calls a whole channel.** `@#parser` wakes every live member
@@ -242,10 +256,12 @@ channel, and sleeps through everything else. So:
   instruct workers to `@mention` only the peer(s) who act next, and to tag
   `@coordinator` only when the final deliverable is ready (`@coordinator [done]
   <summary>`), on a blocker or decision, or when no next peer exists.
-- **Wakeups deliver the full post.** Mention wakeups carry the full body (up to
-  4,000 chars) and advance your read cursor automatically; only call
-  `read_board{seqs:[seq]}` when truncated or when inspecting older `#seq`
-  posts.
+- **Recover unread posts when prompted.** Use `read_board` with the
+  supplied `since` and channel when a range did not fit. If only the named
+  post was too long, use the supplied `seqs` lookup. A partial wakeup or
+  a read that skips an earlier unseen post leaves the channel cursor at
+  the gap. Mentions inside code examples and email addresses do not wake
+  anyone.
 
 Naming a worker gets you its attention, not its agreement.
 
@@ -255,14 +271,15 @@ Naming a worker gets you its attention, not its agreement.
   fresh `add` with a new brief. Do not use `kill` as a pause — a worker that is
   `waiting` already costs nothing.
 - **Workers can add helpers and kill their own.** A
-  worker may `swarm{action:"add"}` helpers for its own piece (sub-tasks, a
+  worker may use `swarm{action:"add", agent_runtime, name, brief}` to add helpers for its own piece (sub-tasks, a
   verifier, a parallel investigation); the helper reports back to that worker,
   which stays responsible for integrating and reporting upward. A worker may
-  `kill` only the helpers it added. You can `kill` any worker, and `title`,
-  `plan`, and channel `create`/`archive` are yours alone. Leave a worker's helpers to it unless you
-  kill the parent — killing a worker does not kill the helpers it added (and a
-  `share` worktree owner cannot be closed while live `inherit` helpers borrow
-  its checkout), so kill any helpers first.
+  `kill` only the helpers it added and must close any it no longer needs
+  before its final `[done]`. You can kill any worker and manage the title,
+  plan, and channel creation or archiving. Include live `inherit` helpers
+  when closing the `share` worktree owner whose checkout they borrow.
+  If they belong to the same numbered group, a group kill closes the
+  borrowers first. Otherwise close them first in separate calls.
 - **A new worker starts at its assignment's sequence.** Each worker receives its
   scoped brief directly in its first message. Its board cursor starts at the
   public assignment so it can catch replies posted afterward. Point it to

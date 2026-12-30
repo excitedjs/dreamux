@@ -1,10 +1,11 @@
-import { appendFile, mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type {
   DreamuxLogger,
   Team,
+  TeamLeaderInputContext,
   TeamPluginMembersPort,
   TeammateLaunchDraft,
 } from '@excitedjs/dreamux-types';
@@ -29,6 +30,7 @@ import {
 import {
   StallWatchdog,
   type StallWatchdogAlert,
+  type StallWatchdogHost,
   type WatchdogCoreMember,
 } from '../src/watchdog.js';
 
@@ -115,14 +117,11 @@ describe('SwarmStore', () => {
       store.currentState().active = true;
       store.currentState().title = 'Refactor auth';
       await store.saveState();
-      store.currentPlan().goal = 'Ship clean auth';
-      store.currentPlan().tasks.push({
-        id: 't1',
-        title: 'Write tests',
-        owner: 'tester',
-        status: 'in_progress',
+      await store.savePlan({
+        goal: { title: 'Ship clean auth' },
+        tasks: { tester: 'Write tests' },
+        threads: [{ id: 'auth', title: 'Auth', tasks: ['tester'] }],
       });
-      await store.savePlan();
     });
 
     const reloaded = new SwarmStore(dir);
@@ -132,9 +131,59 @@ describe('SwarmStore', () => {
     }));
     expect(snapshot.state.active).toBe(true);
     expect(snapshot.state.title).toBe('Refactor auth');
-    expect(snapshot.plan.goal).toBe('Ship clean auth');
-    expect(snapshot.plan.tasks).toHaveLength(1);
-    expect(snapshot.plan.tasks[0]!.id).toBe('t1');
+    expect(snapshot.plan).toEqual({
+      version: 1,
+      goal: { title: 'Ship clean auth' },
+      tasks: { tester: 'Write tests' },
+      threads: [{ id: 'auth', title: 'Auth', tasks: ['tester'] }],
+      updatedAt: expect.any(Number),
+    });
+  });
+
+  it('reads an alpha roster and plan without carrying legacy fields into new writes', async () => {
+    const state = {
+      ...createInitialState(),
+      members: {
+        'coder-1': {
+          alias: 'coder-1',
+          concreteName: 'old-coder',
+          addedBy: 'coordinator',
+          group: 'coder',
+          workspace: 'inherit',
+          channels: ['main'],
+          killed: false,
+          readSeq: { main: 2, old: 9 },
+        },
+      },
+    };
+    await writeFile(join(dir, 'swarm.json'), JSON.stringify(state));
+    await writeFile(
+      join(dir, 'plan.json'),
+      JSON.stringify({
+        version: 1,
+        goal: 'Old goal',
+        tasks: [{ title: 'Legacy task', status: 'done' }],
+        threads: [{ title: 'Legacy thread', channel: 'old' }],
+        updatedAt: 1,
+      }),
+    );
+    const store = new SwarmStore(dir);
+    await store.withLock(async () => {
+      expect(store.currentPlan()).toMatchObject({
+        version: 1,
+        goal: null,
+        tasks: {},
+        threads: [],
+      });
+      expect(store.currentState().members['coder-1']).toMatchObject({
+        agentRuntime: 'unknown',
+        readSeq: { main: 2 },
+      });
+      await store.saveState();
+    });
+    const saved = await readFile(join(dir, 'swarm.json'), 'utf8');
+    expect(saved).not.toContain('"group"');
+    expect(saved).not.toContain('"old"');
   });
 
   it('rejects a complete newline-terminated corrupted board.jsonl line instead of dropping history', async () => {
@@ -181,7 +230,7 @@ describe('mention parser and resolver', () => {
       alias: 'coder-1',
       concreteName: 'swarm-coder-1-aaa',
       addedBy: 'coordinator',
-      group: 'coder',
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main', 'backend'],
@@ -192,7 +241,7 @@ describe('mention parser and resolver', () => {
       alias: 'coder-2',
       concreteName: 'swarm-coder-2-bbb',
       addedBy: 'coordinator',
-      group: 'coder',
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main'],
@@ -203,7 +252,7 @@ describe('mention parser and resolver', () => {
       alias: 'dead',
       concreteName: 'swarm-dead-ccc',
       addedBy: 'coordinator',
-      group: null,
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main'],
@@ -214,7 +263,7 @@ describe('mention parser and resolver', () => {
       alias: 'deadgrp-1',
       concreteName: 'swarm-deadgrp-1-ddd',
       addedBy: 'coordinator',
-      group: 'deadgrp',
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main'],
@@ -233,12 +282,25 @@ describe('mention parser and resolver', () => {
       'coder-1',
     ]);
 
+    expect(
+      extractMentionTokens(
+        [
+          '**@coordinator** *@verifier* (@w1/@w2) dev+qa@coder-1.example',
+          '`@coder-1` and ``@coder-2``',
+          '```md\n@dead \n```',
+        ].join('\n'),
+      ),
+    ).toEqual(['coordinator', 'verifier', 'w1', 'w2']);
+    expect(resolveMentions(state, 'coder-1', '@all').recipients).toEqual([
+      'coordinator',
+      'coder-2',
+    ]);
+
     // In #main (public), coder-2 is subscribed so @coder wakes coder-2.
     // @#main is refused verbatim, and killed groups warn explicitly.
     const mainRes = resolveMentions(
       state,
       'coder-1',
-      'main',
       'Hey @coder @coder-2 @#backend @#main @deadgrp @coordinator @dead @#old @ghost @worker',
     );
     expect(mainRes.recipients).toEqual(['coder-2', 'coordinator']);
@@ -259,11 +321,19 @@ describe('mention parser and resolver', () => {
     const backendRes = resolveMentions(
       state,
       'coder-1',
-      'backend',
       'Cross-channel ask for @coder-2 and @#backend',
     );
     expect(backendRes.recipients).toEqual(['coder-2', 'coordinator']);
     expect(backendRes.warnings).toEqual([]);
+    state.members['coder'] = {
+      ...state.members['coder-1']!,
+      alias: 'coder',
+      concreteName: 'standalone',
+    };
+    expect(resolveMentions(state, 'coordinator', '@coder').recipients).toEqual([
+      'coder',
+    ]);
+    expect(resolveTargetAliases(state, 'coder')).toEqual(['coder']);
   });
 });
 
@@ -276,7 +346,7 @@ describe('StallWatchdog', () => {
       alias: 'w1',
       concreteName: 'swarm-w1',
       addedBy: 'coordinator',
-      group: null,
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main'],
@@ -287,7 +357,7 @@ describe('StallWatchdog', () => {
       alias: 'w2',
       concreteName: 'swarm-w2',
       addedBy: 'coordinator',
-      group: null,
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main'],
@@ -366,14 +436,13 @@ describe('StallWatchdog', () => {
     expect(await watchdog.tick(15_000)).toBe(true);
     expect(alerts).toHaveLength(1);
     expect(alerts[0]!.targetAlias).toBe('w1');
-    expect(alerts[0]!.seq).toBe(1);
     expect(alerts[0]!.text).toContain('[stall]');
     expect(alerts[0]!.text).toContain('@w1');
     expect(alerts[0]!.text).toContain('#1');
 
-    // Same stagnant board seq does NOT re-fire — even on a freshly rebuilt StallWatchdog (I6).
+    // The cooldown survives a freshly rebuilt StallWatchdog.
     const rebuiltWatchdog = makeWatchdog();
-    expect(await rebuiltWatchdog.tick(60_000)).toBe(false);
+    expect(await rebuiltWatchdog.tick(30_000)).toBe(false);
     expect(alerts).toHaveLength(1);
 
     // Read-but-unanswered mention: w1 replies to #1 (clearing w1), w2 reads #1
@@ -413,7 +482,7 @@ describe('StallWatchdog', () => {
     expect(alerts[2]!.targetAlias).toBe('coordinator');
     expect(alerts[2]!.text).toContain('unread board post');
 
-    // Once everyone reads seq 5 and all mentions are answered -> completely silent.
+    // Once all reads and replies are caught up, the coordinator still needs to close the round.
     state.coordinatorReadSeq['main'] = 5;
     board.push({
       seq: 7,
@@ -426,25 +495,29 @@ describe('StallWatchdog', () => {
     state.coordinatorReadSeq['main'] = 7;
     state.members['w1']!.readSeq['main'] = 7;
     state.members['w2']!.readSeq['main'] = 7;
-    expect(await rebuiltWatchdog.tick(200_000)).toBe(false);
-    expect(alerts).toHaveLength(3);
+    nextAlertTs = 200_000;
+    expect(await rebuiltWatchdog.tick(200_000)).toBe(true);
+    expect(alerts).toHaveLength(4);
+    expect(alerts[3]!.text).toContain(
+      'needs to move the swarm forward or close the round',
+    );
 
-    // [done] keeps watchdog dormant permanently even if unread.
+    // A main-channel completion marker ends the round even if unread.
     board.push({
-      seq: 8,
+      seq: 9,
       ts: 210_000,
       from: 'coordinator',
       channel: 'main',
-      text: 'All finished [done]',
+      text: '[done] All finished',
       mentions: [],
     });
     expect(await rebuiltWatchdog.tick(400_000)).toBe(false);
-    expect(alerts).toHaveLength(3);
+    expect(alerts).toHaveLength(4);
     watchdog.stop();
     rebuiltWatchdog.stop();
   });
 
-  it('skips archived channels and retired non-killed members in mentions and watchdog (Round 3 I2 & I3)', async () => {
+  it('skips archived channels and killed members in mentions and watchdog', async () => {
     const state = createInitialState();
     state.active = true;
     state.channels['old'] = {
@@ -457,19 +530,18 @@ describe('StallWatchdog', () => {
       alias: 'retired',
       concreteName: 'swarm-retired-1',
       addedBy: 'coordinator',
-      group: null,
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main', 'old'],
-      killed: false,
+      killed: true,
       readSeq: { main: 0, old: 0 },
     };
-    state.retiredConcreteNames.push('swarm-retired-1');
     state.members['active'] = {
       alias: 'active',
       concreteName: 'swarm-active-1',
       addedBy: 'coordinator',
-      group: null,
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main', 'old'],
@@ -480,7 +552,6 @@ describe('StallWatchdog', () => {
     const mentionRes = resolveMentions(
       state,
       'coordinator',
-      'main',
       'Check @retired and @active',
     );
     expect(mentionRes.recipients).toEqual(['active']);
@@ -545,9 +616,122 @@ describe('StallWatchdog', () => {
     expect(alerts).toHaveLength(1);
     expect(alerts[0]!.channel).toBe('main');
     expect(alerts[0]!.targetAlias).toBe('active');
-    expect(alerts[0]!.seq).toBe(3);
+    expect(alerts[0]!.text).toContain('#3');
     watchdog.stop();
   });
+
+  it('escalates one persisted worker alert after cooldown and stops until new activity', async () => {
+    const state = createInitialState();
+    state.active = true;
+    state.members['worker1'] = {
+      alias: 'worker1',
+      concreteName: 'swarm-worker1',
+      addedBy: 'coordinator',
+      workspace: 'inherit',
+      agentRuntime: 'm1',
+      channels: ['main'],
+      killed: false,
+      readSeq: { main: 1 },
+    };
+    const board: SwarmBoardEntry[] = [
+      {
+        seq: 1,
+        ts: 0,
+        from: 'coordinator',
+        channel: 'main',
+        text: '@worker1 report back',
+        mentions: ['worker1'],
+      },
+    ];
+    let now = 100;
+    let busy = false;
+    const host: StallWatchdogHost = {
+      readSnapshot: async () => ({ state, board }),
+      isLeaderBusy: () => false,
+      listCoreMembers: async () => [
+        { name: 'swarm-worker1', busy, status: 'running' },
+      ],
+      commitStallAlert: async (evaluate) => {
+        const alert = evaluate(state, board);
+        if (alert === null) return false;
+        board.push({
+          seq: board.length + 1,
+          ts: now,
+          from: 'watchdog',
+          channel: alert.channel,
+          text: alert.text,
+          mentions: [alert.targetAlias],
+          kind: 'stall',
+        });
+        return true;
+      },
+    };
+    const config = {
+      ...DEFAULT_SWARM_CONFIG,
+      stallIdleThresholdMs: 100,
+      stallCooldownMs: 200,
+    };
+    const watchdog = new StallWatchdog(config, host, silentLog);
+    expect(await watchdog.tick(now)).toBe(true);
+    expect(board.at(-1)?.mentions).toEqual(['worker1']);
+    const rebuilt = new StallWatchdog(config, host, silentLog);
+    expect(await rebuilt.tick(299)).toBe(false);
+    now = 300;
+    busy = true;
+    expect(await rebuilt.tick(now)).toBe(false);
+    busy = false;
+    expect(await rebuilt.tick(now)).toBe(true);
+    expect(board.at(-1)?.mentions).toEqual(['coordinator']);
+    expect(board.at(-1)?.text).toContain('after the alert to @worker1');
+    expect(await rebuilt.tick(1_000)).toBe(false);
+    board.push({
+      seq: 4,
+      ts: 1_001,
+      from: 'coordinator',
+      channel: 'main',
+      text: '@worker1 a new task',
+      mentions: ['worker1'],
+    });
+    now = 1_200;
+    expect(await rebuilt.tick(now)).toBe(true);
+    expect(board.at(-1)?.mentions).toEqual(['worker1']);
+  });
+
+  it.each([
+    ['topic', '[done] Topic finished'],
+    ['main', '`[done]` is how we finish'],
+    ['main', '```txt\n[done] example\n```'],
+    ['main', 'Explain the [done] marker'],
+  ])(
+    'keeps monitoring after a post in #%s reading %s',
+    async (channel, text) => {
+      const state = createInitialState();
+      state.active = true;
+      const board = [
+        { seq: 1, ts: 0, from: 'coordinator', channel, text, mentions: [] },
+      ];
+      const commitStallAlert = vi.fn<StallWatchdogHost['commitStallAlert']>(
+        async (evaluate) => {
+          expect(evaluate(state, board)?.targetAlias).toBe('coordinator');
+          return true;
+        },
+      );
+      const watchdog = new StallWatchdog(
+        DEFAULT_SWARM_CONFIG,
+        {
+          readSnapshot: async () => ({ state, board }),
+          isLeaderBusy: () => false,
+          listCoreMembers: async () => [],
+          commitStallAlert,
+        },
+        silentLog,
+      );
+      expect(
+        await watchdog.tick(DEFAULT_SWARM_CONFIG.stallIdleThresholdMs),
+      ).toBe(true);
+      expect(commitStallAlert).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     { from: 'coordinator', to: 'engineer', ask: 'topic', reply: 'main' },
@@ -571,7 +755,7 @@ describe('StallWatchdog', () => {
         alias: 'engineer',
         concreteName: 'swarm-engineer-1',
         addedBy: 'coordinator',
-        group: null,
+
         workspace: 'inherit',
         agentRuntime: 'm1',
         channels: ['main', 'topic'],
@@ -596,7 +780,17 @@ describe('StallWatchdog', () => {
           mentions: [],
         },
       ];
-      const commitStallAlert = vi.fn(async () => true);
+      const commitStallAlert = vi.fn<StallWatchdogHost['commitStallAlert']>(
+        async (evaluate) => {
+          expect(evaluate(state, board)).toMatchObject({
+            targetAlias: 'coordinator',
+            text: expect.stringContaining(
+              'needs to move the swarm forward or close the round',
+            ),
+          });
+          return true;
+        },
+      );
       const watchdog = new StallWatchdog(
         { ...DEFAULT_SWARM_CONFIG, stallIdleThresholdMs: 5_000 },
         {
@@ -609,8 +803,8 @@ describe('StallWatchdog', () => {
         },
         silentLog,
       );
-      expect(await watchdog.tick(20_000)).toBe(false);
-      expect(commitStallAlert).not.toHaveBeenCalled();
+      expect(await watchdog.tick(20_000)).toBe(true);
+      expect(commitStallAlert).toHaveBeenCalledOnce();
     },
   );
 
@@ -622,7 +816,7 @@ describe('StallWatchdog', () => {
       alias: 'closed-worker',
       concreteName: 'swarm-closed-1',
       addedBy: 'coordinator',
-      group: null,
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main'],
@@ -638,7 +832,7 @@ describe('StallWatchdog', () => {
       alias: 'live-worker',
       concreteName: 'swarm-live-1',
       addedBy: 'coordinator',
-      group: null,
+
       workspace: 'inherit',
       agentRuntime: 'm1',
       channels: ['main'],
@@ -699,7 +893,6 @@ describe('StallWatchdog', () => {
     expect(await watchdog.tick(20_000)).toBe(true);
     expect(alerts).toHaveLength(1);
     expect(alerts[0]!.targetAlias).toBe('live-worker');
-    expect(alerts[0]!.seq).toBe(1);
 
     // Worker posting `@coordinator [done]` is NOT a Swarm-done epoch boundary:
     // if coordinator stalls without responding, watchdog still alerts @coordinator.
@@ -716,7 +909,7 @@ describe('StallWatchdog', () => {
     expect(await watchdog.tick(60_000)).toBe(true);
     expect(alerts).toHaveLength(2);
     expect(alerts[1]!.targetAlias).toBe('coordinator');
-    expect(alerts[1]!.seq).toBe(3);
+    expect(alerts[1]!.text).toContain('#3');
 
     // Coordinator posts `[done]` (no @) -> watchdog goes dormant even though
     // round 1 posts remain unread by closed-worker / live-worker.
@@ -753,12 +946,13 @@ describe('StallWatchdog', () => {
     });
     state.coordinatorReadSeq['main'] = 7;
     state.members['live-worker']!.readSeq['main'] = 7;
-    expect(await watchdog.tick(150_000)).toBe(false);
-    expect(alerts).toHaveLength(2);
+    expect(await watchdog.tick(150_000)).toBe(true);
+    expect(alerts).toHaveLength(3);
+    expect(alerts[2]!.text).toContain('#7');
 
-    // If ALL workers are Core-closed, watchdog stays silent even on unread posts.
+    // The fallback targets the coordinator when a round has no remaining live workers.
     board.push({
-      seq: 8,
+      seq: 9,
       ts: 160_000,
       from: 'coordinator',
       channel: 'main',
@@ -769,8 +963,10 @@ describe('StallWatchdog', () => {
       { name: 'swarm-closed-1', busy: false, status: 'closed' },
       { name: 'swarm-live-1', busy: false, status: 'closed' },
     ];
-    expect(await watchdog.tick(200_000)).toBe(false);
-    expect(alerts).toHaveLength(2);
+    nextTs = 200_000;
+    expect(await watchdog.tick(200_000)).toBe(true);
+    expect(alerts).toHaveLength(4);
+    expect(alerts[3]!.targetAlias).toBe('coordinator');
 
     watchdog.stop();
   });
@@ -778,8 +974,9 @@ describe('StallWatchdog', () => {
 
 const coordinator = { role: 'coordinator', alias: 'coordinator' } as const;
 
-async function createActiveSwarm(
+async function createSwarm(
   onStart?: (swarm: TeamSwarm, member: SwarmMemberRecord) => Promise<void>,
+  activate = true,
 ) {
   const send = vi.fn<TeamPluginMembersPort['send']>(async () => ({
     status: 'submitted',
@@ -816,6 +1013,10 @@ async function createActiveSwarm(
     };
   });
 
+  const emit = vi.fn();
+  const close = vi.fn<TeamPluginMembersPort['close']>(async () => ({
+    worktree: { path: '/repo', branch: null, cleanupState: 'not-managed' },
+  }));
   const swarm = new TeamSwarm({
     dispatcherId: 'd1',
     team: {
@@ -831,33 +1032,190 @@ async function createActiveSwarm(
         runtimes: async () => [{ id: 'm1' }],
         spawn,
         send,
-        close: async () => ({
-          worktree: {
-            path: '/repo',
-            branch: null,
-            cleanupState: 'not-managed',
-          },
-        }),
+        close,
       },
     },
     stateDir: dir,
     skillsDir: dir,
     config: DEFAULT_SWARM_CONFIG,
     logger: silentLog,
-    emit: vi.fn(),
+    emit,
   });
-  await swarm.handleLeaderInput({
-    source: 'channel',
-    text: 'swarm it',
-    appendInstructions: [],
-    refreshLaunch: false,
-  });
-  return { swarm, spawn, send };
+  if (activate) {
+    await swarm.handleLeaderInput({
+      origin: 'channel',
+      source: 'channel',
+      text: 'swarm it',
+      appendInstructions: [],
+      refreshLaunch: false,
+    });
+  }
+  return { swarm, spawn, send, close, emit };
 }
 
 describe('Swarm coordinator', () => {
+  it.each([
+    ['member', false],
+    ['cron', false],
+    ['plugin', false],
+    ['channel', true],
+    ['dispatcher', true],
+  ] as const)(
+    'accepts activation only from authorized origins (%s)',
+    async (origin, active) => {
+      const { swarm } = await createSwarm(undefined, false);
+      const ctx: TeamLeaderInputContext = {
+        origin,
+        source: 'channel',
+        text: 'Please swarm it',
+        appendInstructions: [],
+        refreshLaunch: false,
+      };
+      await swarm.handleLeaderInput(ctx);
+      expect(ctx.refreshLaunch).toBe(active);
+      expect(await swarm.store.isPersistedActive()).toBe(active);
+    },
+  );
+
+  it('requires an explicit runtime for add and restricts worker schemas', async () => {
+    const { swarm, spawn } = await createSwarm();
+    const [tool] = buildSwarmMcpServer(swarm, coordinator).tools;
+    expect(tool!.descriptor.inputSchema).toMatchObject({
+      allOf: expect.arrayContaining([
+        expect.objectContaining({
+          then: expect.objectContaining({ required: ['agent_runtime'] }),
+        }),
+      ]),
+    });
+    const add = {
+      action: 'add',
+      name: 'parser',
+      brief: 'Implement the parser',
+    };
+    await expect(tool!.execute(add)).resolves.toMatchObject({
+      ok: false,
+      message: "missing required parameter 'agent_runtime'",
+    });
+    await expect(
+      tool!.execute({ ...add, agent_runtime: '   ' }),
+    ).resolves.toMatchObject({
+      ok: false,
+      message: 'agent_runtime must be a non-empty string',
+    });
+    await expect(
+      tool!.execute({ action: 'agent_runtimes' }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(spawn).not.toHaveBeenCalled();
+    const [workerTool] = buildSwarmMcpServer(swarm, {
+      role: 'worker',
+      alias: 'parser',
+      concreteName: 'member-parser',
+    }).tools;
+    const schema = workerTool!.descriptor.inputSchema;
+    for (const field of ['title', 'description', 'goal', 'tasks', 'threads']) {
+      expect(schema).not.toHaveProperty(`properties.${field}`);
+    }
+    expect(schema).toMatchObject({
+      properties: {
+        channel_op: { enum: ['list', 'subscribe', 'unsubscribe'] },
+        action: { enum: ['status', 'add', 'kill', 'channel'] },
+      },
+    });
+  });
+
+  it('writes and reads a complete replacement plan and emits only for writes', async () => {
+    const { swarm, emit } = await createSwarm();
+    const [tool] = buildSwarmMcpServer(swarm, coordinator).tools;
+    const plan = {
+      goal: { title: 'Ship REST API', line: 'Build it and verify it' },
+      tasks: { parser: 'Implement the parser' },
+      threads: [
+        {
+          id: 'api',
+          title: 'API endpoints',
+          goal: 'Return JSON',
+          tasks: ['parser'],
+        },
+      ],
+    };
+    const written = await tool!.execute({ action: 'plan', ...plan });
+    expect(written).toMatchObject({
+      ok: true,
+      structured: { ...plan, version: 1, updatedAt: expect.any(Number) },
+    });
+    expect(emit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'plan.updated',
+        plan: expect.objectContaining(plan),
+      }),
+    );
+    await expect(tool!.execute({ action: 'plan' })).resolves.toEqual(written);
+    await expect(
+      tool!.execute({ action: 'plan', tasks: ['legacy'] }),
+    ).resolves.toMatchObject({ ok: false });
+    await expect(
+      tool!.execute({
+        action: 'plan',
+        threads: [{ id: 't', title: 'Old', tasks: [], channel: 'old' }],
+      }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(emit).toHaveBeenCalledTimes(1);
+    await expect(
+      tool!.execute({ action: 'plan', goal: null }),
+    ).resolves.toMatchObject({
+      ok: true,
+      structured: { goal: null, tasks: {}, threads: [] },
+    });
+    expect(emit).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes and rolls back an ambiguous launch without accepted worker tools', async () => {
+    const { swarm, spawn, close, emit } = await createSwarm();
+    const launch = spawn.getMockImplementation()!;
+    spawn.mockImplementationOnce(async (input) => {
+      const result = await launch(input);
+      await swarm.handleTeammateTools(
+        {
+          instructions: [],
+          skillSources: [],
+          mcpServers: [],
+          suppressDefaultMemberChannel: false,
+        },
+        result.member.name,
+      );
+      return { ...result, status: 'ambiguous' };
+    });
+    const input = {
+      name: 'parser',
+      brief: 'Implement parser',
+      agentRuntime: 'm1',
+    };
+    await expect(swarm.addWorkers(coordinator, input)).rejects.toThrow(
+      /ambiguous.*tools were not accepted/,
+    );
+    expect(close).toHaveBeenCalledWith(
+      'swarm-parser-concrete',
+      expect.any(String),
+    );
+    expect(swarm.store.currentState().members['parser']).toBeUndefined();
+    await expect(swarm.addWorkers(coordinator, input)).resolves.toMatchObject({
+      added: [{ alias: 'parser' }],
+    });
+    await swarm.killWorkers(coordinator, 'parser');
+    await expect(swarm.killWorkers(coordinator, 'parser')).resolves.toEqual({
+      killed: [],
+      worktrees: [],
+    });
+    expect(
+      emit.mock.calls.filter(
+        ([event]) => event.kind === 'member.updated' && event.killed,
+      ),
+    ).toHaveLength(1);
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
   it('publishes the sharded assignment before replies and retains successful shards after a spawn fails', async () => {
-    const { swarm, spawn, send } = await createActiveSwarm(
+    const { swarm, spawn, send } = await createSwarm(
       async (instance, member) => {
         if (member.alias === 'parser-1') {
           await instance.postMessage(
@@ -891,6 +1249,7 @@ describe('Swarm coordinator', () => {
       action: 'add',
       name: 'parser',
       brief: 'Implement the parser',
+      agent_runtime: 'm1',
       channels: ['lexer'],
       tasks: ['Tokens', 'Expressions', 'Diagnostics'],
     });
@@ -920,7 +1279,7 @@ describe('Swarm coordinator', () => {
   });
 
   it('rejects an unknown requested runtime before publishing or starting any worker', async () => {
-    const { swarm, spawn } = await createActiveSwarm();
+    const { swarm, spawn } = await createSwarm();
     await expect(
       swarm.addWorkers(coordinator, {
         name: 'parser',
@@ -930,19 +1289,147 @@ describe('Swarm coordinator', () => {
         agentRuntime: 'misspelled',
       }),
     ).rejects.toThrow(
-      "unknown agent_runtime 'misspelled'. Available agent_runtimes: m1",
+      "unknown agent_runtime 'misspelled'. Available runtimes: m1",
     );
     expect(spawn).not.toHaveBeenCalled();
     expect(swarm.store.currentBoard()).toEqual([]);
     expect(swarm.store.currentState().members).toEqual({});
   });
 
+  it('pushes unread channel posts in order and leaves gaps for explicit recovery', async () => {
+    const { swarm, send } = await createSwarm();
+    await swarm.addWorkers(coordinator, {
+      name: 'reader',
+      brief: 'Read the board',
+      agentRuntime: 'm1',
+    });
+    const worker = {
+      role: 'worker',
+      alias: 'reader',
+      concreteName: swarm.store.currentState().members['reader']!.concreteName,
+    } as const;
+    const readSeq = () =>
+      swarm.store.currentState().members['reader']!.readSeq['main'];
+    const note = await swarm.postMessage(coordinator, {
+      text: 'Interim context',
+    });
+    const wake = await swarm.postMessage(coordinator, {
+      text: '@reader Next step',
+    });
+    const noteSeq = note['seq'];
+    const wakeSeq = wake['seq'] as number;
+    expect(send.mock.calls.at(-1)?.[1].text).toMatch(
+      new RegExp(
+        `#${noteSeq} .*\\nInterim context\\n\\n\\[swarm\\] #${wakeSeq} .*\\n@reader Next step`,
+      ),
+    );
+    expect(readSeq()).toBe(wakeSeq);
+
+    const oversized = await swarm.postMessage(coordinator, {
+      text: '@reader ' + 'x'.repeat(4_100),
+    });
+    const later = await swarm.postMessage(coordinator, {
+      text: '@reader Another step',
+    });
+    expect(send.mock.calls.at(-1)?.[1].text).toContain(
+      `Call read_board(since=${wakeSeq}, channel="main")`,
+    );
+    expect(send.mock.calls.at(-1)?.[1].text.length).toBeLessThanOrEqual(4_000);
+    expect(readSeq()).toBe(wakeSeq);
+
+    const own = await swarm.postMessage(worker, { text: 'I am here' });
+    const helper = await swarm.addWorkers(worker, {
+      name: 'helper',
+      brief: 'Check the board',
+      agentRuntime: 'm1',
+    });
+    expect(readSeq()).toBe(wakeSeq);
+    await swarm.readBoard(worker, { limit: 1 });
+    expect(readSeq()).toBe(wakeSeq);
+    await swarm.readBoard(worker, { since: wakeSeq, limit: 1 });
+    expect(readSeq()).toBe(oversized['seq']);
+    await swarm.readBoard(worker, { seqs: [own['seq'] as number] });
+    expect(readSeq()).toBe(oversized['seq']);
+    await swarm.readBoard(worker, {
+      seqs: [
+        later['seq'] as number,
+        own['seq'] as number,
+        helper['board_seq'] as number,
+      ],
+    });
+    expect(readSeq()).toBe(helper['board_seq']);
+    await swarm.readBoard(worker, { seqs: [wakeSeq] });
+    expect(readSeq()).toBe(helper['board_seq']);
+
+    const coordinatorCursor =
+      swarm.store.currentState().coordinatorReadSeq['main'];
+    const firstChunk = 'x'.repeat(2_000);
+    const secondChunk = '@reader ' + 'y'.repeat(2_050);
+    await swarm.postMessage(coordinator, { text: firstChunk });
+    await swarm.postMessage(coordinator, { text: secondChunk });
+    const boundedWake = send.mock.calls.at(-1)?.[1].text;
+    expect(boundedWake).toContain(secondChunk);
+    expect(boundedWake).not.toContain(firstChunk);
+    expect(boundedWake).toContain(
+      `Call read_board(since=${helper['board_seq']}, channel="main")`,
+    );
+    expect(readSeq()).toBe(helper['board_seq']);
+    expect(swarm.store.currentState().coordinatorReadSeq['main']).toBe(
+      coordinatorCursor,
+    );
+  });
+
+  it('pushes only the current cross-channel mention and leaves older mentions available to read', async () => {
+    const { swarm, send } = await createSwarm();
+    await swarm.manageChannel(coordinator, { op: 'create', channel: 'topic' });
+    await swarm.addWorkers(coordinator, {
+      name: 'reader',
+      brief: 'Read the board',
+      agentRuntime: 'm1',
+    });
+    const member = swarm.store.currentState().members['reader']!;
+    const worker = {
+      role: 'worker',
+      alias: 'reader',
+      concreteName: member.concreteName,
+    } as const;
+    const first = '@reader ' + 'x'.repeat(2_500);
+    const second = '@reader ' + 'y'.repeat(2_500);
+    await swarm.postMessage(coordinator, { channel: 'topic', text: first });
+    expect((await swarm.readBoard(worker, {})).structured['messages']).toEqual(
+      expect.arrayContaining([expect.objectContaining({ text: first })]),
+    );
+    await swarm.postMessage(coordinator, { channel: 'topic', text: second });
+    const latest = send.mock.calls.at(-1)?.[1].text;
+    expect(latest).toContain(second);
+    expect(latest).not.toContain(first);
+    expect(latest).not.toContain('read_board');
+
+    const long = await swarm.postMessage(coordinator, {
+      channel: 'topic',
+      text: '@reader ' + 'z'.repeat(4_100),
+    });
+    expect(send.mock.calls.at(-1)?.[1].text).toContain(
+      `Call read_board(seqs=[${long['seq']}])`,
+    );
+    expect((await swarm.readBoard(worker, {})).structured['messages']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: first }),
+        expect.objectContaining({ text: second }),
+      ]),
+    );
+    expect(
+      swarm.store.currentState().members['reader']!.readSeq,
+    ).not.toHaveProperty('topic');
+  });
+
   it('resets the cursor to the current head on subscribe and resubscribe', async () => {
-    const { swarm } = await createActiveSwarm();
+    const { swarm } = await createSwarm();
     await swarm.manageChannel(coordinator, { op: 'create', channel: 'topic' });
     await swarm.addWorkers(coordinator, {
       name: 'reviewer',
       brief: 'Review later',
+      agentRuntime: 'm1',
     });
     const first = await swarm.postMessage(coordinator, {
       channel: 'topic',
@@ -953,8 +1440,9 @@ describe('Swarm coordinator', () => {
       member: 'reviewer',
       channel: 'topic',
     });
-    const member = swarm.store.currentState().members['reviewer']!;
-    expect(member.readSeq['topic']).toBe(first['seq']);
+    const cursors = () =>
+      swarm.store.currentState().members['reviewer']!.readSeq;
+    expect(cursors()['topic']).toBe(first['seq']);
     await swarm.manageChannel(coordinator, {
       op: 'unsubscribe',
       member: 'reviewer',
@@ -969,12 +1457,12 @@ describe('Swarm coordinator', () => {
       member: 'reviewer',
       channel: 'topic',
     });
-    expect(member.readSeq['topic']).toBe(second['seq']);
-    expect(member.readSeq['main']).toBe(1);
+    expect(cursors()['topic']).toBe(second['seq']);
+    expect(cursors()['main']).toBe(1);
   });
 
   it('skips archived default topics when posting, inheriting helper channels, and rebuilding worker tools', async () => {
-    const { swarm } = await createActiveSwarm();
+    const { swarm } = await createSwarm();
     for (const channel of ['earlier', 'current']) {
       await swarm.manageChannel(coordinator, { op: 'create', channel });
     }
@@ -982,6 +1470,7 @@ describe('Swarm coordinator', () => {
       name: 'parser',
       brief: 'Implement the parser',
       channels: ['earlier', 'current'],
+      agentRuntime: 'm1',
     });
     const worker = {
       role: 'worker',
@@ -1000,12 +1489,19 @@ describe('Swarm coordinator', () => {
     };
     await swarm.handleTeammateTools(draft, worker.concreteName);
     expect(draft.instructions[0]).toContain('default post channel: #current');
+    expect(draft.instructions[0]).toContain('Your `agent_runtime` is "m1"');
+    expect(draft.instructions[0]).toContain('you must `kill` any helpers');
+    expect(draft.skillSources).toEqual([]);
     draft.onAccepted?.();
     await expect(
       swarm.postMessage(worker, { text: 'Working here now' }),
     ).resolves.toMatchObject({ channel: 'current' });
     await expect(
-      swarm.addWorkers(worker, { name: 'reviewer', brief: 'Review it' }),
+      swarm.addWorkers(worker, {
+        name: 'reviewer',
+        brief: 'Review it',
+        agentRuntime: 'm1',
+      }),
     ).resolves.toMatchObject({
       added: [{ alias: 'reviewer', channels: ['main', 'current'] }],
     });
@@ -1111,7 +1607,8 @@ describe('plugin config validation', () => {
 
       // handleLeaderInput ONLY persists active=true & sets refreshLaunch=true:
       // never pushes appendInstructions and never starts watchdog prematurely.
-      const inputCtx = {
+      const inputCtx: TeamLeaderInputContext = {
+        origin: 'channel',
         source: 'channel',
         text: 'please swarm it',
         appendInstructions: [] as string[],
@@ -1142,7 +1639,8 @@ describe('plugin config validation', () => {
       expect(startSpy).toHaveBeenCalledTimes(1);
 
       // Subsequent "swarm it" after acceptance does not request another refresh.
-      const secondInput = {
+      const secondInput: TeamLeaderInputContext = {
+        origin: 'channel',
         source: 'channel',
         text: 'swarm it again',
         appendInstructions: [] as string[],
@@ -1155,7 +1653,7 @@ describe('plugin config validation', () => {
       // Add a 2-worker group `coder` -> startup announcement cursor advances past brief.
       const added = await swarm.addWorkers(
         { role: 'coordinator', alias: 'coordinator' },
-        { name: 'coder', brief: 'Work on slices', n: 2 },
+        { name: 'coder', brief: 'Work on slices', n: 2, agentRuntime: 'm1' },
       );
       const announceSeq = added['board_seq'] as number;
       expect(
@@ -1170,7 +1668,11 @@ describe('plugin config validation', () => {
       await expect(
         swarm.addWorkers(
           { role: 'coordinator', alias: 'coordinator' },
-          { name: 'coder', brief: 'Collide with existing group' },
+          {
+            name: 'coder',
+            brief: 'Collide with existing group',
+            agentRuntime: 'm1',
+          },
         ),
       ).rejects.toThrow(/already exists/);
 
@@ -1217,12 +1719,12 @@ describe('plugin config validation', () => {
         swarm.store.currentState().members['coder-1']!.concreteName;
       const toCoord = await swarm.postMessage(
         { role: 'worker', alias: 'coder-1', concreteName: coder1Concrete },
-        { text: '@coordinator [done] ready for review' },
+        { text: '@all [done] ready for review' },
       );
       const coordSeq = toCoord['seq'] as number;
       expect(leaderDelivered.at(-1)).toMatch(
         new RegExp(
-          `^\\[swarm\\] #${coordSeq} \\(#main\\) @coder-1 \\(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\)\\n@coordinator \\[done\\] ready for review$`,
+          `^\\[swarm\\] #${coordSeq} \\(#main\\) @coder-1 \\(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\)\\n@all \\[done\\] ready for review$`,
         ),
       );
       expect(swarm.store.currentState().coordinatorReadSeq['main']).toBe(
@@ -1266,6 +1768,29 @@ describe('plugin config validation', () => {
         /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
       );
 
+      expect(
+        swarm.store.currentState().members['coder-2']!.readSeq,
+      ).not.toHaveProperty('backend');
+      const crossPost = await swarm.postMessage(coordinator, {
+        channel: 'backend',
+        text: '@coder-2 Review the area update',
+      });
+      expect(crossPost['woke']).toEqual(['coder-2']);
+      const coder2 = {
+        role: 'worker',
+        alias: 'coder-2',
+        concreteName: coder2Concrete,
+      } as const;
+      expect(
+        (await swarm.readBoard(coder2, {})).structured['messages'],
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ seq: crossPost['seq'] }),
+        ]),
+      );
+      await swarm.readBoard(coder2, { seqs: [crossPost['seq'] as number] });
+      const backendHead = crossPost['seq'] as number;
+
       const coder2AllView = await swarm.readBoard(
         { role: 'worker', alias: 'coder-2', concreteName: coder2Concrete },
         { channel: '*' },
@@ -1275,13 +1800,17 @@ describe('plugin config validation', () => {
       }>;
       expect(allMsgs.some((m) => m.seq === backendSeq)).toBe(true);
 
+      expect(
+        swarm.store.currentState().members['coder-2']!.readSeq,
+      ).not.toHaveProperty('backend');
+
       // read_board(status=true) returns AGY Markdown table + structured { head, members }.
       const statusBoard = await swarm.readBoard(
         { role: 'coordinator', alias: 'coordinator' },
         { status: true },
       );
-      expect(statusBoard.structured['head']).toBe(backendSeq);
-      expect(statusBoard.text).toContain(`head: #${backendSeq}\n`);
+      expect(statusBoard.structured['head']).toBe(backendHead);
+      expect(statusBoard.text).toContain(`head: #${backendHead}\n`);
       expect(statusBoard.text).toContain(
         '| member | state | read | last post | channels |',
       );
@@ -1290,7 +1819,7 @@ describe('plugin config validation', () => {
 
       // swarm(action="status") returns coordinator + worker rows with AGY fields.
       const statusPayload = await swarm.status(coordinator);
-      expect(statusPayload['head']).toBe(backendSeq);
+      expect(statusPayload['head']).toBe(backendHead);
       const rows = statusPayload['members'] as Array<{
         name: string;
         role: string;

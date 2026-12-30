@@ -127,7 +127,7 @@ export class TurnTracker {
   /**
    * Wait until every in-flight provider admission has resolved and every
    * accepted turn has settled, or return `false` immediately if `signal`
-   * aborts (e.g., host stop or entity close).
+   * aborts (e.g., an interrupt cancels a queued launch refresh).
    */
   async waitIdle(signal?: AbortSignal): Promise<boolean> {
     while (true) {
@@ -267,22 +267,26 @@ export class LaunchRefreshGate {
 
   async runRefresh(deps: {
     readonly turns: TurnTracker;
-    readonly signal: () => AbortSignal;
+    readonly signal: AbortSignal;
     readonly isActive: () => boolean;
     readonly performSwap: () => Promise<boolean>;
   }): Promise<(() => void) | null> {
+    const canRefresh = () => !deps.signal.aborted && deps.isActive();
     while (true) {
-      const idle = await deps.turns.waitIdle(deps.signal());
-      if (!idle || !deps.isActive()) return null;
+      const idle = await deps.turns.waitIdle(deps.signal);
+      if (!idle || !canRefresh()) return null;
       if (this.swap !== null) {
-        await this.swap.catch(() => undefined);
+        await raceWithAbort(
+          this.swap.catch(() => undefined),
+          deps.signal,
+        );
         continue;
       }
       const task = (async (): Promise<LaunchSwapOutcome> => {
-        await this.preSubmit.drain();
-        if (!deps.isActive()) return 'stopped';
+        await raceWithAbort(this.preSubmit.drain(), deps.signal);
+        if (!canRefresh()) return 'stopped';
         if (deps.turns.hasUnsettled()) return 'retry';
-        if (!(await deps.performSwap()) || !deps.isActive()) return 'stopped';
+        if (!(await deps.performSwap()) || !canRefresh()) return 'stopped';
         // Reserve pre-submit ownership synchronously BEFORE clearing `swap`
         // so another refresh cannot race ahead of this submission.
         return this.preSubmit.enter();
@@ -293,7 +297,7 @@ export class LaunchRefreshGate {
       const outcome = await task;
       if (outcome === 'retry') continue;
       if (outcome === 'stopped') return null;
-      if (!deps.isActive()) {
+      if (!canRefresh()) {
         outcome();
         return null;
       }

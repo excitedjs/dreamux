@@ -243,12 +243,14 @@ export interface TeamPluginMemberSpawnInput {
 /** One message delivered to a Team member or TeamLeader through a plugin Team port. */
 export interface TeamPluginMessageInput {
   readonly text: string;
-  readonly intent?: string;
   readonly attrs?: Readonly<Record<string, string>>;
-  readonly reminder?: string;
   readonly sourceId?: string;
+}
+
+/** One message delivered through the Team member port. */
+export interface TeamPluginMemberMessageInput extends TeamPluginMessageInput {
   /**
-   * For `members.send`: when `true`, only delivers to a non-closed member
+   * When `true`, only delivers to a non-closed member
    * (returns `{ status: 'stopped' }` instead of waking a closed record).
    */
   readonly activeOnly?: boolean;
@@ -263,16 +265,21 @@ export interface TeamPluginMembersPort {
   ): Promise<TeamPluginMemberSpawnResult>;
   send(
     name: string,
-    input: TeamPluginMessageInput,
+    input: TeamPluginMemberMessageInput,
   ): Promise<TeamPluginSubmissionResult>;
   close(name: string, note: string): Promise<TeamPluginMemberCloseResult>;
 }
+
+export type TeamLeaderInputOrigin =
+  'channel' | 'dispatcher' | 'member' | 'cron' | 'plugin';
 
 /**
  * Inbound turn context handed to `team.hooks.leaderInput` before the turn is
  * submitted to the TeamLeader runtime.
  */
 export interface TeamLeaderInputContext {
+  /** The Core entry point that submitted this input. */
+  readonly origin: TeamLeaderInputOrigin;
   readonly source: string;
   readonly text: string;
   /** Additional standing instructions appended to this turn's reminder. */
@@ -317,8 +324,7 @@ export interface Team {
   readonly hooks: Readonly<{
     /**
      * Runs each time this Team's TeamLeader Agent is constructed (or refreshed
-     * via `leaderInput`'s `refreshLaunch`), including when a failed creation
-     * adopts the already-persisted leader to close it.
+     * via `leaderInput`'s `refreshLaunch`).
      */
     leaderLaunch: AsyncSeriesHook<[TeamLeaderLaunchDraft]>;
     /**

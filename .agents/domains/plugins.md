@@ -90,11 +90,24 @@ Semantics that follow from the sites:
   and wired through `service/mcp/plugin-delegates.ts` into `McpLeaseRegistry`),
   and an optional `onAccepted` callback invoked only when that tap's draft
   actually passes validation and merges.
+- `TeamLeaderInputContext.origin` is assigned by the Core entry point:
+  `channel` for Channel Commands, `dispatcher` for Dispatcher MCP and admin
+  Commands, `member` for a TeamMate messaging its TeamLeader, `cron` for a
+  Team scheduled fire, and `plugin` for `Team.submitLeader`. `source` and
+  message attributes still describe model-facing submission provenance.
+  A session-preserving refresh waits for idle and serializes the runtime
+  swap. Interrupting the leader while a refresh submission waits for idle
+  or teardown settles that submission as `stopped`. If launch composition
+  has begun, its accepted contributions are installed for the next runtime
+  start. The canceled submission does not start that runtime.
 - `Team` also exposes a controlled plugin orchestration surface: `members`
   (`list` with authoritative Core `busy`, `runtimes`, `spawn` with `onCreated`,
   `send` with `activeOnly`, `close(name, note)`), `leaderBusy()`,
   `submitLeader()`, and `closed: Promise<unknown>` (which resolves once
   dissolve/abandonment teardown finishes).
+- `TeamPluginMessageInput` carries `text`, optional `attrs`, and optional
+  `sourceId`. Only `members.send` takes `TeamPluginMemberMessageInput`,
+  which adds optional `activeOnly` to keep a closed member dormant.
 - `dispatcher.hooks.team` fires before the Team record is written. When the
   name is taken, the caller discards that object and retries with another
   name. The contract therefore says a `team` tap only taps the Team's own

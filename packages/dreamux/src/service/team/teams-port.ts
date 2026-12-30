@@ -1,6 +1,7 @@
 import type {
   AgentRuntimeInterruptOutcome,
   TeamCreateCommand,
+  TeamLeaderInputOrigin,
   TeamSummary,
 } from '@excitedjs/dreamux-types';
 
@@ -31,11 +32,17 @@ import type {
  * whether a Core-side initiator is waiting, never the dispatcher Agent itself,
  * so querying the completion owner stays inside the port's own
  * implementation.
+ *
+ * Adapters supply the trusted leader input origin outside the wire payload.
+ * Direct Core submissions default to Dispatcher origin.
  */
 export interface TeamsPort {
   submitToLeader(
     teamId: string,
-    input: TeammateSubmitInput & { deliverCompletionToDispatcher: boolean },
+    input: TeammateSubmitInput & {
+      deliverCompletionToDispatcher: boolean;
+      origin?: TeamLeaderInputOrigin;
+    },
   ): Promise<TurnAdmission>;
   interruptLeader(teamId: string): Promise<AgentRuntimeInterruptOutcome>;
   dissolve(
@@ -61,6 +68,7 @@ export interface TeamsPort {
      * validated from its own input.
      */
     command: TeamCreateCommand;
+    initialInputOrigin?: TeamLeaderInputOrigin;
     deliverCompletionToDispatcher: boolean;
     /** Standing note for the leader's initial prompt, chosen by the caller boundary. */
     reminder?: string;

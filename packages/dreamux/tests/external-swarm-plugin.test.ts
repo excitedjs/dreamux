@@ -13,6 +13,8 @@ import { promisify } from 'node:util';
 
 import createSwarmPlugin, {
   type SwarmEvent,
+  type SwarmPlanGoal,
+  type SwarmPluginConfig,
   type SwarmPluginApi,
 } from '@excitedjs/dreamux-plugin-swarm';
 import type {
@@ -21,12 +23,18 @@ import type {
   TeamCreateCommand,
 } from '@excitedjs/dreamux-types';
 import { HookMap, SyncHook } from 'tapable';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { CoreCommands } from '../src/command/registry.js';
 import { DREAMUX_MCP_LEASE_ENV } from '../src/mcp/launch.js';
+import { teamCommands } from '../src/service/team/commands.js';
+import { createTeamMcpDelegate } from '../src/service/team/mcp.js';
 import { teamCreatePayloadHash } from '../src/service/team/create-request.js';
-import { ControlledRuntimeProvider } from './helpers/controlled-runtime-provider.js';
-import { dispatcherFixture } from './helpers/real-dispatcher.js';
+import {
+  ControlledRuntimeProvider,
+  deferred,
+} from './helpers/controlled-runtime-provider.js';
+import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -71,6 +79,34 @@ async function exists(path: string): Promise<boolean> {
     () => true,
     () => false,
   );
+}
+
+type Fixture = Awaited<ReturnType<typeof dispatcherFixture>>;
+
+function mountSwarm(
+  dispatcher: Fixture['host'],
+  log: Fixture['log'],
+  stateDir: string,
+  config: Partial<SwarmPluginConfig>,
+) {
+  const plugin = createSwarmPlugin();
+  const events: SwarmEvent[] = [];
+  (plugin.api as SwarmPluginApi).subscribe((event) => events.push(event));
+  const dispatcherHook = new SyncHook<[Fixture['host']]>(['dispatcher']);
+  plugin.server?.({
+    config: plugin.config?.read(config),
+    logger: log,
+    stateDir,
+    hooks: {
+      dispatcher:
+        dispatcherHook as unknown as ServerHost['hooks']['dispatcher'],
+      plugin: new HookMap(
+        () => new SyncHook<[unknown]>(['api']),
+      ) as unknown as ServerHost['hooks']['plugin'],
+    },
+  });
+  dispatcherHook.call(dispatcher);
+  return events;
 }
 
 describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
@@ -146,12 +182,22 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     leaderGen1.submissions[0]!.complete('Repo inspected.');
 
     // 2. Inbound user turn with `swarm it` triggers dynamic refresh preserving session_id!
-    const swarmTurn = await fixture.teams.submitToLeader(created.team_name, {
-      source: 'channel',
-      text: 'Looks good, swarm it and parallelize the backend and frontend!',
-      deliverCompletionToDispatcher: false,
-    });
-    expect(swarmTurn.status).toBe('submitted');
+    const commands = new CoreCommands(
+      teamCommands({ addressedDispatcher: () => fixture.host }),
+    );
+    const swarmTurn = await commands.invoke(
+      {
+        source: 'channel',
+        dispatcher_id: fixture.host.id,
+        channel_id: 'channel-test',
+      },
+      'team.submit',
+      {
+        team_name: created.team_name,
+        text: 'Looks good, swarm it and parallelize the backend and frontend!',
+      },
+    );
+    expect(swarmTurn).toMatchObject({ status: 'submitted' });
     expect(leaderGen1.stopCount).toBe(1);
     expect(provider.runtimes).toHaveLength(2);
 
@@ -179,7 +225,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       return res;
     };
 
-    // 3. Coordinator sets title, lists agent_runtimes, creates topic channel `#backend`, updates plan.
+    // 3. Coordinator sets title, discovers runtimes, creates topic channel `#backend`, updates plan.
     const titleRes = await callTool(leaderSwarmToken!, 'swarm', {
       action: 'title',
       title: 'Parallelize full-stack feature',
@@ -189,18 +235,35 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       structured: { title: 'Parallelize full-stack feature' },
     });
 
-    const runtimesRes = await callTool(leaderSwarmToken!, 'swarm', {
-      action: 'agent_runtimes',
+    const teammateToken = findLeaseToken(
+      leaderGen2.context.mcpServers,
+      'teammate',
+    )!;
+    const runtimesRes = await callTool(teammateToken, 'get_capabilities', {});
+    expect(runtimesRes).toMatchObject({
+      ok: true,
+      structured: {
+        agent_runtimes: expect.arrayContaining([
+          expect.objectContaining({ id: 'controlled' }),
+          expect.objectContaining({ id: 'alt-model' }),
+        ]),
+      },
     });
-    expect(runtimesRes.ok).toBe(true);
-    if (runtimesRes.ok) {
-      const agentRuntimes = (
-        runtimesRes.structured as { agent_runtimes: Array<{ id: string }> }
-      ).agent_runtimes;
-      expect(agentRuntimes.map((rt) => rt.id)).toEqual(
-        expect.arrayContaining(['controlled', 'alt-model']),
-      );
-    }
+    expect(
+      await callTool(leaderSwarmToken!, 'swarm', {
+        action: 'agent_runtimes',
+      }),
+    ).toMatchObject({ ok: false });
+    expect(
+      await callTool(leaderSwarmToken!, 'swarm', {
+        action: 'add',
+        name: 'invalid',
+        brief: 'No runtime',
+      }),
+    ).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('agent_runtime'),
+    });
 
     const chRes = await callTool(leaderSwarmToken!, 'swarm', {
       action: 'channel',
@@ -210,23 +273,28 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     });
     expect(chRes.ok).toBe(true);
 
+    const plan = {
+      goal: { title: 'Deliver backend and frontend', line: 'Verify together' },
+      tasks: { 'coder-1': 'Build REST API', 'coder-2': 'Build CLI client' },
+      threads: [
+        {
+          id: 'api',
+          title: 'Ship API and client',
+          tasks: ['coder-1', 'coder-2'],
+        },
+      ],
+    };
     const planRes = await callTool(leaderSwarmToken!, 'swarm', {
       action: 'plan',
-      plan_op: 'set_goal',
-      goal: 'Deliver backend + frontend cleanly',
+      ...plan,
     });
-    expect(planRes.ok).toBe(true);
-    const taskRes = await callTool(leaderSwarmToken!, 'swarm', {
-      action: 'plan',
-      plan_op: 'upsert_task',
-      task: {
-        id: 'api',
-        title: 'Build API endpoints',
-        owner: 'coder-1',
-        status: 'in_progress',
-      },
+    expect(planRes).toMatchObject({
+      ok: true,
+      structured: { ...plan, version: 1, updatedAt: expect.any(Number) },
     });
-    expect(taskRes.ok).toBe(true);
+    expect(
+      await callTool(leaderSwarmToken!, 'swarm', { action: 'plan' }),
+    ).toEqual(planRes);
 
     // 4. Spawn sharded workers with `workspace: 'share'` (real PR #524 managed git worktree!).
     const addRes = await callTool(leaderSwarmToken!, 'swarm', {
@@ -272,6 +340,14 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     expect(coder2Runtime.context.mcpServers.map((s) => s.name)).toEqual([
       'swarm',
     ]);
+    expect(
+      coder1Runtime.context.skillSources.some(
+        (skill) => skill.name === 'swarm',
+      ),
+    ).toBe(false);
+    expect(coder1Runtime.context.systemPrompt?.append?.join(' ')).toContain(
+      'Your `agent_runtime` is "alt-model"',
+    );
     const coder1Token = findLeaseToken(
       coder1Runtime.context.mcpServers,
       'swarm',
@@ -407,10 +483,38 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     );
     coder2Runtime.submissions.at(-1)!.complete('Schema noted.');
 
+    expect(await callTool(coder2Token, 'read_board', {})).toMatchObject({
+      ok: true,
+      structured: {
+        messages: expect.arrayContaining([
+          expect.objectContaining({
+            text: '@coder-2 please match the schema in #2',
+            channel: 'backend',
+          }),
+        ]),
+      },
+    });
+
+    expect(
+      await callTool(coder1Token, 'post_message', {
+        channel: 'backend',
+        text: '@coder-2 Please review the final schema',
+      }),
+    ).toMatchObject({ ok: true, structured: { woke: ['coder-2'] } });
+    expect(coder2Runtime.inputs.at(-1)).toContain(
+      'Please review the final schema',
+    );
+    expect(coder2Runtime.inputs.at(-1)).not.toContain(
+      'please match the schema in #2',
+    );
+    expect(coder2Runtime.inputs.at(-1)).not.toContain('read_board');
+    coder2Runtime.submissions.at(-1)!.complete('Final schema reviewed.');
+
     const helperRes = await callTool(coder1Token, 'swarm', {
       action: 'add',
       name: 'lint',
       brief: 'Run linter checks',
+      agent_runtime: 'alt-model',
     });
     expect(helperRes.ok).toBe(true);
     const helperRuntime = provider.runtimes[4]!;
@@ -465,7 +569,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     if (statusRes.ok) {
       const payload = statusRes.structured as {
         head: number;
-        plan: { goal: string | null };
+        plan: { goal: SwarmPlanGoal | null };
         members: Array<{
           name: string;
           role: string;
@@ -475,7 +579,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
         }>;
       };
       expect(payload.head).toBeGreaterThan(0);
-      expect(payload.plan.goal).toBe('Deliver backend + frontend cleanly');
+      expect(payload.plan.goal).toEqual(plan.goal);
       const coord = payload.members.find((m) => m.name === 'coordinator');
       expect(coord?.role).toBe('coordinator');
       const c1 = payload.members.find((m) => m.name === 'coder-1');
@@ -531,6 +635,14 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     });
     expect(await readFile(draftPath, 'utf8')).toBe('Uncommitted work');
 
+    await expect(
+      fixture.teams.dissolve(created.team_name, {
+        note: 'Keep dirty work',
+        force: false,
+      }),
+    ).rejects.toMatchObject({ code: 'TEAM_DISSOLVE_BLOCKED' });
+    expect(await readFile(draftPath, 'utf8')).toBe('Uncommitted work');
+
     // 9. Dissolving the Team stops everything and cleans up ALL `workspace: 'share'` managed worktrees!
     const dissolve = await fixture.teams.dissolve(created.team_name, {
       note: 'Swarm finished',
@@ -553,6 +665,253 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     }
     await mkdir(join(stateDir, 'checked'), { recursive: true });
   }, 20_000);
+
+  it('keeps accepted Swarm launch options when the first activation turn is interrupted during runtime teardown', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-interrupt-'));
+    tempDirs.push(stateDir);
+    const stopBarrier = deferred<void>();
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({
+      publishReady: true,
+      sessionId: 'leader-swarm-interrupt',
+      stopBarrier: stopBarrier.promise,
+    });
+    provider.planNext({ continuity: 'resumed', publishReady: true });
+    const fixture = await dispatcherFixture({ provider });
+    fixture.releases.push(() => stopBarrier.resolve());
+    mountSwarm(fixture.host, fixture.log, stateDir, {
+      stallCheckIntervalMs: 60_000,
+    });
+    await fixture.host.start();
+
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('interrupt-swarm', 'Initial turn'),
+    );
+    const leader = provider.runtimes[0]!;
+    expect(findLeaseToken(leader.context.mcpServers, 'swarm')).toBeNull();
+    leader.submissions[0]!.complete('Ready');
+
+    const submit = (text: string) =>
+      fixture.teams.submitToLeader(created.team_name, {
+        origin: 'channel',
+        source: 'channel',
+        text,
+        deliverCompletionToDispatcher: false,
+      });
+    const canceled = submit('First request to swarm it');
+    await leader.stopStarted.promise;
+    const interrupted = fixture.teams.interruptLeader(created.team_name);
+    stopBarrier.resolve();
+    await interrupted;
+    await expect(canceled).resolves.toEqual({ status: 'stopped' });
+    expect(provider.runtimes).toHaveLength(1);
+    expect(leader.inputs).toHaveLength(1);
+
+    await expect(submit('Check current tools')).resolves.toMatchObject({
+      status: 'submitted',
+    });
+    const resumed = provider.runtimes[1]!;
+    expect(resumed.context.identity.sessionId).toBe('leader-swarm-interrupt');
+    expect(
+      resumed.context.skillSources.some((skill) => skill.name === 'swarm'),
+    ).toBe(true);
+    const token = findLeaseToken(resumed.context.mcpServers, 'swarm')!;
+    expect(
+      await fixture.mcpLeases.invoke(token, {
+        name: 'swarm',
+        arguments: { action: 'status' },
+      }),
+    ).toMatchObject({ ok: true, structured: { active: true } });
+    resumed.submissions[0]!.complete('Tools ready');
+
+    await expect(submit('Second request to swarm it')).resolves.toMatchObject({
+      status: 'submitted',
+    });
+    expect(provider.runtimes).toHaveLength(2);
+    expect(resumed.inputs).toEqual([
+      expect.stringContaining('Check current tools'),
+      expect.stringContaining('Second request to swarm it'),
+    ]);
+    resumed.submissions[1]!.complete('Ready to swarm');
+  });
+
+  it('ignores activation from member MCP, Team cron, and plugin input, and accepts Dispatcher create and send', async () => {
+    const fixture = await dispatcherFixture();
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-origin-'));
+    tempDirs.push(stateDir);
+    mountSwarm(fixture.host, fixture.log, stateDir, {
+      stallCheckIntervalMs: 60_000,
+    });
+    await fixture.host.start();
+
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('origin-check', 'Initial turn'),
+    );
+    const leader = fixture.provider.runtimes[0]!;
+    leader.submissions[0]!.complete('Ready');
+    const team = await fixture.teams.open(created.team_name);
+    const stateFile = join(stateDir, fixture.host.id, team.id, 'swarm.json');
+    const assertInactive = async (input: string) => {
+      expect(leader.inputs.at(-1)).toContain(input);
+      expect(leader.stopCount).toBe(0);
+      expect(findLeaseToken(leader.context.mcpServers, 'swarm')).toBeNull();
+      expect(await exists(stateFile)).toBe(false);
+      leader.submissions.at(-1)!.complete('Understood');
+    };
+
+    await team.members.spawn({
+      namePrefix: 'member',
+      intent: 'Peer test',
+      prompt: 'Ready',
+    });
+    const member = fixture.provider.runtimes[1]!;
+    const memberToken = findLeaseToken(member.context.mcpServers, 'teammate')!;
+    const peerPrompt = 'The member asks to swarm it';
+    expect(
+      await fixture.mcpLeases.invoke(memberToken, {
+        name: 'send',
+        arguments: { name: created.leader_name, prompt: peerPrompt },
+      }),
+    ).toMatchObject({ ok: true });
+    await assertInactive(peerPrompt);
+
+    const pluginPrompt = 'Another plugin asks to swarm it';
+    expect(await team.submitLeader({ text: pluginPrompt })).toMatchObject({
+      status: 'submitted',
+    });
+    await assertInactive(pluginPrompt);
+
+    const cronPrompt = 'A scheduled job asks to swarm it';
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const job = await team.scheduler.create({
+        cron: '* * * * *',
+        tz: 'UTC',
+        recurring: false,
+        prompt: cronPrompt,
+      });
+      await vi.advanceTimersByTimeAsync(job.next_run_at! - Date.now());
+      await vi.waitFor(() =>
+        expect(leader.inputs.at(-1)).toContain(cronPrompt),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    await assertInactive(cronPrompt);
+
+    const sent = await createTeamMcpDelegate({ teams: fixture.teams }).call({
+      name: 'send',
+      arguments: {
+        team_name: created.team_name,
+        prompt: 'Dispatcher asks to swarm it',
+      },
+    });
+    expect(sent).toMatchObject({ ok: true });
+    const refreshed = fixture.provider.runtimes[2]!;
+    expect(findLeaseToken(refreshed.context.mcpServers, 'swarm')).toBeTruthy();
+    refreshed.submissions[0]!.complete('Swarm enabled');
+
+    await fixture.teams.createFromRequest(
+      teamRequest('create-active', 'Start this Team and swarm it'),
+    );
+    const createdActive = fixture.provider.runtimes[3]!;
+    expect(
+      findLeaseToken(createdActive.context.mcpServers, 'swarm'),
+    ).toBeTruthy();
+    createdActive.submissions[0]!.complete('Swarm enabled at creation');
+  });
+
+  it('restores Swarm on a fresh Dispatcher start and the watchdog wakes a stopped worker', async () => {
+    const fixture = await dispatcherFixture();
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-restart-'));
+    tempDirs.push(stateDir);
+    mountSwarm(fixture.host, fixture.log, stateDir, {
+      stallCheckIntervalMs: 60_000,
+    });
+    await fixture.host.start();
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('restart-swarm', 'Please swarm it'),
+    );
+    const leader = fixture.provider.runtimes[0]!;
+    const swarmToken = findLeaseToken(leader.context.mcpServers, 'swarm')!;
+    expect(
+      await fixture.mcpLeases.invoke(swarmToken, {
+        name: 'swarm',
+        arguments: {
+          action: 'add',
+          name: 'worker',
+          brief: 'Report your findings',
+          agent_runtime: 'controlled',
+        },
+      }),
+    ).toMatchObject({ ok: true });
+    const worker = fixture.provider.runtimes[1]!;
+    worker.submissions[0]!.complete('Parked until asked for my report');
+    leader.submissions[0]!.complete('Assigned');
+    await fixture.host.close();
+    expect(worker.stopCount).toBe(1);
+    const restored = fixture.build();
+    const origins: string[] = [];
+    restored.host.hooks.team.tap('observe-origin', (_team, event) =>
+      origins.push(event.origin),
+    );
+    const events = mountSwarm(restored.host, fixture.log, stateDir, {
+      stallCheckIntervalMs: 10,
+      stallIdleThresholdMs: 10,
+      stallCooldownMs: 60_000,
+    });
+    await restored.host.start();
+    expect(origins).toEqual(['rebuild']);
+
+    await vi.waitFor(() => {
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'board.posted',
+            entry: expect.objectContaining({
+              kind: 'stall',
+              mentions: ['worker'],
+            }),
+          }),
+        ]),
+      );
+      expect(fixture.provider.runtimes[2]?.inputs[0]).toContain(
+        '[stall] @worker',
+      );
+    });
+    const reopenedWorker = fixture.provider.runtimes[2]!;
+    expect(
+      findLeaseToken(reopenedWorker.context.mcpServers, 'swarm'),
+    ).toBeTruthy();
+    reopenedWorker.submissions[0]!.complete('Alert seen');
+
+    expect(
+      await restored.teams.submitToLeader(created.team_name, {
+        source: 'task',
+        text: 'Check the restored roster',
+        deliverCompletionToDispatcher: false,
+      }),
+    ).toMatchObject({ status: 'submitted' });
+    const restoredLeader = fixture.provider.runtimes[3]!;
+    expect(
+      restoredLeader.context.skillSources.some(
+        (skill) => skill.name === 'swarm',
+      ),
+    ).toBe(true);
+    const restoredToken = findLeaseToken(
+      restoredLeader.context.mcpServers,
+      'swarm',
+    )!;
+    expect(
+      await fixture.mcpLeases.invoke(restoredToken, {
+        name: 'post_message',
+        arguments: { text: '@worker Send your report' },
+      }),
+    ).toMatchObject({ ok: true, structured: { woke: ['worker'] } });
+    expect(reopenedWorker.inputs.at(-1)).toContain('@worker Send your report');
+    reopenedWorker.submissions.at(-1)!.complete('Report sent');
+    restoredLeader.submissions[0]!.complete('Roster checked');
+  });
 
   it('fails closed on worker isolation AND rejects add loudly when another plugin collides on MCP name "swarm" (Round 2 B3 + Round 3 I1)', async () => {
     const repoDir = await createGitRepo();
@@ -636,7 +995,12 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
 
     const addRes = await fixture.mcpLeases.invoke(leaderSwarmToken, {
       name: 'swarm',
-      arguments: { action: 'add', name: 'worker', brief: 'Isolated work' },
+      arguments: {
+        action: 'add',
+        name: 'worker',
+        brief: 'Isolated work',
+        agent_runtime: 'controlled',
+      },
     });
     // Round 3 I1: add MUST fail loudly and close the unusable worker instead of
     // returning ok when Swarm's own MCP tools were rejected by a name collision.
@@ -771,6 +1135,90 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     leaderGen2.submissions[0]!.complete('done');
   });
 
+  it('stops a borrower before removing its owner worktree during a numbered-group kill', async () => {
+    const repoDir = await createGitRepo();
+    const stateDir = await mkdtemp(
+      join(tmpdir(), 'dreamux-swarm-group-close-'),
+    );
+    tempDirs.push(stateDir);
+    const fixture = await dispatcherFixture();
+    const borrowerStop = deferred<void>();
+    fixture.releases.push(() => borrowerStop.resolve());
+    mountSwarm(fixture.host, fixture.log, stateDir, {
+      stallCheckIntervalMs: 60_000,
+    });
+
+    const request = teamRequest('share-group-close', 'Please swarm it');
+    const command: TeamCreateCommand = {
+      ...request.command,
+      repo: { mode: 'reuse-cwd', path: repoDir },
+    };
+    await fixture.teams.createFromRequest({
+      ...request,
+      command,
+      payloadHash: teamCreatePayloadHash(command),
+    });
+    const swarmTool = (
+      runtime: (typeof fixture.provider.runtimes)[number],
+      args: Record<string, unknown>,
+    ) =>
+      fixture.mcpLeases.invoke(
+        findLeaseToken(runtime.context.mcpServers, 'swarm')!,
+        {
+          name: 'swarm',
+          arguments: args,
+        },
+      );
+
+    const leader = fixture.provider.runtimes[0]!;
+    expect(
+      await swarmTool(leader, {
+        action: 'add',
+        name: 'report-1',
+        brief: 'Own the shared workspace',
+        agent_runtime: 'controlled',
+        workspace: 'share',
+      }),
+    ).toMatchObject({ ok: true });
+    const owner = fixture.provider.runtimes[1]!;
+    const checkout = owner.context.cwd;
+    expect(checkout).not.toBe(repoDir);
+    fixture.provider.planNext({ stopBarrier: borrowerStop.promise });
+    expect(
+      await swarmTool(owner, {
+        action: 'add',
+        name: 'report-2',
+        brief: 'Borrow the shared workspace',
+        agent_runtime: 'controlled',
+        workspace: 'inherit',
+      }),
+    ).toMatchObject({ ok: true });
+    const borrower = fixture.provider.runtimes[2]!;
+    expect(borrower.context.cwd).toBe(checkout);
+
+    const close = swarmTool(leader, { action: 'kill', name: 'report' });
+    try {
+      await borrower.stopStarted.promise;
+      expect(owner.stopCount).toBe(0);
+      expect(await exists(checkout)).toBe(true);
+    } finally {
+      borrowerStop.resolve();
+      await close;
+    }
+    expect(await close).toMatchObject({
+      ok: true,
+      structured: {
+        killed: ['report-2', 'report-1'],
+        worktrees: [
+          { alias: 'report-2', cleanupState: 'not-managed' },
+          { alias: 'report-1', cleanupState: 'deleted', path: checkout },
+        ],
+      },
+    });
+    expect(await exists(checkout)).toBe(false);
+    leader.submissions[0]!.complete('Group closed');
+  });
+
   it('cleans up nested share worktrees cleanly even when parent share worker is killed before child', async () => {
     const repoDir = await createGitRepo();
     const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-nested-wt-'));
@@ -828,6 +1276,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
         action: 'add',
         name: 'coder-1',
         brief: 'Parent share worker',
+        agent_runtime: 'controlled',
         workspace: 'share',
       },
     });
@@ -855,6 +1304,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
         action: 'add',
         name: 'sub',
         brief: 'Nested share helper',
+        agent_runtime: 'controlled',
         workspace: 'share',
       },
     });

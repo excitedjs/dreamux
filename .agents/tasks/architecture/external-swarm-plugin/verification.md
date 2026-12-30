@@ -43,10 +43,10 @@ close option. The audit fixes cover:
   MCP annotations reflect the close operation and durable read cursors.
 - A5. An explicit linked checkout uses the main repository's setup config and
   `DREAMUX_SOURCE_REPO`, while resolving `base_ref` in the linked checkout.
-- Terminology alignment: per operator ruling, replaced Swarm's `models` / `model`
-  naming with Dreamux's canonical `agent_runtimes` / `agent_runtime` across the
-  MCP surface, payloads, member metadata, events, skill prompt, and tests.
-  A worktree-manager test provides distinct setup files in both checkouts.
+- A worktree-manager test provides distinct setup files in both checkouts.
+  The final runtime selection contract uses `teammate.get_capabilities` for
+  discovery, requires `add.agent_runtime`, and removes the Swarm runtime
+  enumeration action.
 - A6. Swarm shares the roster snapshot and relies on MCP action scoping for plan
   management. Core shares launch-refresh typing, the unavailable result, and
   worktree-path parsing, and simplifies turn tracking while preserving the
@@ -67,3 +67,26 @@ close option. The audit fixes cover:
   - `packages/plugins/swarm/tests/swarm-plugin.test.ts`
 - `node .agents/scripts/check.mjs`: passed.
 - `node common/scripts/install-run-rush.js change -v --target-branch origin/next`: passed.
+
+## Finalization regression coverage
+
+- `packages/plugins/swarm/tests/swarm-plugin.test.ts` exercises all five
+  activation origins, required runtime selection, worker tool isolation,
+  rejected launch rollback, and idempotent kill. The board cases cover
+  contiguous delivery, oversized wakeups, gap-preserving reads, lexical
+  mentions, numbered group precedence, and unsubscribed channels, including
+  repeated cross-channel wakeups with no cursor. The
+  watchdog cases exercise directed posts, cross-channel replies, escalation
+  after cooldown, and all-idle fallback. The plan cases verify full
+  replacement, write-only events, field validation, and loading an alpha
+  file.
+- `packages/dreamux/tests/external-swarm-plugin.test.ts` uses real Core
+  owners with a controlled runtime and real Git worktrees. It exercises a
+  Channel Team submission, Dispatcher Team create and send, ordinary
+  member MCP, the Team cron timer, and the plugin submission port. It
+  closes the Dispatcher and starts a fresh one, observes a Team rebuild,
+  and verifies watchdog and explicit mention wakeups. It also checks the
+  response from a non-forced Team dissolve after Swarm kill retains a
+  dirty shared worktree. It verifies an interrupted first activation
+  preserves the accepted launch options for the next turn and a numbered
+  group stops worktree borrowers before the owner removes the checkout.

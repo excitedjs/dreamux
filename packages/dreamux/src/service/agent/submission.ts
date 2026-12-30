@@ -24,7 +24,15 @@
  */
 import type { TeammateInputNotice } from '@excitedjs/dreamux-types';
 
-import type { CompletionInitiator } from '../completion-router/index.js';
+import type {
+  CompletionInitiator,
+  PreparedCompletionFact,
+} from '../completion-router/index.js';
+import {
+  COMPLETION_REMINDER,
+  COMPLETION_SOURCE,
+} from '../submission-sources.js';
+import { buildCompletionTurnText } from './completion-renderer.js';
 
 /**
  * One admitted submission, as `AgentService` accepts it.
@@ -57,6 +65,22 @@ export interface TeammateSubmitInput {
   readonly intent?: string | undefined;
   /** Optional Core completion recipient. Never rendered. */
   readonly completionRecipient?: CompletionInitiator | undefined;
+}
+
+/** Build both the model-facing body and the display fact for a completion. */
+export async function prepareCompletionSubmission(
+  completion: PreparedCompletionFact,
+  spillDir: string,
+): Promise<TeammateSubmitInput> {
+  return {
+    source: COMPLETION_SOURCE,
+    text: await buildCompletionTurnText(completion, spillDir),
+    reminder: COMPLETION_REMINDER,
+    notice:
+      completion.kind === 'teammate'
+        ? { kind: 'teammate_completion', producer: completion.source }
+        : { kind: 'workflow_completion' },
+  };
 }
 
 /**

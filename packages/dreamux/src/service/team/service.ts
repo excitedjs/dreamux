@@ -1,6 +1,7 @@
 import type {
   AgentRuntimeInterruptOutcome,
   Team,
+  TeamLeaderInputOrigin,
   TeamContainedRole,
   TeamPluginMembersPort,
   TeamPluginMessageInput,
@@ -364,23 +365,24 @@ export class TeamService implements Team {
           ? this.deps.completionOwner.completionRecipient()
           : null;
         const submission = toSubmissionResult(
-          await this.submitInput({
-            source: AGENT_TASK_SOURCE,
-            text: input.prompt,
-            ...(input.reminder !== undefined && { reminder: input.reminder }),
-            ...(completionRecipient !== null ? { completionRecipient } : {}),
-          }),
+          await this.submitInput(
+            {
+              source: AGENT_TASK_SOURCE,
+              text: input.prompt,
+              ...(input.reminder !== undefined && { reminder: input.reminder }),
+              ...(completionRecipient !== null ? { completionRecipient } : {}),
+            },
+            input.initialInputOrigin,
+          ),
         );
         if (submission.status !== 'submitted') {
-          if (
-            (submission.status === 'failed' ||
-              submission.status === 'ambiguous') &&
-            submission.error !== undefined
-          ) {
-            throw new Error(submission.error);
-          }
+          const reason =
+            submission.status === 'failed' || submission.status === 'ambiguous'
+              ? submission.error
+              : undefined;
           throw new Error(
-            `initial TeamLeader prompt was not admitted (${submission.status})`,
+            reason ??
+              `initial TeamLeader prompt was not admitted (${submission.status})`,
           );
         }
       }
@@ -818,12 +820,16 @@ export class TeamService implements Team {
    * recoverable tail of Team creation; it becomes `running` once its leader
    * has taken a turn.
    */
-  async submitInput(input: TeammateSubmitInput): Promise<TurnAdmission> {
+  async submitInput(
+    input: TeammateSubmitInput,
+    origin: TeamLeaderInputOrigin = 'dispatcher',
+  ): Promise<TurnAdmission> {
     return this.admitTeam(async () => {
       await this.materializeWorktree();
       const prepared = await prepareLeaderInputForPlugins(
         this.hooks,
         input,
+        origin,
         async () =>
           this.isClosing() || this.mustRecord().status === 'closed'
             ? null
@@ -833,12 +839,7 @@ export class TeamService implements Team {
               ),
       );
       this.assertOpen();
-      const admission = await this.mustLeader().submitInput(
-        prepared.input,
-        prepared.prepareLaunch !== undefined
-          ? { prepareLaunch: prepared.prepareLaunch }
-          : undefined,
-      );
+      const admission = await this.mustLeader().submitInput(...prepared);
       if (
         admission.status === 'submitted' &&
         this.mustRecord().status === 'starting'
@@ -858,7 +859,7 @@ export class TeamService implements Team {
   ): Promise<TeamPluginSubmissionResult> {
     return submitTeamLeaderFromPlugin(
       (task) => this.admit(task),
-      (submission) => this.submitInput(submission),
+      (submission, origin) => this.submitInput(submission, origin),
       input,
     );
   }
