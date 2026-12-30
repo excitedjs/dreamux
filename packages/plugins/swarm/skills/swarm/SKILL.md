@@ -67,7 +67,9 @@ explicitly when spawning helpers.
 **The brief is public.** `add` posts it to the board as you, `@parser <brief>`,
 before it delivers the worker's first message. Every member — verifiers, and you after a compaction — can see what each
 worker was told on the board, so do not put anything in a brief that is not
-for the whole swarm.
+for the whole swarm. The assignment post addresses only the newly added
+worker(s); other `@name` handoff targets cited inside the brief do not fire
+doorbells (use `post_message` when you want to wake an existing member).
 
 **The brief is everything the worker gets.** A worker starts fresh: it has not
 seen this conversation, the user's request, or anything you have read. State
@@ -224,8 +226,9 @@ The board can be split into channels: one per work area (`#parser`, `#ui`).
   itself and its own helpers). Subscribing starts the worker's read cursor at
   the current board head. It can still use `read_board{channel}` to get
   earlier history.
-- **`channel_op:"list"`** shows each channel's description and subscribers;
-  `status` shows each worker's channels.
+- **`channel_op:"list"`** lists all channels on the board with their
+  description, archived state, and subscribers; `status` shows each worker's
+  channels.
 - **`channel_op:"archive"`** when an area is finished: no more posts, history
   stays readable.
 - `read_board{channel:"parser"}` reads one channel, `read_board{channel:"*"}`

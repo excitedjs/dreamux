@@ -109,14 +109,19 @@ The plugin owns the files below under `<stateDir>/<dispatcherId>/<teamId>/`.
 The store serializes file mutations. Core calls and API events stay outside
 the store lock. Alias reservations protect concurrent lifecycle operations
 and workers borrowing a shared worktree. Each add publishes the assignment
-before spawning any shard. A new worker receives its scoped brief directly
-and starts its subscription cursors at the assignment. Failed or unaccepted
-launches are closed and rolled back. An ambiguous launch retains its mapping
-only if Core accepted the Swarm tools. A partially successful sharded add
-reports both successful and failed aliases. Kill skips already-killed workers
-and reports the worktree cleanup outcome for each newly closed worker. Group
-kill completes all inherit closures before a share owner can delete a
+before spawning any shard; the assignment records only the newly spawned shard
+aliases as `mentions` and does not send doorbells for `@mentions` cited as
+instructions inside the brief (matching AGY). A new worker receives its scoped
+brief directly and starts its subscription cursors at the assignment. Failed or
+unaccepted launches are closed and rolled back. An ambiguous launch retains its
+mapping only if Core accepted the Swarm tools. A partially successful sharded
+add reports both successful and failed aliases. Kill skips already-killed
+workers and reports the worktree cleanup outcome for each newly closed worker.
+Group kill completes all inherit closures before a share owner can delete a
 checkout. An owner with borrowers outside the group still rejects the batch.
+`channel list` returns all channels with descriptions, archived flags, and
+subscribers for both coordinator and workers (matching AGY); channels scope
+the default `read_board` view rather than hiding channel metadata.
 
 ### Board and watchdog
 

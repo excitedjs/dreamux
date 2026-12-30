@@ -3,10 +3,11 @@
  * launch hooks into Core {@link McpServerDelegate} instances.
  *
  * Each tool call enters the caller's admission guard (Dispatcher fence or Team
- * leader-tool admission) before invoking the plugin handler, and every returned
- * envelope is proved through {@link assertDelegateResult}. Unhandled throws
- * propagate to {@link McpLeaseRegistry.invoke}, which logs them and renders the
- * standard public failure text.
+ * leader-tool admission) before invoking the plugin handler. Result-envelope
+ * validation (`assertDelegateResult`) runs at the `mcp.toolcall` Command
+ * boundary (`service/mcp/commands.ts`), and unhandled throws propagate to
+ * {@link McpLeaseRegistry.invoke}, which logs them and renders the standard
+ * public failure text.
  */
 import type { JsonValue, PluginMcpServer } from '@excitedjs/dreamux-types';
 

@@ -23,6 +23,18 @@ The operator approved the following behavior for Dreamux Swarm.
 - Use the main repository as the source and setup configuration for an
   explicit linked checkout, with `base_ref` resolved in the linked
   checkout. This was A5, option A, in the prior audit.
+- Keep AGY semantics for `add` announcements and `channel list`:
+  - `add` assignment posts address only the newly spawned worker(s) and do
+    not trigger doorbells for other `@mentions` cited as future handoff
+    instructions inside the brief.
+  - `channel list` returns all channels (description, archived state, and
+    subscribers) for both the coordinator and workers; channels scope the
+    default `read_board` view rather than hiding channel metadata.
+- Remove the standing repository rule requiring confirmed operator rulings to
+  quote the operator's actual words verbatim across `CLAUDE.md`/`AGENTS.md`,
+  `dev-workflow`, and `engineering-whitepaper`, while keeping the rule that
+  confirmed decisions are recorded accurately at the scope given without
+  broadening. Keep this policy update bundled in this PR.
 
 ## Desired behavior
 
@@ -72,9 +84,9 @@ The operator approved the following behavior for Dreamux Swarm.
    - **Coordinator `swarm` management tool**:
      - `title`: name the swarm.
      - `status`: live table of members (`waiting` / `working` / `stopped` / `killed`, `agent_runtime`, `workspace`, `channels`, `read_seq`, `last_post`, `added_by`, `plan`).
-     - `add`: spawn one worker or a sharded group (`n` or `tasks[]`, creating `<name>-1..k`). Require a non-empty `agent_runtime` and validate it against configured runtimes before creating any member. Publish the assignment before launching any shard, deliver each scoped brief in its first turn, and report started and failed aliases on a partial start. Workspaces may be inherited or isolated (`workspace: 'inherit' | 'share'`). Swarm worker launch suppresses the ordinary member channel and requested turn-completion pushback.
+     - `add`: spawn one worker or a sharded group (`n` or `tasks[]`, creating `<name>-1..k`). Require a non-empty `agent_runtime` and validate it against configured runtimes before creating any member. Publish the assignment before launching any shard (addressing only the newly spawned shard aliases — `@mentions` referenced as instructions inside the brief do not send doorbells), deliver each scoped brief in its first turn, and report started and failed aliases on a partial start. Workspaces may be inherited or isolated (`workspace: 'inherit' | 'share'`). Swarm worker launch suppresses the ordinary member channel and requested turn-completion pushback.
      - `kill`: permanently close a worker or `<name>` group and report Core's cleanup outcomes, including the paths of retained checkouts. Close borrowers before their worktree owners in a group.
-     - `channel`: `create` / `list` / `subscribe` / `unsubscribe` / `archive` (everyone sees `main` and their subscriptions, and the coordinator sees all channels). Subscribe from the current board head, keep archived history readable, and default posts and inherited helper channels to unarchived topics.
+     - `channel`: `create` / `list` / `subscribe` / `unsubscribe` / `archive`. `list` returns all channels with descriptions, archived flags, and subscribers for both coordinator and workers (matching AGY); default `read_board` views show `main` and a worker's subscriptions while the coordinator sees all channels. Subscribe from the current board head, keep archived history readable, and default posts and inherited helper channels to unarchived topics.
      - `plan` reads or replaces the whole Overview plan. The writable fields are `goal` (`{ title, line? }` or `null`), `tasks` (worker name to description), and `threads` (outcome groups with `id`, `title`, optional `goal`, and task names).
    - **Worker-scoped Swarm surface**:
      - Worker launch gives the scoped Swarm tools and the worker’s runtime ID in its prompt. Workers can add helpers with an explicit runtime, close only helpers they added, and list, subscribe, or unsubscribe channels for themselves and their helpers. Workers close unneeded helpers before their final `[done]`.
