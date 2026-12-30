@@ -45,6 +45,15 @@ export interface PreparedCompletionDelivery {
   submit(): Promise<CompletionDeliveryResult>;
 }
 
+/** A prepared completion that reports delivery unsupported without touching a runtime. */
+export function unsupportedPreparedCompletion(
+  reason: string,
+): PreparedCompletionDelivery {
+  return Object.freeze({
+    submit: async () => ({ status: 'unsupported' as const, reason }),
+  });
+}
+
 export interface CompletionInitiator {
   prepareCompletion(
     completion: PreparedCompletionFact,

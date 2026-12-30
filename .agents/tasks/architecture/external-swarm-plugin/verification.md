@@ -86,7 +86,7 @@ close option. The audit fixes cover:
   repeated cross-channel wakeups with no cursor. The
   watchdog cases exercise directed posts, cross-channel replies, escalation
   after cooldown, and all-idle fallback. The plan cases verify full
-  replacement, write-only events, field validation, and loading an alpha
+  replacement, write-only events, field validation, and rejecting an alpha
   file.
 - `packages/dreamux/tests/external-swarm-plugin.test.ts` uses real Core
   owners with a controlled runtime and real Git worktrees. It exercises a

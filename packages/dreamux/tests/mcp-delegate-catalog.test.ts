@@ -30,6 +30,8 @@ import type {
   ChannelMcpToolRegistration,
   ChannelProvider,
   ChannelSessionMcpCapability,
+  DreamuxLogger,
+  PluginMcpServer,
 } from '@excitedjs/dreamux-types';
 import { describe, expect, it } from 'vitest';
 
@@ -43,6 +45,7 @@ import {
 } from '../src/mcp/launch.js';
 import { mcpCommands } from '../src/service/mcp/commands.js';
 import { McpLeaseRegistry } from '../src/service/mcp/leases.js';
+import { pluginMcpDelegates } from '../src/service/mcp/plugin-delegates.js';
 import {
   DESTRUCTIVE_ANNOTATIONS,
   MUTATING_ANNOTATIONS,
@@ -717,6 +720,93 @@ describe('service/channel-service/mcp-delegate.ts — createChannelMcpDelegate',
     expect(toolNames(teamLeaderDelegate.describe().tools)).not.toContain(
       'bind_channel',
     );
+  });
+});
+
+describe('pluginMcpDelegates', () => {
+  it('maps McpToolResult.value to structured, passes refusals through, and logs malformed envelopes via McpLeaseRegistry.invoke', async () => {
+    const errors: unknown[] = [];
+    const logger = {
+      error: (...args: unknown[]) => errors.push(args),
+      warn: () => {},
+      info: () => {},
+      debug: () => {},
+      trace: () => {},
+    } as unknown as DreamuxLogger;
+    const servers: PluginMcpServer[] = [
+      {
+        name: 'custom-plugin',
+        tools: [
+          {
+            descriptor: {
+              name: 'ok_tool',
+              title: 'Ok Tool',
+              description: 'Returns structured value with optional text',
+              inputSchema: { type: 'object', properties: {} },
+            },
+            execute: async () => ({
+              ok: true,
+              value: { count: 2 },
+              text: 'done',
+            }),
+          },
+          {
+            descriptor: {
+              name: 'refuse_tool',
+              title: 'Refuse Tool',
+              description: 'Returns refusal',
+              inputSchema: { type: 'object', properties: {} },
+            },
+            execute: async () => ({
+              ok: false,
+              message: 'not permitted',
+            }),
+          },
+          {
+            descriptor: {
+              name: 'bad_envelope_tool',
+              title: 'Bad Envelope Tool',
+              description: 'Returns malformed envelope without boolean ok',
+              inputSchema: { type: 'object', properties: {} },
+            },
+            execute: async () =>
+              ({ ok: 'yes', value: {} }) as unknown as ChannelMcpToolOutcome,
+          },
+        ],
+      },
+    ];
+    const [delegate] = pluginMcpDelegates(servers, (op) => op());
+    const registry = new McpLeaseRegistry(logger);
+    const minted = registry.mint(
+      { isCurrent: () => true, state: { publish: async () => {} } },
+      delegate!,
+    )!;
+
+    expect(
+      await registry.invoke(minted.token, { name: 'ok_tool', arguments: {} }),
+    ).toEqual({
+      ok: true,
+      structured: { count: 2 },
+      text: 'done',
+    });
+    expect(
+      await registry.invoke(minted.token, {
+        name: 'refuse_tool',
+        arguments: {},
+      }),
+    ).toEqual({
+      ok: false,
+      message: 'not permitted',
+    });
+    const malformed = await registry.invoke(minted.token, {
+      name: 'bad_envelope_tool',
+      arguments: {},
+    });
+    expect(malformed).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('malformed result envelope'),
+    });
+    expect(errors).toHaveLength(1);
   });
 });
 

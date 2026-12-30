@@ -49,10 +49,7 @@ export interface SchedulerServiceOptions {
    * runtime's decision, made where it is already made.
    */
   recipient: {
-    submitInput(
-      input: TeammateSubmitInput,
-      origin: 'cron',
-    ): Promise<TurnAdmission>;
+    submitInput(input: TeammateSubmitInput): Promise<TurnAdmission>;
   };
   log: DreamuxLogger;
 }
@@ -261,15 +258,12 @@ export class SchedulerService implements SchedulerCommands {
       job = await this.store.get(jobId);
       if (generation !== this.lifecycleGeneration) return;
       if (job === null || !job.enabled) return;
-      const result = await this.opts.recipient.submitInput(
-        {
-          source: SCHEDULED_SOURCE,
-          text: job.action.prompt,
-          reminder: SCHEDULED_REMINDER,
-          sourceId: this.nextFireSourceId(job.id),
-        },
-        'cron',
-      );
+      const result = await this.opts.recipient.submitInput({
+        source: SCHEDULED_SOURCE,
+        text: job.action.prompt,
+        reminder: SCHEDULED_REMINDER,
+        sourceId: this.nextFireSourceId(job.id),
+      });
       const now = Date.now();
       if (result.status !== 'submitted' && result.status !== 'ambiguous') {
         this.log.warn(

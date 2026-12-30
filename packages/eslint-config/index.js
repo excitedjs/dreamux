@@ -138,6 +138,8 @@ const PROVIDER_PACKAGES_BAN = {
     '@excitedjs/feishu-transport/*',
     '@excitedjs/dreamux-plugin-bootstrap',
     '@excitedjs/dreamux-plugin-bootstrap/*',
+    '@excitedjs/dreamux-plugin-swarm',
+    '@excitedjs/dreamux-plugin-swarm/*',
   ],
   message:
     'Core (@excitedjs/dreamux) must not import a provider, plugin, or Feishu ' +

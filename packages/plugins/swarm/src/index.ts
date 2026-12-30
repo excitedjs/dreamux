@@ -6,11 +6,13 @@ import type { DreamuxPlugin } from '@excitedjs/dreamux-types';
 import { TeamSwarm } from './coordinator.js';
 import {
   DEFAULT_SWARM_CONFIG,
+  SwarmDomainError,
   type SwarmEvent,
   type SwarmPluginApi,
   type SwarmPluginConfig,
 } from './types.js';
 
+export { SwarmDomainError };
 export type {
   SwarmBoardEntry,
   SwarmBoardPostedEvent,
@@ -87,9 +89,9 @@ function deepFreeze<T>(value: T): T {
 /**
  * Factory for the external Dreamux Swarm plugin (`@excitedjs/dreamux-plugin-swarm`).
  *
- * Registers exactly one tap per Dispatcher (`teammateLaunch`, `team`, `stop`),
- * holds per-Team Swarm coordinators in a map evicted on `team.closed`, and
- * stops all timers synchronously on `dispatcher.hooks.stop`.
+ * Registers per-Dispatcher `teammateLaunch` (split isolation + tools), `team`,
+ * and `stop` taps, holds per-Team Swarm coordinators in a map evicted on
+ * `team.closed`, and stops all timers synchronously on `dispatcher.hooks.stop`.
  */
 export default function createSwarmPlugin(): DreamuxPlugin {
   const listeners = new Set<(event: SwarmEvent) => void>();
@@ -134,7 +136,7 @@ export default function createSwarmPlugin(): DreamuxPlugin {
         const swarmsByTeam = new Map<string, TeamSwarm>();
         let dispatcherStopped = false;
 
-        // Two independent taps: isolation cannot fail on MCP/skill collision (B3).
+        // Two independent taps: isolation cannot fail on MCP/skill collision.
         dispatcher.hooks.teammateLaunch.tapPromise(
           'swarm-isolation',
           async (draft, ctx) => {

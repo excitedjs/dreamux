@@ -1,0 +1,81 @@
+# Requirement
+
+## Initial request
+
+- Following a post-merge independent architectural review and adversarial source verification of PR #529 (`next` after PR #529 merged), perform a full architectural redesign and refactor across `@excitedjs/dreamux-types`, `@excitedjs/eslint-config`, `@excitedjs/dreamux`, and `@excitedjs/dreamux-plugin-swarm`, delivered as a PR targeting `next`.
+- Eliminate every verified architectural degradation, concurrency/lifecycle bug, prototype-key vulnerability, unbounded memory/scan path, and Whitepaper §6 / R57 max-lines gate-ducking violation introduced by PR #529 under one strict product invariant: **preserve all user-visible product behavior**.
+
+## Scope
+
+1. **Public contracts & static import guardrails** (`@excitedjs/dreamux-types`, `@excitedjs/eslint-config`):
+   - Place neutral MCP tool types (`McpToolAnnotations`, `McpToolIcon`, `McpToolDescriptor`, unified `McpToolResult`) in their own neutral module (`packages/dreamux-types/src/mcp.ts`) without breaking `ChannelMcpToolOutcome` (`value` key) or external Channel providers.
+   - Remove zero-caller speculative fields (`TeamLeaderInputContext.{appendInstructions, source}`) while keeping the 5-value `TeamLeaderInputOrigin` (`'channel' | 'dispatcher' | 'member' | 'cron' | 'plugin'`) and `admin_socket -> 'dispatcher'` mapping.
+   - Add `@excitedjs/dreamux-plugin-swarm` and `@excitedjs/dreamux-plugin-swarm/*` to `PROVIDER_PACKAGES_BAN` in `packages/eslint-config/index.js`.
+2. **Core plugin platform & Team lifecycle** (`@excitedjs/dreamux`):
+   - Split launch-draft composition and MCP validation out of `src/plugin/hooks.ts` into `src/plugin/launch-draft.ts`, enforce strict boolean validation on `refreshLaunch`, and invoke `LaunchDraft.onAccepted` only after launch options commit (never when a required skill root is unreadable or when launch refresh / Team rebuild fails).
+   - Align `dispatcher.hooks.team` with post-record commitment in `TeamService.createNew` and post-recovery commitment in `TeamService.rebuild`, ensuring every Team handed to plugins either lives until normal close/stop or settles `team.closed` on post-handoff failure.
+   - Restore R57 / Whitepaper §6 module hygiene in `service/team/` by folding back single-caller closure-bag helpers (`prepareTeamLeaderCompletion`, `buildTeamLeaderAgent`, `submitTeamLeaderFromPlugin`) and giving Team worktree and roster state genuine collaborator-owned modules (`worktree.ts`, `roster.ts`) with zero closure bags.
+   - Remove constant-literal `origin` parameters from scope-neutral `service/scheduler/index.ts` and `service/agent/member-mcp.ts` by binding `'cron'` and `'member'` at `TeamService`'s constructor edges.
+   - Validate malformed plugin MCP tool results inside `service/mcp/plugin-delegates.ts` so `McpLeaseRegistry.invoke` logs stack traces, and pass `SyncHook<[]>` directly to `DispatcherLifecycle`.
+3. **Core Agent launch refresh & completion routing** (`@excitedjs/dreamux`):
+   - Extract `LaunchRefreshGate` into `service/agent/launch-refresh.ts` and outgoing completion delivery tracking into `service/agent/completion-reporter.ts`; move `prepareCompletionSubmission` into `service/agent/completion-renderer.ts` and `unsupportedPreparedCompletion` into `service/completion-router/index.ts`, restoring `turn.ts`, `submission.ts`, `admission.ts`, and `service.ts` rationale comments.
+   - Eliminate all verified launch-refresh concurrency bugs: concurrent double `runtime.stop()` racing `prepareLaunch()`, Turn-1 `turn.ended` prematurely closing Feishu COT Card 2 during `waitIdle()`, permanent drops of concurrent member completions during launch refresh, uncoalesced back-to-back refresh double-recycles, `interrupt()` thrown-error and concurrent-`/stop` races, `AgentService.isBusy()` / `TeamService.leaderBusy()` blind windows, `activeOnly: true` mid-close throws, and `leaderInput` running before `assertOpen()` / `AdmissionLedger` deduplication.
+   - Exclude plugin `mcpServers` from locked Workflow TeamMates (`createLocked`) while continuing to run `teammateLaunch` for `instructions` and `skillSources`.
+4. **External Swarm plugin** (`@excitedjs/dreamux-plugin-swarm`):
+   - Decompose the tangled 10-file layout (deleting `kill.ts`, `SwarmBoardContext`, and `SwarmLifecycleContext`) into a strict acyclic module DAG (`types`, `mentions`, `plan`, `store`, `channels`, `roster`, `board`, `watchdog`, `coordinator`, `mcp`, `index`) with zero closure-callback bags.
+   - Fix all verified defects: `advanceReadCursors` wedging behind self-authored or `[stall]` posts; `@constructor`/`#constructor` prototype-key lookups crashing doorbells and disabling `StallWatchdog`; doorbell `sourceId` polluting Core's global `AdmissionLedger`; `addWorkers` destructive `finally` rollback, phantom pre-`onCreated` assignment posts, `ambiguous` member retention reporting, and concurrent group-prefix races; unbounded in-memory board cache and 30-second full-state clones; `stopped`/`waiting` status drift on crash/Core-closed members and Core-closed borrower kill deadlock; recursive helper `[done]` prompt routing; and blanket MCP error catching plus missing nested schema descriptions / runtime `workspace` validation.
+5. **Tests, KB, maintenance docs, and changelogs**:
+   - Close PR #529 test defects and coverage gaps (`dispatcher.hooks.launch` MCP injection, real `loadPlugins`/`startPlugins`/`doctor` Swarm loading, `channel_op: 'list'`, `add` brief non-doorbell mentions, fixed error-swallowing `.catch()` in `plugin-platform-extensions.test.ts`, targeted `plan.json` error assertion, dead scratch `mkdir` removal, plus regression tests for every fixed bug).
+   - Synchronize all affected `.agents/domains/` pages, `.agents/product/README.md`, `.agents/glossary.md`, package `CLAUDE.md` files, `packages/dreamux-types/README.md`, `dreamux-maintenance`, and `common/changes/`.
+
+## Non-goals
+
+- Changing any user-visible Swarm command surface, MCP tool names, on-disk `v1` schemas (`swarm.json`, `board.jsonl`, `plan.json`), or operator configuration format.
+- Adding a new `Team.ready` hook/promise to `@excitedjs/dreamux-types`.
+- Changing `ChannelMcpToolOutcome`'s `value` field or altering `packages/channel/feishu-channel/`.
+- Introducing Swarm-specific concepts, paths, or special cases into `@excitedjs/dreamux-types` or `@excitedjs/dreamux`.
+
+## Behavior Preservation Checklist (Locked Acceptance Invariants)
+
+Every slice must preserve all user-visible behaviors cataloged in [`.agents/product/README.md`](/.agents/product/README.md), [external-swarm-plugin requirement](/.agents/tasks/architecture/external-swarm-plugin/requirement.md), and `packages/plugins/swarm/skills/swarm/SKILL.md`:
+
+1. **Persisted-active Swarm & `/stop` refresh recovery**:
+   - `/stop` (`team.interruptLeader()`) during all three refresh phases (*waiting for active turn*, *composing launch options*, *tearing down runtime*) resolves `{ status: 'interrupted' }`, settles the queued refresh submission as `{ status: 'stopped' }`, never emits `turn.ended('failed')`, emits `turn.interrupted` + `turn.ended('interrupted')` on idle compose/teardown cancellation, and retains committed launch options for the next runtime start while preserving `session_id`.
+   - After `/stop` interrupts an activation turn during teardown, the next ordinary follow-up (without repeating `swarm it`) launches Gen 2 with Swarm skill & MCP server active and the same `session_id`, and a subsequent `swarm it` does not spawn a third runtime.
+   - If `swarm.json` is already persisted `active: true` while `!leaderInjected` (for example `/stop` canceled refresh while waiting for idle before `handleLeaderLaunch` ran), the next authorized message without repeating `swarm it` still requests `refreshLaunch = true`.
+2. **Trusted 5-value `TeamLeaderInputOrigin` (B3 option b)**:
+   - Origins remain strictly `'channel' | 'dispatcher' | 'member' | 'cron' | 'plugin'`, with `admin_socket` commands mapped to `'dispatcher'`.
+   - Swarm activates only on `'channel'` and `'dispatcher'` origins; `'member'`, `'cron'`, and `'plugin'` never activate Swarm.
+3. **Channel MCP outcome compatibility**:
+   - `ChannelMcpToolOutcome` keeps `{ ok: true, value, text? } | { ok: false, message }` untouched so built-in Feishu (`settleJsonInvoke`) and external Channel providers stay source- and runtime-compatible.
+4. **Locked Workflow TeamMates under `teammateLaunch`**:
+   - `dispatcher.hooks.teammateLaunch` still runs during `TeammateCollection.createLocked` so plugin `instructions` and `skillSources` continue working and R73 shutdown-during-construction hooks remain intact.
+   - Locked Workflow agents never receive plugin `mcpServers` (staying `mcpServers: []`).
+5. **Non-blocking inbound (#63) & launch-refresh display**:
+   - Ordinary non-refresh TeamLeader inputs arriving while a refresh waits for idle fold immediately without head-of-line blocking.
+   - Retiring runtime teardown events and Gen 1 `turn.ended` during `waitIdle()` cannot prematurely close the incoming refresh's display card or suppress refresh/start failure projection.
+6. **Atomic per-tap launch draft isolation & member channel suppression**:
+   - A failing tap, skill-root violation, reserved/duplicate MCP name collision, or top-level `anyOf`/`oneOf`/`allOf` `inputSchema` drops that tap's `instructions`, `skillSources`, `mcpServers`, and `onAccepted` together.
+   - `suppressDefaultMemberChannel = true` suppresses built-in member `teammate` MCP, owner-messaging prompt sentence, and both native and requested completion pushbacks across initial spawn and post-restart reopen without changing `identity.json`.
+7. **Linked-checkout managed worktrees (A5 Option A)**:
+   - Explicit linked `repo.path` records the main repository root in `source_repo` and reads `.dreamux-worktree.json` / `DREAMUX_SOURCE_REPO` from that root while resolving `base_ref` in the linked checkout; reopen and cleanup succeed after linked-checkout deletion.
+8. **External Swarm plugin product contract**:
+   - Zero Swarm overhead on inactive Teams; case-insensitive word-boundary `swarm it` persists across Dispatcher restarts.
+   - Explicit `add.agent_runtime` required and validated upfront against configured runtimes (`teammate.get_capabilities` for discovery; no `action: 'agent_runtimes'` or `'model'`).
+   - Sharded `add` (`n`/`tasks[]`) publishes the assignment before worker replies, addresses only newly spawned shards (no doorbells for brief-cited `@mentions`), reports `{ added, failed, board_seq }` on partial starts, starts worker cursors at the assignment, and keeps fail-closed worker isolation even on `'swarm'` MCP name collision.
+   - `read_board` returns `{ messages, head }` (and Markdown table when `status: true`), worker default view includes `#main`, subscriptions, own posts, and cross-channel mentions; `channel list` returns all channels to coordinator and workers; subscribe resets cursor to board head; unarchived default topic selection; contiguous unread range push `<= 4,000` chars with bounded recovery hint.
+   - Single-write full-replacement `plan` (`{ version: 1, goal, tasks, threads, updatedAt }`), 0.x fail-loud loading on corrupted `swarm.json`/`plan.json`/committed `board.jsonl`, and crash-safe repair of unterminated EOF line only.
+   - `kill` skips already-killed members, closes borrowers before `share` worktree owner in a group, rejects killing an owner with live external borrowers, and reports Core `{ worktree: { path, branch, cleanupState } }` without probing the filesystem.
+   - Deterministic unreffed `StallWatchdog` with persisted `kind: 'stall'` dedupe/cooldown, worker-to-coordinator one-step escalation, P3 all-idle fallback, and main-channel coordinator `[done]` epoch reset.
+   - `DreamuxPluginApis['swarm']` emits deep-frozen read-only `board.posted`, `member.updated`, and `plan.updated` snapshots.
+
+## Constraints and invariants
+
+- Zero Swarm-specific nouns, paths, or special cases in `@excitedjs/dreamux-types` or `@excitedjs/dreamux`.
+- `@excitedjs/dreamux-plugin-swarm` depends only on `@excitedjs/dreamux-types` (never `@excitedjs/dreamux`).
+- Every modified `packages/*/src/**` file stays well below the 700-code-line ESLint cap through genuine domain ownership (zero single-caller closure-bag exiles) and uses async IO only.
+- `rush update`, `rush build`, `rush lint` (ESLint, Prettier, `.dependency-cruiser.cjs`, `knip`), `rush typecheck:tests`, `DREAMUX_SKIP_LIVE_CODEX=1 rush test`, `rush change --verify --target-branch origin/next --no-fetch`, `node .agents/scripts/check.mjs`, `gitleaks`, and `git diff --check` must all pass cleanly.
+
+## Confirmed operator decisions
+
+- **2026-12-30**: Authorized a full architectural redesign and defect-fix refactor of PR #529 across `@excitedjs/dreamux-types`, `@excitedjs/eslint-config`, `@excitedjs/dreamux`, and `@excitedjs/dreamux-plugin-swarm`, delivered as a PR targeting `next`, under the strict invariant that all user-visible product behavior is preserved.

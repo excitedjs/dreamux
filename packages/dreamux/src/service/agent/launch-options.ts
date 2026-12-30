@@ -7,7 +7,7 @@ import type { TeammateLaunchDraft } from '@excitedjs/dreamux-types';
 import type { AsyncSeriesHook } from 'tapable';
 
 import type { WorkAdmission } from '../../platform/work-fence.js';
-import { composeTeammateLaunchDraft } from '../../plugin/hooks.js';
+import { composeTeammateLaunchDraft } from '../../plugin/launch-draft.js';
 import type { CompletionOwner } from '../completion-router/index.js';
 import { pluginMcpDelegates } from '../mcp/plugin-delegates.js';
 import type { AgentEntityIdentity } from './identity.js';
@@ -21,6 +21,11 @@ import type {
 } from './service-types.js';
 import { teammateSystemPromptOptions } from './system-prompt.js';
 
+export interface BuiltTeammateServiceOptions {
+  readonly options: Omit<TeammateServiceOptions, 'role'>;
+  readonly commitAccepted: () => void;
+}
+
 export async function buildTeammateServiceOptions(input: {
   identity: AgentEntityIdentity;
   teamScope: string | null;
@@ -32,14 +37,17 @@ export async function buildTeammateServiceOptions(input: {
   completionOwner: CompletionOwner;
   mcp: Pick<TeammateAgentMcp, 'leases' | 'adminSocketPath'>;
   fence: WorkAdmission;
-}): Promise<Omit<TeammateServiceOptions, 'role'>> {
+}): Promise<BuiltTeammateServiceOptions> {
   const { identity, options } = input;
   const ordinary = options === undefined;
   const draft = await composeTeammateLaunchDraft(
     input.teammateLaunch,
     identity.skill_sources,
     { teamId: input.teamScope, name: identity.name },
-    { reservedMcpServerNames: ordinary ? [TEAMMATE_MCP_SERVER_NAME] : [] },
+    {
+      reservedMcpServerNames: [TEAMMATE_MCP_SERVER_NAME],
+      allowMcpServers: ordinary,
+    },
   );
   const includeDefaultMemberChannel =
     ordinary && !draft.suppressDefaultMemberChannel;
@@ -51,29 +59,34 @@ export async function buildTeammateServiceOptions(input: {
       ? input.messagingOwner.memberOwner()
       : undefined,
   );
-  const delegates = [
-    ...(includeDefaultMemberChannel
-      ? [
-          createTeamMateMcpDelegate({
-            kind: 'member',
-            name: identity.name,
-            owner: input.messagingOwner,
-          }),
-        ]
-      : []),
-    ...pluginMcpDelegates(draft.mcpServers, (operation) =>
-      input.fence.admit(operation),
-    ),
-  ];
+  const delegates = ordinary
+    ? [
+        ...(includeDefaultMemberChannel
+          ? [
+              createTeamMateMcpDelegate({
+                kind: 'member',
+                name: identity.name,
+                owner: input.messagingOwner,
+              }),
+            ]
+          : []),
+        ...pluginMcpDelegates(draft.mcpServers, (operation) =>
+          input.fence.admit(operation),
+        ),
+      ]
+    : [];
   return {
-    runtimeId: childAgentRuntimeId(identity),
-    loggerFields: { teammate: identity.name },
-    skillSources: [...identity.skill_sources, ...draft.skillSources],
-    outputSchema: options?.outputSchema,
-    ...(includeDefaultMemberChannel
-      ? { nativeResultRecipient: input.completionOwner.completionRecipient() }
-      : {}),
-    ...(delegates.length > 0 ? { mcp: { ...input.mcp, delegates } } : {}),
-    ...(systemPrompt ?? {}),
+    options: {
+      runtimeId: childAgentRuntimeId(identity),
+      loggerFields: { teammate: identity.name },
+      skillSources: [...identity.skill_sources, ...draft.skillSources],
+      outputSchema: options?.outputSchema,
+      ...(includeDefaultMemberChannel
+        ? { nativeResultRecipient: input.completionOwner.completionRecipient() }
+        : {}),
+      ...(delegates.length > 0 ? { mcp: { ...input.mcp, delegates } } : {}),
+      ...(systemPrompt ?? {}),
+    },
+    commitAccepted: () => draft.commitAccepted(),
   };
 }

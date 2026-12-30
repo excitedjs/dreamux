@@ -1,12 +1,10 @@
 /**
- * Plugin-facing hook builders and controlled member/leader ports for
- * {@link TeamService}.
+ * Plugin-facing hook construction and controlled member port for one Team.
  */
 import type {
   DreamuxLogger,
   Team,
   TeamLeaderInputContext,
-  TeamLeaderInputOrigin,
   TeamLeaderLaunchDraft,
   TeamPluginMemberCloseResult,
   TeamPluginMemberMessageInput,
@@ -14,29 +12,17 @@ import type {
   TeamPluginMemberSpawnResult,
   TeamPluginMemberSummary,
   TeamPluginMembersPort,
-  TeamPluginMessageInput,
   TeamPluginRuntimeInfo,
   TeamPluginSubmissionResult,
 } from '@excitedjs/dreamux-types';
 import { AsyncSeriesHook } from 'tapable';
 
-import {
-  launchDraftTaps,
-  leaderInputTaps,
-  runLeaderInputHook,
-} from '../../plugin/hooks.js';
-import { toSubmissionResult } from '../agent/admission.js';
+import { leaderInputTaps } from '../../plugin/hooks.js';
+import { launchDraftTaps } from '../../plugin/launch-draft.js';
 import type { AgentEntityRuntimeStatus } from '../agent/identity.js';
 import type { TeammateCollection } from '../agent/index.js';
-import type { AgentService } from '../agent/service.js';
-import type { PrepareLaunchRefresh } from '../agent/service-types.js';
-import type { TeammateSubmitInput } from '../agent/submission.js';
-import type { TurnAdmission } from '../agent/turn.js';
 import type { SpawnTeamMateInput } from '../agent/types.js';
-import {
-  AGENT_PEER_REMINDER,
-  AGENT_TASK_SOURCE,
-} from '../submission-sources.js';
+import { AGENT_PEER_REMINDER } from '../submission-sources.js';
 import { repoWorktree } from '../worktree/repo-request.js';
 
 export function createTeamPluginHooks(log: DreamuxLogger): Team['hooks'] {
@@ -52,32 +38,6 @@ export function createTeamPluginHooks(log: DreamuxLogger): Team['hooks'] {
   });
 }
 
-export async function prepareLeaderInputForPlugins(
-  hooks: Team['hooks'],
-  input: TeammateSubmitInput,
-  origin: TeamLeaderInputOrigin,
-  buildRefreshOptions: PrepareLaunchRefresh,
-): Promise<Parameters<AgentService['submitInput']>> {
-  const outcome = await runLeaderInputHook(hooks.leaderInput, {
-    origin,
-    source: input.source,
-    text: input.text,
-  });
-  const reminderParts = [
-    ...(input.reminder !== undefined && input.reminder !== ''
-      ? [input.reminder]
-      : []),
-    ...outcome.appendInstructions,
-  ];
-  const effectiveInput: TeammateSubmitInput =
-    reminderParts.length > 0
-      ? { ...input, reminder: reminderParts.join('\n\n') }
-      : input;
-  return outcome.refreshLaunch
-    ? [effectiveInput, { prepareLaunch: buildRefreshOptions }]
-    : [effectiveInput];
-}
-
 export function createTeamPluginMembersPort(
   teammateCollection: TeammateCollection,
 ): TeamPluginMembersPort {
@@ -89,8 +49,8 @@ export function createTeamPluginMembersPort(
       );
     },
     async runtimes(): Promise<readonly TeamPluginRuntimeInfo[]> {
-      const caps = await teammateCollection.getCapabilities();
-      return caps.agent_runtimes;
+      const capabilities = await teammateCollection.getCapabilities();
+      return capabilities.agent_runtimes;
     },
     async spawn(
       input: TeamPluginMemberSpawnInput,
@@ -104,15 +64,15 @@ export function createTeamPluginMembersPort(
           ? { agentRuntime: input.agentRuntime }
           : {}),
         ...(input.identity !== undefined ? { identity: input.identity } : {}),
-        ...(input.reminder !== undefined ? { reminder: input.reminder } : {}),
-        ...(input.onCreated !== undefined
-          ? { onCreated: input.onCreated }
-          : {}),
         ...(mapped !== null
           ? {
               ...(mapped.cwd !== null ? { cwd: mapped.cwd } : {}),
               worktree: mapped.worktree,
             }
+          : {}),
+        ...(input.reminder !== undefined ? { reminder: input.reminder } : {}),
+        ...(input.onCreated !== undefined
+          ? { onCreated: input.onCreated }
           : {}),
       };
       const result = await teammateCollection.spawn(spawnInput);
@@ -158,29 +118,6 @@ export function createTeamPluginMembersPort(
       };
     },
   });
-}
-
-export async function submitTeamLeaderFromPlugin(
-  admit: <T>(task: () => Promise<T>) => Promise<T>,
-  submitInput: (
-    input: TeammateSubmitInput,
-    origin: 'plugin',
-  ) => Promise<TurnAdmission>,
-  input: TeamPluginMessageInput,
-): Promise<TeamPluginSubmissionResult> {
-  const admission = await admit(() =>
-    submitInput(
-      {
-        source: AGENT_TASK_SOURCE,
-        text: input.text,
-        reminder: AGENT_PEER_REMINDER,
-        ...(input.attrs !== undefined ? { attrs: input.attrs } : {}),
-        ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
-      },
-      'plugin',
-    ),
-  );
-  return toSubmissionResult(admission);
 }
 
 function toMemberSummary(

@@ -1,13 +1,18 @@
 import type {
   JsonSchema,
+  McpToolResult,
   PluginMcpServer,
   PluginMcpTool,
-  PluginMcpToolResult,
 } from '@excitedjs/dreamux-types';
 
 import type { TeamSwarm } from './coordinator.js';
 import { parsePlanContent } from './plan.js';
-import type { JsonRecord, SwarmCaller, SwarmWorkspaceMode } from './types.js';
+import {
+  SwarmDomainError,
+  type JsonRecord,
+  type SwarmCaller,
+  type SwarmWorkspaceMode,
+} from './types.js';
 
 function asString(
   args: JsonRecord,
@@ -16,11 +21,24 @@ function asString(
 ): string | undefined {
   const value = args[key];
   if (value === undefined) {
-    if (required) throw new Error(`missing required parameter '${key}'`);
+    if (required) {
+      throw new SwarmDomainError(`missing required parameter '${key}'`);
+    }
     return undefined;
   }
   if (typeof value !== 'string') {
-    throw new Error(`parameter '${key}' must be a string`);
+    throw new SwarmDomainError(`parameter '${key}' must be a string`);
+  }
+  return value;
+}
+
+function asWorkspaceMode(args: JsonRecord): SwarmWorkspaceMode | undefined {
+  const value = asString(args, 'workspace');
+  if (value === undefined) return undefined;
+  if (value !== 'inherit' && value !== 'share') {
+    throw new SwarmDomainError(
+      `parameter 'workspace' must be 'inherit' or 'share'`,
+    );
   }
   return value;
 }
@@ -29,7 +47,9 @@ function asStringArray(args: JsonRecord, key: string): string[] | undefined {
   const value = args[key];
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) {
-    throw new Error(`parameter '${key}' must be an array of strings`);
+    throw new SwarmDomainError(
+      `parameter '${key}' must be an array of strings`,
+    );
   }
   return value as string[];
 }
@@ -38,7 +58,7 @@ function asNumber(args: JsonRecord, key: string): number | undefined {
   const value = args[key];
   if (value === undefined) return undefined;
   if (typeof value !== 'number') {
-    throw new Error(`parameter '${key}' must be a number`);
+    throw new SwarmDomainError(`parameter '${key}' must be a number`);
   }
   return value;
 }
@@ -47,7 +67,9 @@ function asNumberArray(args: JsonRecord, key: string): number[] | undefined {
   const value = args[key];
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.some((v) => typeof v !== 'number')) {
-    throw new Error(`parameter '${key}' must be an array of numbers`);
+    throw new SwarmDomainError(
+      `parameter '${key}' must be an array of numbers`,
+    );
   }
   return value as number[];
 }
@@ -56,7 +78,7 @@ function asBoolean(args: JsonRecord, key: string): boolean | undefined {
   const value = args[key];
   if (value === undefined) return undefined;
   if (typeof value !== 'boolean') {
-    throw new Error(`parameter '${key}' must be a boolean`);
+    throw new SwarmDomainError(`parameter '${key}' must be a boolean`);
   }
   return value;
 }
@@ -85,8 +107,15 @@ const coordinatorProperties: JsonSchema = {
     additionalProperties: false,
     required: ['title'],
     properties: {
-      title: { type: 'string', minLength: 1 },
-      line: { type: 'string' },
+      title: {
+        type: 'string',
+        minLength: 1,
+        description: 'Short title describing the swarm goal.',
+      },
+      line: {
+        type: 'string',
+        description: 'Optional one-line subtitle expanding on the goal.',
+      },
     },
     description: 'Shared goal for action="plan", or null.',
   },
@@ -102,10 +131,25 @@ const coordinatorProperties: JsonSchema = {
       additionalProperties: false,
       required: ['id', 'title', 'tasks'],
       properties: {
-        id: { type: 'string', minLength: 1 },
-        title: { type: 'string', minLength: 1 },
-        goal: { type: 'string' },
-        tasks: { type: 'array', items: { type: 'string', minLength: 1 } },
+        id: {
+          type: 'string',
+          minLength: 1,
+          description: 'Stable identifier for this outcome thread.',
+        },
+        title: {
+          type: 'string',
+          minLength: 1,
+          description: 'Short display title for this outcome thread.',
+        },
+        goal: {
+          type: 'string',
+          description: 'Optional goal statement for this outcome thread.',
+        },
+        tasks: {
+          type: 'array',
+          items: { type: 'string', minLength: 1 },
+          description: 'List of task names belonging to this thread.',
+        },
       },
     },
     description:
@@ -113,38 +157,36 @@ const coordinatorProperties: JsonSchema = {
   },
 };
 
-async function runTool(
-  fn: () => Promise<JsonRecord>,
-): Promise<PluginMcpToolResult> {
+async function runTool(fn: () => Promise<JsonRecord>): Promise<McpToolResult> {
   try {
-    const structured = await fn();
-    return { ok: true, structured };
+    const value = await fn();
+    return { ok: true, value };
   } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
-    };
+    if (error instanceof SwarmDomainError) {
+      return { ok: false, message: error.message };
+    }
+    throw error;
   }
 }
 
 async function runToolWithText(
   fn: () => Promise<{
-    readonly structured: JsonRecord;
+    readonly value: JsonRecord;
     readonly text?: string;
   }>,
-): Promise<PluginMcpToolResult> {
+): Promise<McpToolResult> {
   try {
     const res = await fn();
     return {
       ok: true,
-      structured: res.structured,
+      value: res.value,
       ...(res.text !== undefined ? { text: res.text } : {}),
     };
   } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
-    };
+    if (error instanceof SwarmDomainError) {
+      return { ok: false, message: error.message };
+    }
+    throw error;
   }
 }
 
@@ -250,7 +292,7 @@ export function buildSwarmMcpServer(
       runTool(async () => {
         const action = asString(args, 'action', true)!;
         if (!allowedActions.includes(action)) {
-          throw new Error(
+          throw new SwarmDomainError(
             `action '${action}' is not allowed for ${caller.role} @${caller.alias}`,
           );
         }
@@ -261,17 +303,15 @@ export function buildSwarmMcpServer(
             return swarm.status(caller);
           case 'add': {
             if (!coordinator && args['tasks'] !== undefined) {
-              throw new Error(
+              throw new SwarmDomainError(
                 'only the coordinator may add a sharded task list',
               );
             }
-            const workspace = asString(args, 'workspace') as
-              SwarmWorkspaceMode | undefined;
             return swarm.addWorkers(caller, {
               name: asString(args, 'name', true)!,
               brief: asString(args, 'brief', true)!,
               agentRuntime: asString(args, 'agent_runtime', true)!,
-              workspace,
+              workspace: asWorkspaceMode(args),
               channels: asStringArray(args, 'channels'),
               n: asNumber(args, 'n'),
               tasks: asStringArray(args, 'tasks'),
@@ -285,7 +325,7 @@ export function buildSwarmMcpServer(
               (candidate) => candidate === requested,
             );
             if (op === undefined) {
-              throw new Error(
+              throw new SwarmDomainError(
                 `channel operation '${requested}' is not allowed for ${caller.role}`,
               );
             }
@@ -307,7 +347,7 @@ export function buildSwarmMcpServer(
             );
           }
           default:
-            throw new Error(`unknown swarm action '${action}'`);
+            throw new SwarmDomainError(`unknown swarm action '${action}'`);
         }
       }),
   };

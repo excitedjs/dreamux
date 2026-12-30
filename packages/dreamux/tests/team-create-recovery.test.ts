@@ -5,6 +5,7 @@ import type { ChannelCoreEvent } from '@excitedjs/dreamux-types';
 import * as nameAllocation from '../src/service/name-allocator.js';
 import { TeamService } from '../src/service/team/service.js';
 import { DISPATCHER_TASK_REMINDER } from '../src/service/submission-sources.js';
+import { WorkflowService } from '../src/service/workflow-service/index.js';
 import { WorktreeManager } from '../src/service/worktree/manager.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 afterEach(() => vi.restoreAllMocks());
@@ -213,7 +214,7 @@ describe('Team creation persistence and lazy start through real owners', () => {
     expect(await f.teams.list()).toHaveLength(2);
   });
 
-  it('retries a candidate lost at record publication without constructing its leader', async () => {
+  it('retries a candidate lost at record publication without announcing a discarded Team or constructing its leader', async () => {
     const f = await dispatcherFixture();
     const handoffs: string[] = [];
     const launches: string[] = [];
@@ -225,10 +226,12 @@ describe('Team creation persistence and lazy start through real owners', () => {
       });
     });
     let competingBytes = '';
+    let discardedTeamId = '';
     const createNew = TeamService.createNew;
     vi.spyOn(TeamService, 'createNew').mockImplementationOnce(
       async (deps, input) => {
         expect(deps.record.current).toBeNull();
+        discardedTeamId = input.teamId;
         const create = deps.record.create.bind(deps.record);
         vi.spyOn(deps.record, 'create').mockImplementationOnce(
           async (record) => {
@@ -255,12 +258,12 @@ describe('Team creation persistence and lazy start through real owners', () => {
     const result = await f.teams.createFromRequest(
       teamRequest('publication-race'),
     );
-    expect(handoffs).toHaveLength(2);
-    expect(handoffs[0]).not.toBe(result.team_name);
-    expect(handoffs[1]).toBe(result.team_name);
+    expect(discardedTeamId).not.toBe('');
+    expect(discardedTeamId).not.toBe(result.team_name);
+    expect(handoffs).toEqual([result.team_name]);
     expect(launches).toEqual([result.team_name]);
     expect(f.provider.runtimes).toHaveLength(0);
-    const discardedRoot = join(f.teamRoot, handoffs[0]!);
+    const discardedRoot = join(f.teamRoot, discardedTeamId);
     expect(await readFile(join(discardedRoot, 'record.json'), 'utf8')).toBe(
       competingBytes,
     );
@@ -271,6 +274,65 @@ describe('Team creation persistence and lazy start through real owners', () => {
     expect(await readdir(join(f.teamRoot, result.team_name))).toEqual(
       expect.arrayContaining(['identity.json', 'record.json']),
     );
+  });
+
+  it('resolves team.closed during abandonCreated even when writing the closed record fails', async () => {
+    const f = await dispatcherFixture();
+    let closedResolved = false;
+    f.host.hooks.team.tap('observe-abandon', (team) => {
+      void team.closed.then(() => {
+        closedResolved = true;
+      });
+    });
+    const originalCreate = f.provider.createRuntime.bind(f.provider);
+    vi.spyOn(f.provider, 'createRuntime').mockImplementationOnce(
+      async (context) => {
+        const runtime = await originalCreate(context);
+        vi.spyOn(runtime, 'start').mockRejectedValueOnce(
+          new Error('initial start failed'),
+        );
+        return runtime;
+      },
+    );
+    const createNew = TeamService.createNew;
+    vi.spyOn(TeamService, 'createNew').mockImplementationOnce(
+      async (deps, input) => {
+        vi.spyOn(deps.record, 'update').mockRejectedValueOnce(
+          new Error('disk write failed during close'),
+        );
+        return createNew(deps, input);
+      },
+    );
+    await expect(
+      f.teams.createFromRequest(teamRequest('abandon-write-fail', 'Start')),
+    ).rejects.toThrow(/cleanup did not converge/);
+    await Promise.resolve();
+    expect(closedResolved).toBe(true);
+  });
+
+  it('does not invoke dispatcher.hooks.team or leaderLaunch when rebuild fails in workflowService.recover()', async () => {
+    const f = await dispatcherFixture();
+    const created = await f.teams.createFromRequest(teamRequest('wf-recover'));
+    await f.host.close();
+
+    const restored = f.build();
+    const handoffs: string[] = [];
+    const launches: string[] = [];
+    restored.host.hooks.team.tap('observe-rebuild', (team) => {
+      handoffs.push(team.id);
+      team.hooks.leaderLaunch.tapPromise('observe-launch', async () => {
+        launches.push(team.id);
+      });
+    });
+    vi.spyOn(WorkflowService.prototype, 'recover').mockRejectedValueOnce(
+      new Error('corrupt workflow journal'),
+    );
+
+    await expect(restored.teams.open(created.team_name)).rejects.toThrow(
+      'corrupt workflow journal',
+    );
+    expect(handoffs).toEqual([]);
+    expect(launches).toEqual([]);
   });
 
   it('rebuilds one leader for concurrent ordinary uses and submits only through that materialized owner', async () => {

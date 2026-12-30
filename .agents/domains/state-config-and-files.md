@@ -230,9 +230,20 @@ names map to distinct segments on a case-sensitive filesystem (on a
 case-insensitive one `Foo` and `foo` share a directory), and none can resolve
 to `.`/`..` and escape `state/plugins/`.
 
+When the optional external Swarm plugin (`@excitedjs/dreamux-plugin-swarm`) is
+enabled, it stores per-Team state under
+`state/plugins/swarm/<dispatcher-id>/<team-id>/`: `swarm.json` (version 1
+active flag, title, roster alias mappings, channels, read cursors),
+`board.jsonl` (append-only monotonic board entries; load atomically repairs
+only an unterminated trailing EOF line and fails loudly on malformed committed
+lines), and `plan.json` (version 1 Overview plan). All three files are
+plugin-owned and fail loudly on invalid or corrupted shapes (0.x policy).
+
 Source:
 
 - `/packages/dreamux/src/platform/paths.ts`
+- `/packages/plugins/swarm/src/store.ts`
+- `/packages/plugins/swarm/src/plan.ts`
 
 ### Agent Identity Records
 
@@ -282,7 +293,11 @@ admin-supplied roots are persisted — required bundled role roots stay code-own
 and are recomposed at launch — which is how a runtime relaunch or process
 restart preserves authorized extra skill roots. `team_id`, `source_repo`,
 `intent`, `identity_prompt`, `last_error`, `closed_at`, and `close_note` are
-read leniently: a non-string (or missing) value reads as `null`.
+read leniently: a non-string (or missing) value reads as `null`. For a managed
+checkout created from an explicit linked worktree path, `source_repo` records
+the stable main repository root (never the deletable linked worktree) while
+`source_cwd` retains the requested path, so reopen and cleanup survive removal
+of the source linked checkout.
 
 The server owns the entire identity, including `worktree`. Agent identities
 and Team records share the same `worktree.cleanup_state` contract.
@@ -421,7 +436,8 @@ Source:
 - `/packages/dreamux/src/service/team/service.ts`
 - `/packages/dreamux/src/service/team/team-summary.ts`
 - `/packages/dreamux/src/service/team/types.ts`
-- `/packages/dreamux/src/service/team/worktree-cleanup.ts`
+- `/packages/dreamux/src/service/team/worktree.ts`
+- `/packages/dreamux/src/service/team/roster.ts`
 
 ### Channel-Owned State
 

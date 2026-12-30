@@ -118,7 +118,7 @@ const LAYERS = [
     // this tier, not the other way around.
     name: 'service-agent-service',
     path: [
-      '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types)\\.ts$',
+      '^src/service/agent/(runtime-generation|turn|launch-refresh|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types)\\.ts$',
     ],
   },
   {
@@ -244,19 +244,20 @@ const namedEdgeRules = [
       path: '^src/service/agent/(identity|store|runtime-state|activity|records|requests|runtime-id|types)\\.ts$',
     },
     to: {
-      path: '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types|index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',
+      path: '^src/service/agent/(runtime-generation|turn|launch-refresh|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types|index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',
     },
   },
   {
     name: 'service-agent-service-not-to-collection',
     comment:
       'service/agent/ service-tier files (runtime-generation, turn, ' +
-      'admission, submission, channel-submission, completion-renderer, ' +
-      'factory, service, service-types) must not import the ' +
-      'collection-tier files in the same directory.',
+      'launch-refresh, admission, submission, channel-submission, ' +
+      'completion-renderer, completion-reporter, factory, service, ' +
+      'service-types) must not import the collection-tier files in the same ' +
+      'directory.',
     severity: 'error',
     from: {
-      path: '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types)\\.ts$',
+      path: '^src/service/agent/(runtime-generation|turn|launch-refresh|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types)\\.ts$',
     },
     to: {
       path: '^src/service/agent/(index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',
@@ -280,7 +281,7 @@ const namedEdgeRules = [
       path: '^src/service/team/(types|requests|create-request|store|errors)\\.ts$',
     },
     to: {
-      path: '^src/service/team/(leader|leader-mcp|plugin-port|team-summary|worktree-cleanup|service|teams-port|index|commands|mcp)\\.ts$',
+      path: '^src/service/team/(leader|leader-mcp|plugin-port|roster|team-summary|worktree|service|teams-port|index|commands|mcp)\\.ts$',
     },
   },
   {
@@ -288,12 +289,12 @@ const namedEdgeRules = [
     // reference to the old team-service/ directory this merge deleted.
     name: 'service-team-core-not-to-collection',
     comment:
-      'service/team/ service-tier files (leader, leader-mcp, plugin-port, team-summary, worktree-cleanup, service, ' +
-      'teams-port) must not import the collection-tier files in the same ' +
-      'directory.',
+      'service/team/ service-tier files (leader, leader-mcp, plugin-port, ' +
+      'roster, team-summary, worktree, service, teams-port) must not import ' +
+      'the collection-tier files in the same directory.',
     severity: 'error',
     from: {
-      path: '^src/service/team/(leader|leader-mcp|plugin-port|team-summary|worktree-cleanup|service|teams-port)\\.ts$',
+      path: '^src/service/team/(leader|leader-mcp|plugin-port|roster|team-summary|worktree|service|teams-port)\\.ts$',
     },
     to: {
       path: '^src/service/team/(index|commands|mcp)\\.ts$',

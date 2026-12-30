@@ -131,7 +131,27 @@ export interface TeammateLaunchOptions {
   loggerFields?: Record<string, unknown>;
 }
 
-export type PrepareLaunchRefresh = () => Promise<TeammateLaunchOptions | null>;
+/** Refreshed launch options plus the one-shot post-commit callback for accepted taps. */
+export interface PreparedLaunchRefresh {
+  readonly options: TeammateLaunchOptions;
+  readonly commitAccepted: () => void;
+}
+
+/**
+ * Owner-supplied launch refresh seam for `AgentService.submitInput`.
+ *
+ * `shouldRefresh` runs inside `AdmissionLedger.admit` (so duplicate `sourceId`
+ * deliveries never trigger it) and before `projectInput`. `compose` runs inside
+ * `LaunchRefreshGate` once the active runtime is idle.
+ */
+export interface LaunchRefreshHook {
+  shouldRefresh(): Promise<boolean>;
+  compose(): Promise<PreparedLaunchRefresh | null>;
+}
+
+export interface SubmitInputOptions {
+  readonly launchRefresh?: LaunchRefreshHook;
+}
 
 export interface TeammateServiceOptions extends TeammateLaunchOptions {
   /** Native completion recipient bound when the entity is constructed. */

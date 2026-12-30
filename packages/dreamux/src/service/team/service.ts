@@ -2,16 +2,12 @@ import type {
   AgentRuntimeInterruptOutcome,
   Team,
   TeamLeaderInputOrigin,
-  TeamContainedRole,
   TeamPluginMembersPort,
   TeamPluginMessageInput,
   TeamPluginSubmissionResult,
-  TeamStateTeammateSummary,
   TeamSummary,
-  TeammateStatus,
 } from '@excitedjs/dreamux-types';
 import { errorInfo, errorMessage } from '@excitedjs/dreamux-utils';
-import type { UnbuiltAgent } from '../agent/factory.js';
 
 import { ServerShuttingDownError } from '../../platform/errors.js';
 import {
@@ -22,22 +18,24 @@ import {
   collectShutdownFailure,
   throwShutdownFailures,
 } from '../../platform/shutdown-errors.js';
+import { runLeaderInputHook } from '../../plugin/hooks.js';
 import { toSubmissionResult } from '../agent/admission.js';
+import type { UnbuiltAgent } from '../agent/factory.js';
 import {
   optionalLifecycleText,
   requireLifecycleText,
-  worktreeNeedsMaterialize,
-  type AgentEntityIdentity,
 } from '../agent/identity.js';
 import { TeammateCollection } from '../agent/index.js';
+import type { TeamMateMessagingOwner } from '../agent/member-mcp.js';
 import type { AgentService } from '../agent/service.js';
 import type { TeammateSubmitInput } from '../agent/submission.js';
 import type { TurnAdmission } from '../agent/turn.js';
 import type { TeamWorkspaceLoan, TeammateOps } from '../agent/types.js';
-import type {
-  CompletionInitiator,
-  PreparedCompletionDelivery,
-  PreparedCompletionFact,
+import {
+  unsupportedPreparedCompletion,
+  type CompletionInitiator,
+  type PreparedCompletionDelivery,
+  type PreparedCompletionFact,
 } from '../completion-router/index.js';
 import { SchedulerService } from '../scheduler/index.js';
 import type { SchedulerCommands } from '../scheduler/types.js';
@@ -49,28 +47,19 @@ import {
   WorkflowService,
   type WorkflowOps,
 } from '../workflow-service/index.js';
-import { TeamClosedError } from './errors.js';
+import { isTeamUnavailable, TeamClosedError } from './errors.js';
 import {
-  buildTeamLeaderAgent,
   createTeamLeaderAgentForTeam,
   openTeamLeader,
-  prepareTeamLeaderCompletion,
   teamLeaderOptions,
-  type TeamLeaderCreationInput,
 } from './leader.js';
 import {
   createTeamPluginHooks,
   createTeamPluginMembersPort,
-  prepareLeaderInputForPlugins,
-  submitTeamLeaderFromPlugin,
 } from './plugin-port.js';
+import { TeamRoster } from './roster.js';
 import type { TeamRecordHandle, TeamRecordUpdate } from './store.js';
 import { teamSummary } from './team-summary.js';
-import {
-  assertTeamWorktreesCleanForDissolve,
-  closedTeamRecordPatch,
-  settleTeamWorktreeCleanup,
-} from './worktree-cleanup.js';
 import {
   teamClosedFact,
   type TeamClosedFact,
@@ -80,6 +69,7 @@ import {
   type TeamRecord,
   type TeamServiceCreateInput,
 } from './types.js';
+import { closedTeamRecordPatch, TeamWorktree } from './worktree.js';
 
 /**
  * What one Team is built from.
@@ -145,19 +135,7 @@ export class TeamService implements Team {
    * reader.
    */
   private leader_: AgentService | null = null;
-  /**
-   * One Team's contained Agents, as the aggregate event reports them.
-   *
-   * A runtime projection and nothing else: it is seeded when the Team
-   * materializes and kept current by committed identity observations after
-   * `teammate.state`, so it never disagrees with the identity stores that own the
-   * fact. Nothing reads it back into a decision, and it is never persisted — role
-   * in particular is derived from which owner holds the Agent, which is exactly
-   * what this map records.
-   */
-  private readonly rosterMembers = new Map<string, TeamStateTeammateSummary>();
   readonly id: string;
-  /** Stored at construction: the `team` hook sees a created Team before its record exists. */
   readonly name: string;
   readonly workspace: string;
   readonly hooks: Team['hooks'];
@@ -166,6 +144,8 @@ export class TeamService implements Team {
    * Its concrete class owns the lifecycle methods driven by the team; the PUBLIC
    * surface stays the narrow `teammates` admin ops — never expose internal verbs. */
   private readonly teammateCollection: TeammateCollection;
+  private readonly roster: TeamRoster;
+  private readonly worktree: TeamWorktree;
   private readonly scheduler_: SchedulerService;
   private readonly workflowService: WorkflowService;
   /**
@@ -179,19 +159,15 @@ export class TeamService implements Team {
    * best-effort cleanup of a Team that is already over.
    */
   private dissolveTask: Promise<void> | null = null;
-  /** All turns join creation. Dissolve and host stop cancel and await it. */
-  private creatingWorktree: {
-    controller: AbortController;
-    task: Promise<void>;
-  } | null = null;
   /**
    * Everyone holding this Team learns it is durably over by awaiting this:
    * resolved once, after this Team's record is durably `closed` and the
    * child-destroy that followed it has run (succeeded or not) — not at the
    * moment the record write lands, so a host stop that starts in between still
    * finds this Team live and reaches a leader or member whose runtime is still
-   * mid-destroy. `TeamCollection` evicts this exact instance off it
-   * (`service.closed.then(() => this.evict(...))`).
+   * mid-destroy. Also resolved if post-handoff creation or rebuild fails so
+   * plugins never retain a discarded Team. `TeamCollection` evicts this exact
+   * instance off it (`service.closed.then(() => this.evict(...))`).
    */
   readonly closed: Promise<TeamClosedFact>;
   private resolveClosed!: (fact: TeamClosedFact) => void;
@@ -209,11 +185,9 @@ export class TeamService implements Team {
       this.resolveClosed = resolve;
     });
     // The leader lives at the Team root itself; its TeamMates live one level
-    // below, in this Team's own `teammate/` collection.
-    // The Agents this Team owns, as its own team-scoped collection. Every
-    // Agent in it belongs to this Team, so its completions go to this Team's
-    // leader: ownership decides the recipient, not a field on the producing
-    // record.
+    // below, in this Team's own `teammate/` collection. Every Agent in it
+    // belongs to this Team, so its completions go to this Team's leader:
+    // ownership decides the recipient, not a field on the producing record.
     this.teammateCollection = new TeammateCollection({
       dispatcherId: deps.dispatcherId,
       teamScope: { id: teamId, workspace: init.workspace },
@@ -224,15 +198,24 @@ export class TeamService implements Team {
       names: deps.names,
       agentServiceFactory: deps.agentServiceFactory,
       completionOwner: this,
-      messagingOwner: this,
+      messagingOwner: this.memberMessagingOwner(),
       mcp: deps.mcp,
       fence: this,
       teammateLaunch: deps.dispatcherHooks.teammateLaunch,
       log: deps.log,
     });
-    this.teammateCollection.events.on('state', (identity) =>
-      this.publish(identity, 'teammate'),
-    );
+    this.roster = new TeamRoster({
+      teamId,
+      record: deps.record,
+      coreEvents: deps.coreEvents,
+      teammates: this.teammateCollection,
+    });
+    this.worktree = new TeamWorktree({
+      teamId,
+      record: deps.record,
+      worktrees: deps.worktrees,
+      members: this.teammateCollection,
+    });
     this.members = createTeamPluginMembersPort(this.teammateCollection);
     this.workflowService = new WorkflowService({
       dispatcherId: deps.dispatcherId,
@@ -247,7 +230,9 @@ export class TeamService implements Team {
       ownerId: `${deps.dispatcherId}/team/${teamId}`,
       cronJobsPath: teamCronJobsPath(deps.teamRoot),
       fence: this,
-      recipient: this,
+      recipient: {
+        submitInput: (input) => this.submitInput(input, 'cron'),
+      },
       log: deps.log,
     });
   }
@@ -256,8 +241,8 @@ export class TeamService implements Team {
    * Create one Team at this concrete name, or report the name as taken.
    *
    * `null` means a valid Team record already occupies the candidate: nothing
-   * was created and the caller should allocate another name. Every other
-   * failure throws.
+   * was created, no plugin hook ran, and the caller should allocate another
+   * name. Every other failure throws.
    *
    * This stops once the record and the leader exist, before anything can start
    * a runtime: the rest of creation is {@link startCreated}, which the owner
@@ -273,9 +258,6 @@ export class TeamService implements Team {
       name: input.name,
       workspace: input.workspace,
     });
-    // Before the record is written: plugins tap this Team's own hooks here. A
-    // taken name discards this object before its leader is ever built.
-    deps.dispatcherHooks.team.call(service, { origin: 'create' });
     const identityPrompt = optionalLifecycleText(
       input.identity,
       'TeamLeader identity',
@@ -308,33 +290,17 @@ export class TeamService implements Team {
     });
     if (published === null) return null;
     // `deps.record.create` above just published through this Team's own
-    // `TransactionalStore`, so `service.mustRecord()` (reading `deps.record`
-    // directly) already reflects `published` from this point on with no
-    // separate assignment.
-    // A create is `previous === null`, always a transition, so the aggregate
-    // is published unconditionally here — nothing is seeded on the roster
-    // yet, so this states the same empty-teammates fact a fresh Team always
-    // starts with.
-    service.publishTeamState(published.updated_at);
+    // `TransactionalStore`, so `service.mustRecord()` already reflects
+    // `published` from this point on. Publish the initial empty-roster state
+    // and hand off to plugins only after record publication succeeds so a
+    // taken candidate or pre-record failure never leaks a discarded Team.
+    service.roster.publishTeamState(published.updated_at);
+    deps.dispatcherHooks.team.call(service, { origin: 'create' });
     try {
-      // The TeamMate layer owns identity creation: the Team hands over its own
-      // creation inputs and gets back a leader, rather than assembling and
-      // persisting an Agent identity itself. Nothing starts here: the leader's
-      // runtime starts inside the first submission that needs it — the prompt
-      // below when there is one, the first ordinary submission otherwise — so
-      // a provider thread is never opened without the turn that makes it
-      // durable. A codex thread started without a turn writes no rollout, and
-      // the next start of that leader fails to resume it.
-      service.leader_ = await service.createLeader({
-        leaderName,
-        agentRuntime: input.leaderAgentRuntime,
-        sourceCwd: input.workspace.sourceCwd,
-        sourceRepo: input.workspace.sourceRepo,
-        runtimeCwd: input.workspace.runtimeCwd,
-        intent: input.intent,
-        identityPrompt,
-        skillSources: input.skillSources,
-      });
+      // Nothing starts here: the leader's runtime starts inside the first
+      // submission that needs it so a provider thread is never opened without
+      // the turn that makes it durable.
+      service.leader_ = await service.createLeader(published);
       return service;
     } catch (error) {
       return await service.abandonCreated(error);
@@ -354,13 +320,8 @@ export class TeamService implements Team {
           `dispatcher '${this.dispatcherId}' is shutting down`,
         );
       }
-      await this.materializeWorktree();
+      await this.worktree.materialize();
       if (input.prompt !== undefined) {
-        // Same leader-submission path every other turn takes (`admitTeam` fence,
-        // `submitInput`), so the initial turn throws exactly as a later one
-        // reports non-`submitted` — but here abandons the creation that asked
-        // for it, extracting the message for `failed`/`ambiguous` and naming
-        // the status otherwise.
         const completionRecipient = input.deliverCompletionToDispatcher
           ? this.deps.completionOwner.completionRecipient()
           : null;
@@ -394,41 +355,6 @@ export class TeamService implements Team {
   }
 
   /**
-   * Finish an interrupted creation on the first turn, never on rebuild.
-   * A second turn sees the same promise even while the record is changing.
-   */
-  private async materializeWorktree(): Promise<void> {
-    if (this.creatingWorktree !== null) return this.creatingWorktree.task;
-    if (!worktreeNeedsMaterialize(this.mustRecord().worktree)) return;
-    const controller = new AbortController();
-    const task = this.createWorktree(controller.signal).finally(() => {
-      this.creatingWorktree = null;
-    });
-    this.creatingWorktree = { controller, task };
-    return task;
-  }
-
-  private async createWorktree(signal: AbortSignal): Promise<void> {
-    const { record, worktrees } = this.deps;
-    await settleTeamWorktreeCleanup(record, worktrees);
-    await worktrees.materialize(this.mustRecord(), signal, (worktree) =>
-      this.updateRecord({ worktree }),
-    );
-  }
-
-  private async cancelWorktreeCreation(): Promise<void> {
-    const creation = this.creatingWorktree;
-    if (creation === null) return;
-    creation.controller.abort(
-      new Error(
-        `Team ${JSON.stringify(this.id)} stopped while its worktree was being created`,
-      ),
-    );
-    // The creating turn reports the failure. Close needs its settled record.
-    await creation.task.catch(() => undefined);
-  }
-
-  /**
    * Close a creation that failed after its record was published, and report
    * why.
    *
@@ -438,13 +364,11 @@ export class TeamService implements Team {
    * goes looking for an orphaned identity to adopt — a leader this Team never
    * held a reference to is not this attempt's to close.
    *
-   * The record was already published, so the Team exists: it is closed rather
-   * than removed, and the concrete name stays taken. The closed write runs
-   * first, the same order dissolve uses, so nothing racing this creation can
-   * still admit into it while its children come down; {@link destroyChildren}
-   * — the same routine dissolve runs — follows regardless of whether that
-   * write landed, because a creation that could not be undone cleanly must
-   * still say what originally went wrong.
+   * The closed write runs first, then {@link destroyChildren}, then `closed`
+   * resolves unconditionally so plugins holding this Team from
+   * `dispatcher.hooks.team` release their state even if the closed-record
+   * write failed. Only the durable closed record may authorize physical
+   * checkout reclaim.
    */
   private async abandonCreated(error: unknown): Promise<never> {
     const note = 'Team creation failed';
@@ -457,13 +381,10 @@ export class TeamService implements Team {
       closed = true;
     });
     await collectShutdownFailure(failures, () => this.destroyChildren(note));
-    // Only the durable record can ask for the reclaim, and only after it says
-    // closed. If the commit did not land, the checkout stays exactly as it is
-    // and this Team keeps whatever it prepared.
+    this.closeFromRecord();
     if (closed) {
-      this.closeFromRecord();
       await collectShutdownFailure(failures, () =>
-        this.reclaimWorktrees(false),
+        this.worktree.reclaimAll(false),
       );
     }
     if (failures.length === 1) throw error;
@@ -494,13 +415,10 @@ export class TeamService implements Team {
         runtimeCwd: record.runtime_cwd,
       },
     });
-    // The collection passes an acquired, initialized record owner.
-    deps.dispatcherHooks.team.call(service, { origin: 'rebuild' });
-    // Seed members before a fresh leader is created: creating one publishes
-    // the aggregate from this roster from the awaited create result, and
-    // an aggregate that omitted the Team's existing members would be a false
-    // fact, not a partial one.
-    await service.seedMembers();
+    // Complete durable recovery (members, leader lookup, and Workflow
+    // reconciliation) before invoking `dispatcher.hooks.team` so a recovery
+    // failure never leaves plugins holding a discarded Team or leaked timer.
+    await service.roster.seedMembers();
     const opened = await openTeamLeader(
       {
         teamId: service.id,
@@ -509,28 +427,23 @@ export class TeamService implements Team {
       },
       record,
     );
-    if (opened === null) {
-      service.leader_ = await service.createLeader({
-        leaderName: record.leader_name,
-        agentRuntime: record.leader_agent_runtime,
-        sourceCwd: record.repo_cwd,
-        sourceRepo: record.source_repo,
-        runtimeCwd: record.runtime_cwd,
-        intent: record.intent,
-        identityPrompt: record.leader_identity_prompt,
-        skillSources: record.leader_skill_sources,
-      });
-    } else {
-      service.remember(
-        opened.identity.name,
-        'team_leader',
-        opened.identity.status,
-      );
-      service.leader_ = await service.buildLeader(opened);
-    }
-    // A Team rebuilt from disk reconciles the Workflow records its previous
-    // process left running before anything can reach it.
     await service.workflowService.recover();
+    deps.dispatcherHooks.team.call(service, { origin: 'rebuild' });
+    try {
+      if (opened === null) {
+        service.leader_ = await service.createLeader(record);
+      } else {
+        service.roster.remember(
+          opened.identity.name,
+          'team_leader',
+          opened.identity.status,
+        );
+        service.leader_ = await service.buildLeader(opened);
+      }
+    } catch (error) {
+      service.closeFromRecord();
+      throw error;
+    }
     return service;
   }
 
@@ -544,8 +457,7 @@ export class TeamService implements Team {
    * write while earlier children stop. Check dispatcher admission, then the
    * durable closed fact, as the addressed collection lookups do. Dissolving
    * before that write is checked by the child's ordinary Team fence, not by
-   * this access operation. Adapters keep their own argument-parsing order and
-   * admission span: child lookup only, or the full dissolve/channel request.
+   * this access operation.
    */
   admitLeaderTools<T>(operation: () => Promise<T>): Promise<T> {
     return this.deps.fence.admit(async () => {
@@ -613,15 +525,8 @@ export class TeamService implements Team {
    * The answer is the submission, not the outcome. For a non-forced dissolve,
    * the one read that can refuse the whole operation runs before that answer;
    * once it passes, this Team owns the background write-closed, destroy, and
-   * reclaim. A precheck refusal leaves the Team untouched and the fence never
-   * rises, so it can be asked again; a run that ends mid-dissolve after the
-   * closed record lands leaves that record durably closed regardless — a
-   * closed Team is never rebuilt, so whatever `destroyChildren` had not yet
-   * reached when the process ended stays exactly as it was, inert residue
-   * under a Team nothing will reopen.
-   *
-   * Once its entry admits the request, a second submission joins the first
-   * rather than dismantling the same Team twice.
+   * reclaim. Once its entry admits the request, a second submission joins the
+   * first rather than dismantling the same Team twice.
    */
   async dissolve(input: TeamDissolveCommand): Promise<TeamDissolveReceipt> {
     const note = requireLifecycleText(input.note, 'Team dissolve note');
@@ -632,11 +537,7 @@ export class TeamService implements Team {
     const record = this.deps.record.retain();
     try {
       if (!input.force) {
-        await assertTeamWorktreesCleanForDissolve({
-          record: this.mustRecord(),
-          worktrees: this.deps.worktrees,
-          assessMembers: () => this.teammateCollection.assessWorktrees(),
-        });
+        await this.worktree.assertCleanForDissolve();
       }
     } catch (error) {
       await record.release();
@@ -648,8 +549,7 @@ export class TeamService implements Team {
       return this.dissolveReceipt();
     }
     // Published before it runs, so the fence is up from this moment and no
-    // caller sees a Team that still looks open. Observed, never awaited: the
-    // operation belongs to this Team, so its failure is this Team's to report.
+    // caller sees a Team that still looks open.
     const task = Promise.resolve()
       .then(() => this.runDissolve({ ...input, note }))
       .finally(() => record.release());
@@ -665,18 +565,9 @@ export class TeamService implements Team {
   /**
    * Write closed, then destroy every child and reclaim the worktree — the
    * whole dissolve, behind the receipt.
-   *
-   * The precheck `dissolve` already ran is the only refusal this operation
-   * still has to offer, so the closed write below is the one reversible step
-   * left. First cancel any unfinished checkout so the patch reads its final
-   * disposition. A failed write clears the fence and the next turn can create
-   * the checkout again. Once that write lands the Team is
-   * over for good — destroying its children and reclaiming its worktree are
-   * both best-effort from here: attempted, logged on failure, never rolled
-   * back, because there is nothing left to roll back to.
    */
   private async runDissolve(input: TeamDissolveCommand): Promise<void> {
-    await this.cancelWorktreeCreation();
+    await this.worktree.cancelMaterialize();
     try {
       await this.updateRecord(
         closedTeamRecordPatch(this.mustRecord(), input.note, input.force),
@@ -696,7 +587,7 @@ export class TeamService implements Team {
     }
     this.closeFromRecord();
     try {
-      await this.reclaimWorktrees(input.force);
+      await this.worktree.reclaimAll(input.force);
     } catch (error) {
       this.logDissolveError('Team managed worktree cleanup failed', error);
     }
@@ -713,35 +604,11 @@ export class TeamService implements Team {
     );
   }
 
-  /** Only after every runtime stop has been attempted may force discard work. */
-  private async reclaimWorktrees(force: boolean): Promise<void> {
-    const failures: unknown[] = [];
-    await collectShutdownFailure(failures, () =>
-      this.teammateCollection.reclaimWorktrees(force),
-    );
-    await collectShutdownFailure(failures, () =>
-      settleTeamWorktreeCleanup(this.deps.record, this.deps.worktrees),
-    );
-    throwShutdownFailures(
-      failures,
-      `Team ${JSON.stringify(this.id)} worktree cleanup failed`,
-    );
-  }
-
   /**
    * Destroy every resource this Team holds, once its own closed record
-   * already makes it unreachable: Workflows first (stop runs, release held
-   * members' locks, keep history), then the scheduler's own store, then every
-   * member through the collection's `closeAll`, then the leader.
-   *
-   * Every step is attempted and its failure collected — a resource that will
-   * not close still leaves the Team's own record closed, so nothing here can
-   * undo that. An Agent this fails to close keeps its identity on disk as
-   * inert residue: a closed Team is never rebuilt, so nothing materializes it
-   * again.
-   * `this.leader_` is `null` only for a Team whose creation failed before a
-   * leader ever existed; dissolve and abandoned-creation cleanup share this
-   * one routine.
+   * already makes it unreachable: Workflows first, then the scheduler's own
+   * store, then every member through the collection's `closeAll`, then the
+   * leader. Every step is attempted and its failure collected.
    */
   private async destroyChildren(note: string): Promise<void> {
     const failures: unknown[] = [];
@@ -766,19 +633,10 @@ export class TeamService implements Team {
 
   /**
    * Give back the runtime authority this Team holds, without closing it.
-   *
-   * Only Agents this process actually materialized are reached: a Team's
-   * durable members that never ran hold nothing to release, and materializing
-   * them here would make a host stop touch entities it never started. Nothing
-   * new is written — a Team is closed by dissolve, never by a process
-   * stopping. After stopping producers, drain their accepted record writes.
-   * One failure never prevents the remaining resources from being
-   * released. The leader is `null` only for a Team whose creation failed
-   * before it ever existed, in which case this Team is never tracked and
-   * never reached here.
+   * Only Agents this process actually materialized are reached.
    */
   async stopForHost(): Promise<void> {
-    await this.cancelWorktreeCreation();
+    await this.worktree.cancelMaterialize();
     const leader = this.leader_;
     const failures: unknown[] = [];
     await collectShutdownFailure(failures, () =>
@@ -800,46 +658,38 @@ export class TeamService implements Team {
   /**
    * Submit one turn to this Team's TeamLeader.
    *
-   * This is the Team's single leader-submission entry: a Channel delivery, an
-   * admin/agent submission, and any later invoker all reach the leader through
-   * it, so the submission is stated once by the caller instead of being
-   * re-derived per call site. The ordinary submission's `completionRecipient`
-   * is supplied only when a Core-side initiator awaits this turn's completion;
-   * a Channel-originated turn has none, because the leader answers on its own
-   * Channel.
-   *
-   * The leader's runtime is started by the submission itself, never ahead of
-   * it. The entity announces the input, starts its runtime, and ends the
-   * display with the provider's own error when that start fails — but only
-   * for a start that happens inside its admitted-input span. Starting the
-   * leader here first put a codex start failure before the announcement, so
-   * nothing was announced and nothing ended, and the Channel's receipt card
-   * stayed on its opening label with no error.
-   *
-   * A persisted `starting` Team with a valid leader identity is the
-   * recoverable tail of Team creation; it becomes `running` once its leader
-   * has taken a turn.
+   * This is the Team's single leader-submission entry. `team.hooks.leaderInput`
+   * runs via `launchRefresh.shouldRefresh()` inside `AgentService`'s duplicate
+   * admission ledger, so duplicate `sourceId` deliveries and closing Teams
+   * never invoke plugin input hooks or request a launch refresh.
    */
   async submitInput(
     input: TeammateSubmitInput,
     origin: TeamLeaderInputOrigin = 'dispatcher',
   ): Promise<TurnAdmission> {
     return this.admitTeam(async () => {
-      await this.materializeWorktree();
-      const prepared = await prepareLeaderInputForPlugins(
-        this.hooks,
-        input,
-        origin,
-        async () =>
-          this.isClosing() || this.mustRecord().status === 'closed'
-            ? null
-            : teamLeaderOptions(
-                this.leaderOptionDeps(),
-                this.mustLeader().current(),
-              ),
-      );
+      await this.worktree.materialize();
       this.assertOpen();
-      const admission = await this.mustLeader().submitInput(...prepared);
+      const admission = await this.mustLeader().submitInput(input, {
+        launchRefresh: {
+          shouldRefresh: async () => {
+            this.assertOpen();
+            return (
+              await runLeaderInputHook(this.hooks.leaderInput, {
+                origin,
+                text: input.text,
+              })
+            ).refreshLaunch;
+          },
+          compose: async () =>
+            this.isClosing() || this.mustRecord().status === 'closed'
+              ? null
+              : teamLeaderOptions(
+                  this.leaderOptionDeps(),
+                  this.mustLeader().current(),
+                ),
+        },
+      });
       if (
         admission.status === 'submitted' &&
         this.mustRecord().status === 'starting'
@@ -851,17 +701,25 @@ export class TeamService implements Team {
   }
 
   leaderBusy(): boolean {
-    return this.leader_?.isBusy() ?? false;
+    return this.worktree.isMaterializing || (this.leader_?.isBusy() ?? false);
   }
 
-  submitLeader(
+  async submitLeader(
     input: TeamPluginMessageInput,
   ): Promise<TeamPluginSubmissionResult> {
-    return submitTeamLeaderFromPlugin(
-      (task) => this.admit(task),
-      (submission, origin) => this.submitInput(submission, origin),
-      input,
+    const admission = await this.admit(() =>
+      this.submitInput(
+        {
+          source: AGENT_TASK_SOURCE,
+          text: input.text,
+          reminder: AGENT_PEER_REMINDER,
+          ...(input.attrs !== undefined ? { attrs: input.attrs } : {}),
+          ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+        },
+        'plugin',
+      ),
     );
+    return toSubmissionResult(admission);
   }
 
   /**
@@ -869,9 +727,7 @@ export class TeamService implements Team {
    *
    * Crosses each owner's admission fence exactly once: `admitTeam` verifies
    * this Team is neither dissolving nor closed, and `dispatcherRecipient`
-   * enters the owning Dispatcher's work fence inside `submitInput`. No
-   * completion recipient is attached, so a reply arrives only if the
-   * Dispatcher explicitly sends one.
+   * enters the owning Dispatcher's work fence inside `submitInput`.
    */
   reportToDispatcher(prompt: string): Promise<TurnAdmission> {
     return this.admitTeam(() => {
@@ -900,11 +756,6 @@ export class TeamService implements Team {
   /**
    * Open this Team's admissions: resume accepting Workflow runs and arm the
    * scheduler. Both steps are idempotent.
-   *
-   * Runs once, right after creation succeeds, and again for every Team a
-   * daemon start rebuilds (`TeamCollection.startAdmissions()`). Dissolve never
-   * calls this: once it has written this Team's record closed there is
-   * nothing left to reopen.
    */
   async startAdmissions(): Promise<void> {
     await this.workflowService.start();
@@ -917,83 +768,27 @@ export class TeamService implements Team {
     this.scheduler_.stop();
   }
 
-  /**
-   * Publish one contained Agent's state on the Team's behalf, and republish the
-   * Team aggregate that contains it.
-   *
-   * The role is the owner's, not the record's: this Team's leader is
-   * `team_leader` and everything in its TeammateCollection is `teammate`. A
-   * Dispatcher and its own TeamMates are published by the dispatcher that owns
-   * them, under the roles only it can state.
-   */
-  private publish(
-    identity: AgentEntityIdentity,
-    role: TeamContainedRole,
-  ): void {
-    this.remember(identity.name, role, identity.status);
-    this.publishTeamState(identity.updated_at);
+  private memberMessagingOwner(): TeamMateMessagingOwner {
+    const self = this;
+    return {
+      get teammates() {
+        return self.teammateCollection;
+      },
+      memberOwner: () => self.memberOwner(),
+      submitInput: (input) => self.submitInput(input, 'member'),
+    };
   }
 
-  /**
-   * Republish the Team aggregate alone, for a durable record transition with
-   * no identity change of its own (a status write `TeamService` made
-   * directly, e.g. creation or dissolve).
-   *
-   * The Team that owns this projection states its own aggregate: there is no
-   * second source to ask, since this roster is kept current by every
-   * identity's committed observation and this Team's status is always read
-   * fresh from its own record.
-   */
-  private publishTeamState(occurredAt: number): void {
-    if (!this.deps.coreEvents.hasSources()) return;
-    const team = this.mustRecord();
-    this.deps.coreEvents.publish({
-      schemaVersion: 1,
-      kind: 'team.state',
-      occurredAt,
-      teamName: team.team_id,
-      leaderName: team.leader_name,
-      status: team.status,
-      teammates: [...this.rosterMembers.values()],
-    });
-  }
-
-  /**
-   * Take this Team's existing TeamMates into the roster once, at
-   * materialization. The leader is remembered separately, by `rebuild`
-   * itself once `openTeamLeader` returns it.
-   */
-  private async seedMembers(): Promise<void> {
-    // `memberStatuses()` is `teammateCollection`'s own unfenced roster read
-    // (members-only; the leader is not a member). Seeding this Team's own
-    // aggregate happens while this Team is still materializing, not through
-    // any caller-facing surface, so it must succeed unconditionally rather
-    // than cross either admission fence.
-    for (const member of await this.teammateCollection.memberStatuses()) {
-      this.remember(member.name, 'teammate', member.status);
-    }
-  }
-
-  private remember(
-    name: string,
-    role: TeamContainedRole,
-    status: TeammateStatus,
-  ): void {
-    this.rosterMembers.set(name, { teammateName: name, role, status });
-  }
-
-  private async createLeader(
-    creation: TeamLeaderCreationInput,
-  ): Promise<AgentService> {
-    const unbuilt = await createTeamLeaderAgentForTeam({
-      deps: {
+  private async createLeader(record: TeamRecord): Promise<AgentService> {
+    const unbuilt = await createTeamLeaderAgentForTeam(
+      {
         teamId: this.id,
         teamRoot: this.deps.teamRoot,
         agentServiceFactory: this.deps.agentServiceFactory,
       },
-      creation,
-    });
-    this.publish(unbuilt.identity, 'team_leader');
+      record,
+    );
+    this.roster.publish(unbuilt.identity, 'team_leader');
     return this.buildLeader(unbuilt);
   }
 
@@ -1007,45 +802,36 @@ export class TeamService implements Team {
   }
 
   private async buildLeader(unbuilt: UnbuiltAgent): Promise<AgentService> {
-    return buildTeamLeaderAgent({
-      unbuilt,
-      options: this.leaderOptionDeps(),
-      onTitleChanged: (title) => this.updateRecord({ intent: title }),
-      onState: (identity) => this.publish(identity, 'team_leader'),
-      logError: (error) => {
+    const { options, commitAccepted } = await teamLeaderOptions(
+      this.leaderOptionDeps(),
+      unbuilt.identity,
+    );
+    const leader = unbuilt.build(options);
+    leader.events.on('session.title.changed', (title) => {
+      // Enqueue before returning to the runtime so receipt order is write order.
+      void this.updateRecord({ intent: title }).catch((error: unknown) => {
         this.deps.log.error(
           { team_id: this.id, error: errorMessage(error) },
           'failed to persist Team intent from session title',
         );
-      },
+      });
     });
+    this.roster.observeLeader(leader);
+    commitAccepted();
+    return leader;
   }
 
   /**
    * The one place this Team's durable record is written.
    *
-   * Every lifecycle write this Team makes while it is alive — creation's
-   * `running` transition, recovery's, the dissolve close — lands here, so the
-   * in-memory record this entity answers from is never a stale copy of what is
-   * on disk. It publishes only the aggregate's status transition; the `closed`
-   * fact itself is a separate, later step ({@link closeFromRecord}) so a
-   * dissolve or abandoned creation can destroy its children before anything
-   * evicts this Team.
+   * Publishes only the aggregate's status transition; the `closed` fact itself
+   * is resolved separately ({@link closeFromRecord}) after child teardown.
    */
   private async updateRecord(patch: TeamRecordUpdate): Promise<TeamRecord> {
     const previous = this.mustRecord();
     const updated = await this.deps.record.update(patch);
-    // No separate field to assign: `updated` is already what
-    // `deps.record.current` holds, published through it by the
-    // `TeamRecordHandle.update` call above.
-    // The aggregate reports the same status transitions the record itself
-    // recognizes — every status write goes through this one method, so this is
-    // the whole rule, stated once, for every caller (creation's `running`
-    // transition and dissolve's `closed` transition included). A status the
-    // store dropped because the record was already closed is not this write's
-    // transition, even though `previous` was read before the closed write.
     if (patch.status === updated.status && previous.status !== updated.status) {
-      this.publishTeamState(updated.updated_at);
+      this.roster.publishTeamState(updated.updated_at);
     }
     return updated;
   }
@@ -1058,24 +844,14 @@ export class TeamService implements Team {
   }
 
   /**
-   * Resolve {@link closed} from this Team's already-`closed` record.
-   *
-   * Called once destroying this Team's children has run (succeeded or not),
-   * never at the moment the record write itself lands — see {@link closed}'s
-   * own doc for why the two are kept apart.
+   * Resolve {@link closed} from this Team's record once child teardown has run
+   * (or when post-handoff creation/rebuild failed).
    */
   private closeFromRecord(): void {
     this.resolveClosed(teamClosedFact(this.mustRecord()));
   }
 
-  /**
-   * This Team's leader.
-   *
-   * Held for the Team's whole life once construction succeeds, so this never
-   * reaches into disk or lazily rebuilds anything; reaching this on a `null`
-   * `leader_` is a caller bug, not a state a Team handed to anything outside
-   * itself can be in.
-   */
+  /** This Team's leader, held for the Team's whole life once constructed. */
   private mustLeader(): AgentService {
     if (this.leader_ === null) {
       throw new Error(`Team ${JSON.stringify(this.id)} has no leader`);
@@ -1083,26 +859,12 @@ export class TeamService implements Team {
     return this.leader_;
   }
 
-  /**
-   * The leader this Team holds, for reading only: its current identity and
-   * its running launch. Both are read together synchronously by a caller that
-   * needs both, narrowing generation skew between the published session id and
-   * the running generation's provider and config.
-   */
+  /** The leader this Team holds, for reading only. */
   leaderForRead(): Pick<AgentService, 'current' | 'runningLaunch'> {
     return this.mustLeader();
   }
 
-  /**
-   * One Team's leader as a fenced completion recipient.
-   *
-   * Every completion produced inside a Team goes to that Team's leader, so this
-   * is resolved from ownership rather than from the producing record: one Team,
-   * one leader, one recipient key for as long as the Team exists. Each step
-   * observes the same fence an ordinary submission does — a Team that is
-   * dissolving or already closed reports the delivery as unsupported, so the
-   * completion router falls back instead of reviving a Team being torn down.
-   */
+  /** One Team's leader as a fenced completion recipient. */
   completionRecipient(): CompletionInitiator {
     return this;
   }
@@ -1116,13 +878,32 @@ export class TeamService implements Team {
     };
   }
 
-  prepareCompletion(
+  async prepareCompletion(
     completion: PreparedCompletionFact,
   ): Promise<PreparedCompletionDelivery> {
-    return prepareTeamLeaderCompletion(
-      (task) => this.admitTeam(task),
-      () => this.mustLeader(),
-      completion,
-    );
+    const unavailable = 'Team is closing or unavailable';
+    let prepared: PreparedCompletionDelivery;
+    try {
+      prepared = await this.admitTeam(() =>
+        this.mustLeader().prepareCompletion(completion),
+      );
+    } catch (error) {
+      if (isTeamUnavailable(error)) {
+        return unsupportedPreparedCompletion(unavailable);
+      }
+      throw error;
+    }
+    return Object.freeze({
+      submit: async () => {
+        try {
+          return await this.admitTeam(() => prepared.submit());
+        } catch (error) {
+          if (isTeamUnavailable(error)) {
+            return { status: 'unsupported' as const, reason: unavailable };
+          }
+          throw error;
+        }
+      },
+    });
   }
 }

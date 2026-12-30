@@ -10,17 +10,27 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { DreamuxLogger, LaunchDraft } from '@excitedjs/dreamux-types';
+import type {
+  DreamuxLogger,
+  LaunchDraft,
+  TeamLeaderInputContext,
+  TeammateLaunchDraft,
+} from '@excitedjs/dreamux-types';
 import { AsyncSeriesHook, SyncHook } from 'tapable';
 
 import {
-  composeLaunchDraft,
   isolatedTaps,
-  launchDraftTaps,
+  leaderInputTaps,
   loadPhaseTaps,
   runAsPlugin,
+  runLeaderInputHook,
   tapOwners,
 } from '../src/plugin/hooks.js';
+import {
+  composeLaunchDraft,
+  composeTeammateLaunchDraft,
+  launchDraftTaps,
+} from '../src/plugin/launch-draft.js';
 import { PluginLoadError } from '../src/plugin/loader.js';
 import { deferred } from './helpers/controlled-runtime-provider.js';
 
@@ -504,7 +514,7 @@ describe('composeLaunchDraft', () => {
               description: 'Ping',
               inputSchema: { type: 'object', properties: {} },
             },
-            execute: async () => ({ ok: true, structured: {} }),
+            execute: async () => ({ ok: true, value: {} }),
           },
         ],
       });
@@ -518,5 +528,150 @@ describe('composeLaunchDraft', () => {
     expect(draft.instructions).toEqual(['kept']);
     expect(draft.mcpServers).toEqual([]);
     expect(errors.map((e) => e.fields['tap'])).toEqual(['colliding']);
+  });
+
+  it('defers onAccepted until commitAccepted() and invokes it at most once', async () => {
+    const { log } = recordingLog();
+    const hook = launchHook(log, 'launch');
+    let acceptedCount = 0;
+    hook.tapPromise('deferred', async (draft) => {
+      draft.instructions.push('hello');
+      draft.onAccepted = () => {
+        acceptedCount += 1;
+      };
+    });
+
+    const draft = await composeLaunchDraft(hook, []);
+
+    expect(draft.instructions).toEqual(['hello']);
+    expect(acceptedCount).toBe(0);
+    draft.commitAccepted();
+    expect(acceptedCount).toBe(1);
+    draft.commitAccepted();
+    expect(acceptedCount).toBe(1);
+  });
+
+  it('omits onAccepted for a tap whose skillSources were skipped due to an unreadable required root while keeping instruction-only taps', async () => {
+    const missing = join(await skillRoot(), 'deleted');
+    const pluginRoot = await skillRoot('plugin-skill');
+    const { log, errors } = recordingLog();
+    const hook = launchHook(log, 'launch');
+    let skillTapAccepted = 0;
+    let instructionOnlyAccepted = 0;
+    hook.tapPromise('with-skills', async (draft) => {
+      draft.instructions.push('with-skills');
+      draft.skillSources.push({
+        name: 'plugin',
+        path: pluginRoot,
+        source: 'plugin',
+      });
+      draft.onAccepted = () => {
+        skillTapAccepted += 1;
+      };
+    });
+    hook.tapPromise('instructions-only', async (draft) => {
+      draft.instructions.push('instructions-only');
+      draft.onAccepted = () => {
+        instructionOnlyAccepted += 1;
+      };
+    });
+
+    const draft = await composeLaunchDraft(hook, [
+      { name: 'required', path: missing, source: 'core' },
+    ]);
+    draft.commitAccepted();
+
+    expect(draft.skillSources).toEqual([]);
+    expect(draft.instructions).toEqual(['with-skills', 'instructions-only']);
+    expect(skillTapAccepted).toBe(0);
+    expect(instructionOnlyAccepted).toBe(1);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('atomically rejects taps pushing mcpServers when allowMcpServers is false', async () => {
+    const { log, errors } = recordingLog();
+    const hook = launchDraftTaps(
+      new AsyncSeriesHook<
+        [TeammateLaunchDraft, Readonly<{ teamId: string | null; name: string }>]
+      >(['draft', 'ctx'], 'teammateLaunch'),
+      log,
+    );
+    let rejectedAccepted = 0;
+    let allowedAccepted = 0;
+    hook.tapPromise('push-mcp', async (draft) => {
+      draft.instructions.push('dropped-instruction');
+      draft.mcpServers.push({
+        name: 'extra',
+        tools: [
+          {
+            descriptor: {
+              name: 'ping',
+              title: 'Ping',
+              description: 'Ping',
+              inputSchema: { type: 'object', properties: {} },
+            },
+            execute: async () => ({ ok: true, value: {} }),
+          },
+        ],
+      });
+      draft.onAccepted = () => {
+        rejectedAccepted += 1;
+      };
+    });
+    hook.tapPromise('instructions-only', async (draft) => {
+      draft.instructions.push('kept-instruction');
+      draft.onAccepted = () => {
+        allowedAccepted += 1;
+      };
+    });
+
+    const draft = await composeTeammateLaunchDraft(
+      hook,
+      [],
+      { teamId: 't1', name: 'wf-worker' },
+      { reservedMcpServerNames: ['teammate'], allowMcpServers: false },
+    );
+    draft.commitAccepted();
+
+    expect(draft.instructions).toEqual(['kept-instruction']);
+    expect(draft.mcpServers).toEqual([]);
+    expect(rejectedAccepted).toBe(0);
+    expect(allowedAccepted).toBe(1);
+    expect(errors.map((e) => e.fields['tap'])).toEqual(['push-mcp']);
+  });
+});
+
+describe('leaderInputTaps', () => {
+  it('strictly validates refreshLaunch as a boolean and isolates malformed taps', async () => {
+    const { log, errors } = recordingLog();
+    const hook = leaderInputTaps(
+      new AsyncSeriesHook<[TeamLeaderInputContext]>(['ctx'], 'leaderInput'),
+      log,
+    );
+    runAsPlugin('broken', () =>
+      hook.tapPromise('bad-flag', async (ctx) => {
+        (ctx as unknown as { refreshLaunch: unknown }).refreshLaunch = 'yes';
+      }),
+    );
+    runAsPlugin('healthy', () =>
+      hook.tapPromise('good-flag', async (ctx) => {
+        expect(ctx.origin).toBe('channel');
+        expect(ctx.text).toBe('hello');
+        ctx.refreshLaunch = true;
+      }),
+    );
+
+    const outcome = await runLeaderInputHook(hook, {
+      origin: 'channel',
+      text: 'hello',
+    });
+
+    expect(outcome).toEqual({ refreshLaunch: true });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.fields).toMatchObject({
+      plugin: 'broken',
+      tap: 'bad-flag',
+      hook: 'leaderInput',
+    });
   });
 });

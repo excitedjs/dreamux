@@ -465,7 +465,8 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   root. For a new branch, Dreamux resolves `base_ref` (default `HEAD`) in the
   linked checkout. A TeamMate can reopen or recover its managed checkout from
   the recorded repository and branch after the source linked checkout is
-  removed.
+  removed. (Task:
+  [external Swarm plugin](/.agents/tasks/architecture/external-swarm-plugin/requirement.md).)
 - **Managed worktrees run an optional repository-root setup script.** When
   Dreamux creates a new managed Git worktree (`team.create`, a Dispatcher or
   Team member's first start after a managed `teammate.spawn`, a managed
@@ -1187,23 +1188,29 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   without that plugin's additions. (Domain: [plugins](/.agents/domains/plugins.md).)
 - **Plugins can extend Agent launches.** Launch hooks can append prompt
   instructions, skill sources, and MCP servers (`mcpServers`) for the
-  Dispatcher, a TeamLeader, or a TeamMate. A `teammateLaunch` tap receives the
-  TeamMate's name and owning Team ID, if it has one. For an ordinary
-  TeamMate, `suppressDefaultMemberChannel` removes the default member MCP
-  channel and automatic completion reports to its owner. Plugin-provided
-  MCP servers remain available. (Domain: [plugins](/.agents/domains/plugins.md).)
-- **Plugins can request a TeamLeader launch refresh on input.** The
-  `leaderInput` hook receives the trusted input origin and can append
-  instructions for the turn. It can also request a launch refresh that
-  waits for active turns to settle, reruns `leaderLaunch`, and
-  preserves the runtime session. An interrupt cancels a refresh submission
-  waiting for idle or in runtime teardown. A refresh that has begun composing
-  launch options keeps the accepted options for the next runtime start. (Domain:
+  Dispatcher, a TeamLeader, or an ordinary TeamMate (locked Workflow TeamMates
+  still receive `instructions` and `skillSources` while staying MCP-free). A
+  `teammateLaunch` tap receives the TeamMate's name and owning Team ID, if it
+  has one. For an ordinary TeamMate, `suppressDefaultMemberChannel` removes
+  the default member MCP channel and automatic completion reports to its owner.
+  Plugin-provided MCP servers remain available. (Domain:
   [plugins](/.agents/domains/plugins.md).)
+- **Plugins can request a TeamLeader launch refresh on input.** The
+  `leaderInput` hook receives the trusted input origin and text for every
+  non-duplicate submitted TeamLeader input and can request a launch refresh
+  that waits for active turns to settle (without blocking ordinary inbound),
+  reruns `leaderLaunch`, and preserves the runtime session. An interrupt
+  cancels a refresh submission waiting for idle, composing launch options, or
+  in runtime teardown. A refresh that has begun composing launch options keeps
+  the accepted options for the next runtime start. (Domain:
+  [plugins](/.agents/domains/plugins.md); task:
+  [refactor plugin platform and Swarm](/.agents/tasks/architecture/refactor-plugin-platform-and-swarm/README.md).)
 - **Swarm is an optional external plugin.** Operators can enable
   `@excitedjs/dreamux-plugin-swarm` with
   `npm:@excitedjs/dreamux-plugin-swarm`. The plugin handles Swarm activation
-  and orchestration through the Team hook and member interfaces.
+  and orchestration through the Team hook and member interfaces. (Domain:
+  [plugins](/.agents/domains/plugins.md#external-swarm-plugin); task:
+  [external Swarm plugin](/.agents/tasks/architecture/external-swarm-plugin/README.md).)
 - **A plugin can adjust a Team's creation parameters.** Before a Team is
   built from a `team.create` request that is not a replay of an already
   accepted one, a plugin may change the requested name prefix, intent, leader

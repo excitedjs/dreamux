@@ -23,10 +23,7 @@
  * The ledger is deliberately process-local: it carries no cross-restart
  * delivery guarantee.
  */
-import type {
-  CompletionDeliveryResult,
-  PreparedCompletionDelivery,
-} from '../completion-router/index.js';
+import type { CompletionDeliveryResult } from '../completion-router/index.js';
 import type { AgentEntitySubmissionResult } from './identity.js';
 import type { TurnAdmission } from './turn.js';
 
@@ -188,14 +185,6 @@ export function asCompletionDeliveryResult(
         error: new Error('completion delivery unexpectedly skipped'),
       };
   }
-}
-
-export function unsupportedPreparedCompletion(
-  reason: string,
-): PreparedCompletionDelivery {
-  return Object.freeze({
-    submit: async () => ({ status: 'unsupported' as const, reason }),
-  });
 }
 
 /**

@@ -36,21 +36,33 @@ function toPluginMcpDelegate(
     call: async (call) =>
       guard(async (): Promise<McpDelegateResult> => {
         const tool = byName.get(call.name)!;
-        const outcome = await tool.execute(
+        const outcome: unknown = await tool.execute(
           call.arguments as Readonly<Record<string, JsonValue>>,
         );
-        if (outcome === null || typeof outcome !== 'object') {
+        if (
+          outcome === null ||
+          typeof outcome !== 'object' ||
+          Array.isArray(outcome) ||
+          typeof (outcome as { ok?: unknown }).ok !== 'boolean'
+        ) {
           throw new Error(
-            `plugin MCP tool '${call.name}' returned a non-object result`,
+            `plugin MCP tool '${call.name}' returned a malformed result envelope`,
           );
         }
-        return outcome.ok === true
+        const typed = outcome as
+          | {
+              ok: true;
+              value: Readonly<Record<string, JsonValue>>;
+              text?: string;
+            }
+          | { ok: false; message: string };
+        return typed.ok
           ? {
               ok: true,
-              structured: outcome.structured,
-              ...(outcome.text !== undefined ? { text: outcome.text } : {}),
+              structured: typed.value,
+              ...(typed.text !== undefined ? { text: typed.text } : {}),
             }
-          : { ok: false, message: outcome.message };
+          : { ok: false, message: typed.message };
       }),
   };
 }

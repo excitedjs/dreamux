@@ -10,9 +10,10 @@ import type {
   AgentRuntimeSkillSource,
   AgentRuntimeStatus,
 } from './agent-runtime.js';
-import type { ChannelProvider, McpToolDescriptor } from './channel.js';
+import type { ChannelProvider } from './channel.js';
 import type { JsonValue } from './json.js';
 import type { DreamuxLogger } from './logger.js';
+import type { McpToolDescriptor, McpToolResult } from './mcp.js';
 import type {
   TeamCreateParams,
   TeamCreateRepoRequest,
@@ -163,9 +164,11 @@ export interface Dispatcher {
      */
     createTeam: AsyncSeriesWaterfallHook<[TeamCreateParams]>;
     /**
-     * Runs right after a Team object is constructed: on creation (before the
-     * Team record is written, so the object may be discarded when the name is
-     * taken) and on rebuild. Taps here should only tap the Team's own hooks.
+     * Runs once a Team has a committed durable record: on creation (after the
+     * Team record is published, never for discarded name-taken candidates or
+     * pre-record failures) and on rebuild (after durable recovery finishes).
+     * Every Team handed here either stays live until dissolve / host stop or
+     * resolves {@link Team.closed} if post-handoff construction/start fails.
      */
     team: SyncHook<[Team, { readonly origin: 'create' | 'rebuild' }]>;
     /**
@@ -243,6 +246,11 @@ export interface TeamPluginMemberSpawnInput {
 /** One message delivered to a Team member or TeamLeader through a plugin Team port. */
 export interface TeamPluginMessageInput {
   readonly text: string;
+  /**
+   * Optional XML envelope attributes rendered onto the submission root tag.
+   * Each key must match Core's safe tag name pattern
+   * (`^[A-Za-z_][A-Za-z0-9_.-]*$`); invalid keys throw.
+   */
   readonly attrs?: Readonly<Record<string, string>>;
   readonly sourceId?: string;
 }
@@ -274,20 +282,18 @@ export type TeamLeaderInputOrigin =
   'channel' | 'dispatcher' | 'member' | 'cron' | 'plugin';
 
 /**
- * Inbound turn context handed to `team.hooks.leaderInput` before the turn is
- * submitted to the TeamLeader runtime.
+ * Inbound turn context handed to `team.hooks.leaderInput` after duplicate
+ * admission checks and before the turn is submitted to the TeamLeader runtime.
  */
 export interface TeamLeaderInputContext {
   /** The Core entry point that submitted this input. */
   readonly origin: TeamLeaderInputOrigin;
-  readonly source: string;
   readonly text: string;
-  /** Additional standing instructions appended to this turn's reminder. */
-  readonly appendInstructions: string[];
   /**
    * Set to `true` to recompute `team.hooks.leaderLaunch` and recycle any live
    * leader runtime (waiting for active turns to settle and preserving the
-   * runtime's durable `session_id`) before submitting this turn.
+   * runtime's durable `session_id`) before submitting this turn. Must remain a
+   * boolean; setting a non-boolean drops the tap.
    */
   refreshLaunch: boolean;
 }
@@ -298,14 +304,17 @@ export interface Team {
   readonly name: string;
   /** The Team's runtime cwd. */
   readonly workspace: string;
-  /** Resolves once after this Team is durably closed and child teardown has run. */
+  /**
+   * Resolves once after this Team is durably closed and child teardown has run,
+   * or when post-handoff creation/rebuild fails before the Team becomes live.
+   */
   readonly closed: Promise<unknown>;
   /** Controlled member-management port, fenced by this Team and its Dispatcher. */
   readonly members: TeamPluginMembersPort;
   /**
    * Authoritative Core activity fact for this Team's leader: `true` when the
-   * leader currently has an unsettled Core-admitted turn or a runtime start in
-   * flight.
+   * leader currently has an unsettled Core-admitted turn, a runtime start or
+   * launch refresh in flight, or Team worktree materialization in flight.
    */
   leaderBusy(): boolean;
   /**
@@ -328,35 +337,20 @@ export interface Team {
      */
     leaderLaunch: AsyncSeriesHook<[TeamLeaderLaunchDraft]>;
     /**
-     * Runs on every TeamLeader input before submission. Plugins can observe
-     * inbound text, append turn-scoped instructions, or request a
-     * session-preserving runtime launch refresh (`refreshLaunch = true`).
+     * Runs on every non-duplicate submitted TeamLeader input (Channel,
+     * Dispatcher/admin, member, cron, plugin), excluding automatic member or
+     * workflow completion pushbacks. Plugins can observe inbound text and
+     * origin or request a session-preserving runtime launch refresh
+     * (`refreshLaunch = true`).
      */
     leaderInput: AsyncSeriesHook<[TeamLeaderInputContext]>;
   }>;
 }
 
-/**
- * Outcome returned by a plugin-contributed MCP tool handler.
- *
- * Nonempty `text` is the complete model-facing result; omitted or empty text
- * exposes `structured` instead. A refusal (`ok: false`) surfaces `message`
- * directly to the model.
- */
-export type PluginMcpToolResult =
-  | {
-      readonly ok: true;
-      readonly structured: Readonly<Record<string, JsonValue>>;
-      readonly text?: string;
-    }
-  | { readonly ok: false; readonly message: string };
-
 /** One tool contributed by a plugin MCP server. */
 export interface PluginMcpTool {
   readonly descriptor: McpToolDescriptor;
-  execute(
-    args: Readonly<Record<string, JsonValue>>,
-  ): Promise<PluginMcpToolResult>;
+  execute(args: Readonly<Record<string, JsonValue>>): Promise<McpToolResult>;
 }
 
 /** One MCP server contributed by a plugin through a launch hook. */
@@ -384,9 +378,11 @@ export interface LaunchDraft {
   readonly skillSources: AgentRuntimeSkillSource[];
   readonly mcpServers: PluginMcpServer[];
   /**
-   * Optional callback invoked by Core only after this tap's entire draft
-   * passes validation and is merged into the launch composition. Not called if
-   * the tap throws or its skill sources / MCP servers are rejected.
+   * Optional callback invoked by Core once after this tap's entire draft
+   * passes validation (including skill roots) and Core commits the composed
+   * launch options to the built Agent or refreshed runtime generation. Not
+   * called if the tap throws, its skill sources or MCP servers are rejected or
+   * skipped, or the launch/refresh fails before committing.
    */
   onAccepted?: () => void;
 }

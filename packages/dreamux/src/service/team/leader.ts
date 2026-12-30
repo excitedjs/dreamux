@@ -1,5 +1,4 @@
 import type {
-  AgentRuntimeSkillSource,
   AgentRuntimeSystemPrompt,
   Team,
   TeamSummary,
@@ -10,7 +9,7 @@ import {
   bundledSharedSkillRoot,
   bundledTeamLeaderSkillRoot,
 } from '../../platform/paths.js';
-import { composeTeamLeaderLaunchDraft } from '../../plugin/hooks.js';
+import { composeTeamLeaderLaunchDraft } from '../../plugin/launch-draft.js';
 import type { WorkAdmission } from '../../platform/work-fence.js';
 import type { AgentServiceFactory, UnbuiltAgent } from '../agent/factory.js';
 import { createTeamMateMcpDelegate } from '../agent/mcp.js';
@@ -19,20 +18,14 @@ import type {
   AgentEntityWorktreeIdentity,
 } from '../agent/identity.js';
 import { childAgentRuntimeId } from '../agent/runtime-id.js';
-import type { AgentService } from '../agent/service.js';
-import type { TeammateLaunchOptions } from '../agent/service-types.js';
+import type { PreparedLaunchRefresh } from '../agent/service-types.js';
 import type { TurnAdmission } from '../agent/turn.js';
 import type { TeammateOps } from '../agent/types.js';
-import type {
-  PreparedCompletionDelivery,
-  PreparedCompletionFact,
-} from '../completion-router/index.js';
 import { pluginMcpDelegates } from '../mcp/plugin-delegates.js';
 import { createCronMcpDelegate } from '../scheduler/mcp.js';
 import type { SchedulerCommands } from '../scheduler/types.js';
 import type { WorkflowOps } from '../workflow-service/index.js';
 import { reuseCwdWorktree } from '../worktree/manager.js';
-import { isTeamUnavailable } from './errors.js';
 import { createLeaderTeamMcpDelegate } from './leader-mcp.js';
 import type {
   TeamCollectionOptions,
@@ -57,25 +50,6 @@ export const TEAM_LEADER_REQUIRED_SKILL_SOURCES = [
     source: 'dreamux-core',
   },
 ] as const;
-
-/**
- * The stable, Team-owned inputs needed to create a TeamLeader.
- *
- * They are exactly what the Team record already holds plus the creation-time
- * prompt and skill roots. The Team supplies these and nothing else: it does not
- * assemble an identity, and it carries no Provider session or Agent lifecycle
- * state of its own to copy in.
- */
-export interface TeamLeaderCreationInput {
-  leaderName: string;
-  agentRuntime: string;
-  sourceCwd: string;
-  sourceRepo: string | null;
-  runtimeCwd: string;
-  intent: string | null;
-  identityPrompt: string | null;
-  skillSources?: readonly AgentRuntimeSkillSource[] | undefined;
-}
 
 /**
  * What every leader creation/open/restore entry in this file is built from:
@@ -112,7 +86,8 @@ export interface TeamLeaderOptions {
 }
 
 /**
- * This leader's role-specific `AgentService` options, computed from the
+ * This leader's role-specific `AgentService` options plus the deferred
+ * `commitAccepted` trigger for accepted launch-hook taps, computed from the
  * identity the factory just created, read, or upserted.
  *
  * Runs the Team's `leaderLaunch` hook before assembling this role's tools
@@ -123,7 +98,7 @@ export interface TeamLeaderOptions {
 export async function teamLeaderOptions(
   deps: TeamLeaderOptions,
   identity: AgentEntityIdentity,
-): Promise<TeammateLaunchOptions> {
+): Promise<PreparedLaunchRefresh> {
   const leaderName = identity.name;
   const { team, mcp, fence } = deps;
   const baseSkills = [
@@ -158,22 +133,25 @@ export async function teamLeaderOptions(
     ),
   ];
   return {
-    runtimeId: childAgentRuntimeId(identity),
-    // This Agent is the Team's leader; the role follows from that ownership.
-    loggerFields: { teammate: leaderName },
-    mcp: {
-      leases: mcp.leases,
-      adminSocketPath: mcp.adminSocketPath,
-      delegates,
+    options: {
+      runtimeId: childAgentRuntimeId(identity),
+      // This Agent is the Team's leader; the role follows from that ownership.
+      loggerFields: { teammate: leaderName },
+      mcp: {
+        leases: mcp.leases,
+        adminSocketPath: mcp.adminSocketPath,
+        delegates,
+      },
+      skillSources: [...baseSkills, ...draft.skillSources],
+      disabledFeatures: [DISABLE_FEATURE_CRON],
+      systemPrompt: teamLeaderSystemPrompt(
+        team.id,
+        deps.workspace,
+        identity.identity_prompt,
+        draft.instructions,
+      ),
     },
-    skillSources: [...baseSkills, ...draft.skillSources],
-    disabledFeatures: [DISABLE_FEATURE_CRON],
-    systemPrompt: teamLeaderSystemPrompt(
-      team.id,
-      deps.workspace,
-      identity.identity_prompt,
-      draft.instructions,
-    ),
+    commitAccepted: draft.commitAccepted,
   };
 }
 
@@ -213,57 +191,6 @@ function teamWorkspaceSentence(workspace: AgentEntityWorktreeIdentity): string {
   return `Your Team's workspace ${workspace.path} is ${kind} (cleanup: ${workspace.cleanup}).`;
 }
 
-/** Fenced completion delivery to one Team's leader. */
-export async function prepareTeamLeaderCompletion(
-  admitTeam: <T>(task: () => Promise<T>) => Promise<T>,
-  leader: () => AgentService,
-  completion: PreparedCompletionFact,
-): Promise<PreparedCompletionDelivery> {
-  const unavailable = () => ({
-    status: 'unsupported' as const,
-    reason: 'Team is closing or unavailable',
-  });
-  let prepared: PreparedCompletionDelivery;
-  try {
-    prepared = await admitTeam(() => leader().prepareCompletion(completion));
-  } catch (error) {
-    if (isTeamUnavailable(error)) {
-      return Object.freeze({ submit: async () => unavailable() });
-    }
-    throw error;
-  }
-  return Object.freeze({
-    submit: async () => {
-      try {
-        return await admitTeam(() => prepared.submit());
-      } catch (error) {
-        if (isTeamUnavailable(error)) return unavailable();
-        throw error;
-      }
-    },
-  });
-}
-
-/** Build one TeamLeader AgentService and bind its Team-facing state/title events. */
-export async function buildTeamLeaderAgent(input: {
-  unbuilt: UnbuiltAgent;
-  options: TeamLeaderOptions;
-  onTitleChanged: (title: string) => Promise<unknown>;
-  onState: (identity: AgentEntityIdentity) => void;
-  logError: (error: unknown) => void;
-}): Promise<AgentService> {
-  const leader = input.unbuilt.build(
-    await teamLeaderOptions(input.options, input.unbuilt.identity),
-  );
-  leader.events.on('session.title.changed', (title) => {
-    void input.onTitleChanged(title).catch((error: unknown) => {
-      input.logError(error);
-    });
-  });
-  leader.events.on('state', input.onState);
-  return leader;
-}
-
 /**
  * Create this Team's leader.
  *
@@ -278,27 +205,26 @@ export async function buildTeamLeaderAgent(input: {
  * after finding no usable aligned identity there, so an orphan left at a
  * reused Team name must not block its own replacement.
  */
-export async function createTeamLeaderAgentForTeam(input: {
-  deps: TeamLeaderLocation;
-  creation: TeamLeaderCreationInput;
-}): Promise<UnbuiltAgent> {
-  const { deps, creation } = input;
+export async function createTeamLeaderAgentForTeam(
+  deps: TeamLeaderLocation,
+  record: TeamRecord,
+): Promise<UnbuiltAgent> {
   return deps.agentServiceFactory.create({
     location: { dir: deps.teamRoot, expectedName: null },
     creation: {
-      name: creation.leaderName,
+      name: record.leader_name,
       teamId: deps.teamId,
-      agentRuntime: creation.agentRuntime,
-      sourceCwd: creation.sourceCwd,
-      sourceRepo: creation.sourceRepo,
-      cwd: creation.runtimeCwd,
-      runtimeCwd: creation.runtimeCwd,
+      agentRuntime: record.leader_agent_runtime,
+      sourceCwd: record.repo_cwd,
+      sourceRepo: record.source_repo,
+      cwd: record.runtime_cwd,
+      runtimeCwd: record.runtime_cwd,
       // A leader runs in its Team's directory; the Team's record owns the
       // checkout underneath it and every cleanup fact about it.
-      worktree: reuseCwdWorktree(creation.runtimeCwd),
-      intent: creation.intent,
-      identityPrompt: creation.identityPrompt,
-      skillSources: creation.skillSources,
+      worktree: reuseCwdWorktree(record.runtime_cwd),
+      intent: record.intent,
+      identityPrompt: record.leader_identity_prompt,
+      skillSources: record.leader_skill_sources,
       status: 'starting',
       replaceExisting: true,
     },

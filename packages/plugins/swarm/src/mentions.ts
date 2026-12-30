@@ -1,25 +1,17 @@
 import {
   COORDINATOR_ALIAS,
   DEFAULT_CHANNEL,
+  SwarmDomainError,
+  getOwn,
+  hasOwn,
+  type SwarmBoardEntry,
   type SwarmMemberRecord,
   type SwarmStateFile,
 } from './types.js';
 
-/** Derive the numbered group when the prefix does not name a standalone member. */
-export function groupMembers(
-  state: SwarmStateFile,
-  prefix: string,
-): SwarmMemberRecord[] {
-  if (Object.hasOwn(state.members, prefix)) return [];
-  const start = `${prefix}-`;
-  return Object.values(state.members).filter(
-    (member) =>
-      member.alias.startsWith(start) &&
-      /^\d+$/.test(member.alias.slice(start.length)),
-  );
-}
-
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+const NUMBERED_SUFFIX_PATTERN = /^(.+)-(\d+)$/;
+const DONE_MARKER = /^\[done\](?:\s|$)/i;
 const PLACEHOLDER_TOKENS = new Set([
   'name',
   'worker',
@@ -30,10 +22,24 @@ const PLACEHOLDER_TOKENS = new Set([
   'member',
 ]);
 
+/** Derive the numbered group when the prefix does not name a standalone member. */
+export function groupMembers(
+  state: SwarmStateFile,
+  prefix: string,
+): SwarmMemberRecord[] {
+  if (hasOwn(state.members, prefix)) return [];
+  const start = `${prefix}-`;
+  return Object.values(state.members).filter(
+    (member) =>
+      member.alias.startsWith(start) &&
+      /^\d+$/.test(member.alias.slice(start.length)),
+  );
+}
+
 /** Validate a Swarm worker alias or base group name. */
 export function validateSwarmAlias(name: string): string {
   if (!NAME_PATTERN.test(name)) {
-    throw new Error(
+    throw new SwarmDomainError(
       `invalid swarm member name '${name}': must match /^[a-z0-9][a-z0-9_-]{0,23}$/`,
     );
   }
@@ -43,7 +49,7 @@ export function validateSwarmAlias(name: string): string {
     name === COORDINATOR_ALIAS ||
     name.startsWith(`${COORDINATOR_ALIAS}-`)
   ) {
-    throw new Error(`swarm member name '${name}' is reserved`);
+    throw new SwarmDomainError(`swarm member name '${name}' is reserved`);
   }
   return name;
 }
@@ -52,7 +58,7 @@ export function validateSwarmAlias(name: string): string {
 export function validateChannelName(name: string): string {
   const normalized = name.startsWith('#') ? name.slice(1) : name;
   if (!NAME_PATTERN.test(normalized)) {
-    throw new Error(
+    throw new SwarmDomainError(
       `invalid swarm channel name '${name}': must match /^[a-z0-9][a-z0-9_-]{0,23}$/`,
     );
   }
@@ -73,6 +79,17 @@ export function stripBoardCode(text: string): string {
   return text.replace(
     /```[\s\S]*?(?:```|$)|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g,
     ' ',
+  );
+}
+
+/** Whether a board entry closes the current Swarm round (`[done]` in `#main` by coordinator with no `@`). */
+export function isSwarmDonePost(entry: SwarmBoardEntry): boolean {
+  return (
+    entry.kind !== 'stall' &&
+    entry.from === COORDINATOR_ALIAS &&
+    entry.channel === DEFAULT_CHANNEL &&
+    entry.mentions.length === 0 &&
+    DONE_MARKER.test(stripBoardCode(entry.text).trimStart())
   );
 }
 
@@ -115,7 +132,7 @@ export function resolveMentions(
 
   const addMember = (alias: string): boolean => {
     if (alias === senderAlias) return false;
-    const member = state.members[alias];
+    const member = getOwn(state.members, alias);
     if (member === undefined || member.killed) {
       return false;
     }
@@ -145,7 +162,7 @@ export function resolveMentions(
         );
         continue;
       }
-      const ch = state.channels[chName];
+      const ch = getOwn(state.channels, chName);
       if (ch === undefined) {
         warnings.push(`unknown channel mention '@#${chName}'`);
         continue;
@@ -162,7 +179,7 @@ export function resolveMentions(
       addCoordinator();
       continue;
     }
-    const direct = state.members[token];
+    const direct = getOwn(state.members, token);
     if (direct !== undefined) {
       if (direct.killed) {
         warnings.push(`mentioned member '@${token}' is killed`);
@@ -208,7 +225,7 @@ export function expandWorkerSlices(
 }[] {
   if (tasks !== undefined) {
     if (tasks.length === 0) {
-      throw new Error('tasks must contain at least one item');
+      throw new SwarmDomainError('tasks must contain at least one item');
     }
     return tasks.map((task, index) => ({
       alias: validateSwarmAlias(`${baseName}-${index + 1}`),
@@ -218,7 +235,7 @@ export function expandWorkerSlices(
   }
   if (n !== undefined) {
     if (!Number.isInteger(n) || n < 1 || n > 32) {
-      throw new Error('n must be an integer between 1 and 32');
+      throw new SwarmDomainError('n must be an integer between 1 and 32');
     }
     if (n === 1) {
       return [{ alias: baseName, promptBrief: brief, sliceTask: null }];
@@ -245,6 +262,35 @@ export function resolveTargetAliases(
   state: SwarmStateFile,
   name: string,
 ): string[] {
-  if (state.members[name] !== undefined) return [name];
+  if (hasOwn(state.members, name)) return [name];
   return groupMembers(state, name).map((m) => m.alias);
+}
+
+/**
+ * Detect concurrent alias or numbered-group prefix conflicts against in-flight
+ * reservations (e.g., `add("worker-3")` racing `add("worker", n: 2)`, or
+ * `add("worker")` racing `add("worker-1")`) while preserving sequential
+ * derived-group additions once prior adds have settled.
+ */
+export function findReservationConflict(
+  reservations: ReadonlyMap<string, string | null>,
+  reservedKeys: readonly string[],
+): string | null {
+  for (const key of reservedKeys) {
+    if (reservations.has(key)) return key;
+    const numbered = NUMBERED_SUFFIX_PATTERN.exec(key);
+    if (numbered !== null && reservations.has(numbered[1]!)) {
+      return numbered[1]!;
+    }
+    const prefix = `${key}-`;
+    for (const active of reservations.keys()) {
+      if (
+        active.startsWith(prefix) &&
+        /^\d+$/.test(active.slice(prefix.length))
+      ) {
+        return key;
+      }
+    }
+  }
+  return null;
 }

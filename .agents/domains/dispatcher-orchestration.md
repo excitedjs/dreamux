@@ -403,7 +403,8 @@ Source:
 - `/packages/dreamux/src/service/team/service.ts`
 - `/packages/dreamux/src/service/team/index.ts`
 - `/packages/dreamux/src/service/team/mcp.ts`
-- `/packages/dreamux/src/service/team/worktree-cleanup.ts`
+- `/packages/dreamux/src/service/team/worktree.ts`
+- `/packages/dreamux/src/service/team/roster.ts`
 - `/packages/dreamux/src/service/agent/index.ts`
 - `/packages/dreamux/src/service/worktree/manager.ts`
 
@@ -425,7 +426,10 @@ The `appended` admission is that delivery's answer: no turn was opened, so no
 settlement follows and the receipt promises none.
 
 An ordinary member's native subscription binds its actual collection owner at
-construction; createLocked binds none. Team and root collections share this rule.
+construction; `createLocked` and members whose `teammateLaunch` draft sets
+`suppressDefaultMemberChannel = true` bind none (disabling member `teammate`
+MCP, owner-messaging guidance, and both native and requested completion
+pushback across spawn and reopen). Team and root collections share this rule.
 A managed TeamLeader has no subscription: only explicitly requested Dispatcher
 team.create prompt/team.send answers carry a reply recipient. Do not derive
 notification routes by walking the management tree. Member reports stop at their
@@ -505,11 +509,18 @@ accept the same `repo` request as `team.create`. Workflow also accepts
 For a pathless managed Team member, the source is
 `team.sourceRepo ?? team.runtimeCwd`. A new branch starts at the commit
 resolved from `base_ref` (default `HEAD`) in the Team directory. An existing
-branch ignores `base_ref`. An explicit path selects the source directly.
-The selected source must be in a Git repository.
+branch ignores `base_ref`. An explicit path selects the repository directly,
+which must be a Git repository (standard checkout, linked worktree, or bare
+repository). When `repo.path` points into a linked worktree,
+`WorktreeManager.prepare` resolves the stable main repository root (via
+`git rev-parse --path-format=absolute --git-common-dir --git-dir` and
+`git worktree list --porcelain`) as `source_repo` — so `.dreamux-worktree.json`,
+`DREAMUX_SOURCE_REPO`, reopen (`identity.source_repo ?? identity.source_cwd`),
+and cleanup never depend on a deletable linked checkout — while resolving a new
+branch's `base_ref` (default `HEAD`) in that linked checkout.
 
 `WorktreeManager.prepare` validates placement outside Dreamux home, resolves
-the selected root with `git rev-parse --show-toplevel`, derives the slug,
+the stable repository root, derives the slug,
 branch, base ref and path, and ensures the self-ignoring `.workspace/`
 boundary. It returns a managed spec with `cleanup_state: "deleted"`. The
 owner publishes that [worktree fact](state-config-and-files.md#agent-identity-records)
@@ -594,16 +605,22 @@ Source: `/packages/dreamux/src/service/agent/index.ts`,
 ### MCP Boundaries
 
 Dreamux-owned orchestration is exposed through MCP tools injected into runtime
-roles. Each surface is an in-server delegate owned by its own domain — Team,
-TeamMate, scheduler, workflow, and one per channel that publishes tools.
+roles. Each built-in surface is an in-server delegate owned by its own domain —
+Team, TeamMate, scheduler, workflow, and one per channel that publishes tools —
+while plugin-contributed MCP servers declared in launch hooks are adapted by
+`/packages/dreamux/src/service/mcp/plugin-delegates.ts` under the caller's
+admission guard.
 
 The role owner assembles its delegates: DispatcherAgent during build,
-`teamLeaderOptions` in `team/leader.ts` when TeamService builds its leader, and
-TeammateCollection's ordinary construction for member send/list. The member
-scope binds the real sender and structural actual owner; Workflow construction
-omits it. `/packages/dreamux/src/service/agent/member-mcp.ts` owns that member
-authority object, its send/list projections, and its admission-only receipt
-wording. The entry point in `agent/mcp.ts` retains the server name and the
+`teamLeaderOptions` in `team/leader.ts` when TeamService builds or refreshes
+its leader, and `buildTeammateServiceOptions` in `agent/launch-options.ts` for
+TeammateCollection (omitting built-in member `teammate` MCP when `createLocked`
+or `suppressDefaultMemberChannel = true`, and excluding plugin `mcpServers` for
+locked Workflow builds via `allowMcpServers: false`). The member scope binds
+the real sender and structural actual owner; Workflow construction omits it.
+`/packages/dreamux/src/service/agent/member-mcp.ts` owns that member authority
+object, its send/list projections, and its admission-only receipt wording. The
+entry point in `agent/mcp.ts` retains the server name and the
 Dispatcher/TeamLeader roster catalogs, forwarding member scopes to their own
 delegate.
 Each holds the actual channel source and
@@ -626,24 +643,31 @@ The token names no dispatcher, Team, or caller; what bounds the capability is
 redeem a token and one who can already holds full admin authority.
 
 `/packages/dreamux/src/mcp/server.ts` is the sole official stdio MCP transport
-and protocol owner. It serves exactly `2026-07-28`, `2025-11-25`, and
-`2025-06-18` and validates the JSON Schemas it advertises. A success with nonempty
+and protocol owner, and `/packages/dreamux/src/mcp/catalog.ts` owns shared
+catalog validation across `plugin/launch-draft.ts`, `service/mcp/leases.ts`,
+and `mcp/shim.ts` (including rejecting top-level `anyOf`/`oneOf`/`allOf`
+combinators on advertised `inputSchema`). `server.ts` serves exactly
+`2026-07-28`, `2025-11-25`, and `2025-06-18` and validates the JSON Schemas it
+advertises. A success with nonempty
 text forwards that complete authored result verbatim in content only, without a
 JSON copy. With absent or empty text it exposes `structuredContent` alongside
 its compact serialized JSON in one `content` text block. Tools that can return text publish no
 output schema. The complete wire contract lives in
-[model-facing writing](model-facing-writing.md#mcp-descriptions-and-results).
+[model-facing-writing](model-facing-writing.md#mcp-descriptions-and-results).
 Each delegate owns its tool visibility, bound scope, result projection, and
 success-text selection; the common admission boundary renders thrown failures.
 
 Source:
 
 - `/packages/dreamux/src/mcp/server.ts`
+- `/packages/dreamux/src/mcp/catalog.ts`
 - `/packages/dreamux/src/mcp/shim.ts`
 - `/packages/dreamux/src/service/mcp/`
+- `/packages/dreamux/src/service/mcp/plugin-delegates.ts`
 - `/packages/dreamux/src/service/dispatcher-service/agent.ts`
 - `/packages/dreamux/src/service/team/leader-mcp.ts`
 - `/packages/dreamux/src/service/channel-service/index.ts`
+- `/packages/dreamux/src/service/agent/launch-options.ts`
 - `/packages/dreamux/src/service/agent/mcp.ts`
 - `/packages/dreamux/src/service/team/mcp.ts`
 - `/packages/dreamux/src/service/scheduler/mcp.ts`

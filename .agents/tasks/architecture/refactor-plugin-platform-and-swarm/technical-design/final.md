@@ -1,0 +1,138 @@
+# Final Technical Design: Refactor Plugin Platform & External Swarm Plugin Architecture
+
+Synthesized from the three domain architecture proposals and verified by independent adversarial design audit against the [Behavior Preservation Checklist](../requirement.md#behavior-preservation-checklist-locked-acceptance-invariants) and [Engineering Whitepaper](/.agents/skills/engineering-whitepaper/SKILL.md).
+
+## 1. Public Contracts & Import Guardrails (`@excitedjs/dreamux-types`, `@excitedjs/eslint-config`)
+
+1. **Neutral MCP contract (`packages/dreamux-types/src/mcp.ts`)**:
+   - Extract `McpToolAnnotations`, `McpToolIcon`, `McpToolDescriptor`, and unified `McpToolResult` into `src/mcp.ts` and re-export from `src/index.ts`:
+     ```ts
+     export type McpToolResult =
+       | {
+           readonly ok: true;
+           readonly value: Readonly<Record<string, JsonValue>>;
+           readonly text?: string;
+         }
+       | { readonly ok: false; readonly message: string };
+     ```
+   - `src/channel.ts` imports those four types from `./mcp.js` and keeps backwards-compatible aliases `ChannelMcpToolAnnotations`, `ChannelMcpToolIcon`, `ChannelMcpToolDescriptor`, and `export type ChannelMcpToolOutcome = McpToolResult` — leaving `feishu-channel`, `settleJsonInvoke`, and external Channel providers unchanged.
+   - `src/plugin.ts` imports `McpToolDescriptor` and `McpToolResult` from `./mcp.js`, deletes duplicate `PluginMcpToolResult`, and types `PluginMcpTool.execute(...): Promise<McpToolResult>`.
+2. **Converged `TeamLeaderInputContext` & `Team` (`packages/dreamux-types/src/plugin.ts`)**:
+   - Delete zero-caller `appendInstructions: string[]` and `source: string`:
+     ```ts
+     export interface TeamLeaderInputContext {
+       readonly origin: TeamLeaderInputOrigin;
+       readonly text: string;
+       refreshLaunch: boolean;
+     }
+     ```
+   - Keep the 5-value `TeamLeaderInputOrigin` (`'channel' | 'dispatcher' | 'member' | 'cron' | 'plugin'`).
+   - Do **not** add `Team.ready` (rejected as unpaid public surface that would hang on lazy rebuilds and break synchronous `onAccepted` watchdog startup).
+   - Update JSDoc on `Dispatcher.hooks.team` (post-commit guarantee), `Team.hooks.leaderInput` (submitted inputs only, excluding automatic completion pushbacks), `LaunchDraft.onAccepted` (post-commit guarantee), and `TeamPluginMessageInput.attrs` (`SAFE_TAG_NAME` key constraint).
+3. **ESLint import boundary (`packages/eslint-config/index.js`)**:
+   - Add `'@excitedjs/dreamux-plugin-swarm'` and `'@excitedjs/dreamux-plugin-swarm/*'` to `PROVIDER_PACKAGES_BAN` so `packages/dreamux/src/**` can never import the devDependency Swarm package.
+
+## 2. Core Plugin Foundation & Team Lifecycle (`packages/dreamux/src/`)
+
+### 2.1 Splitting `src/plugin/` (`hooks.ts` & `launch-draft.ts`)
+
+- **`src/plugin/hooks.ts`** (~290 code LOC): `AsyncLocalStorage` owner tracking (`runAsPlugin`, `asOwner`, `tapOwners`), `invoke`, `guardPluginInterceptors`, `install`, `reportSkipped`, consolidated `installRuntimeHook` (removing 4x repeated interceptor-guard boilerplate), `isolatedTaps`, `loadPhaseTaps`, `waterfallTaps`, `leaderInputTaps`, and `runLeaderInputHook`.
+  - `leaderInputTaps` removes `appendInstructions`/`source` and enforces strict boolean `sub.refreshLaunch` (non-boolean throws and is isolated/logged per tap).
+- **`src/plugin/launch-draft.ts`** (~320 code LOC, acyclic import from `./hooks.js`, zero re-exports): `validatePluginMcpServers`, `LaunchComposition`, `ComposedLaunchDraft<D>` (`D & { commitAccepted(): void }`), `launchDraftTaps`, `composeLaunchDraft`, `composeTeamLeaderLaunchDraft`, and `composeTeammateLaunchDraft`.
+  - **Deferred post-commit `onAccepted`**: `LaunchComposition.accept()` queues `{ label, fn }` instead of firing mid-hook, and skips queueing `onAccepted` when a tap contributed `skillSources` that were skipped due to an unreadable Core required skill root. `commitAccepted()` is idempotent one-shot and runs only after launch options actually commit (`DispatcherAgent.build`, `TeammateCollection` post-`selfCloseIfClosing`, `TeamService.buildLeader`, and `AgentService.performLaunchRefresh` after `recycleForLaunchRefresh` returns `'applied'`).
+  - **Locked Workflow MCP exclusion**: `composeTeammateLaunchDraft` accepts `{ reservedMcpServerNames, allowMcpServers?: boolean }`. When `allowMcpServers === false`, any tap pushing `sub.mcpServers.length > 0` fails validation and is atomically skipped so `onAccepted` never fires falsely and dangling tool instructions cannot leak.
+
+### 2.2 Honest `dispatcher.hooks.team` & Curing `service/team/` (R57 / Whitepaper §6)
+
+- **`TeamService.createNew` & `abandonCreated`**:
+  - Run `optionalLifecycleText`, `deps.names.allocate`, and `deps.record.create` **before** firing `dispatcher.hooks.team`. A name-taken `published === null` returns `null` with zero plugin handoffs.
+  - Once `published !== null`, publish Team state, fire `dispatcher.hooks.team.call(service, { origin: 'create' })`, and build the leader.
+  - In `abandonCreated`, call `closeFromRecord()` unconditionally after `destroyChildren(note)` (even if the closed-record write failed) so `team.closed` always settles for any discarded instance while `worktree.reclaimAll(false)` stays guarded by `if (closed)`.
+- **`TeamService.rebuild`**:
+  - Run `roster.seedMembers()`, `openTeamLeader(...)`, and `workflowService.recover()` (verified leader-independent) **before** firing `dispatcher.hooks.team` and `buildLeader`.
+  - Wrap leader creation/build in `try { ... } catch (error) { service.closeFromRecord(); throw error; }`, guaranteeing every Team handed to plugins either lives until normal close/stop or settles `team.closed`.
+- **Removing R57 single-caller closure bags**:
+  - Delete `prepareTeamLeaderCompletion` and `buildTeamLeaderAgent` from `service/team/leader.ts` and `submitTeamLeaderFromPlugin` / `prepareLeaderInputForPlugins` from `service/team/plugin-port.ts`, folding them directly back into `TeamService`.
+  - Introduce two zero-closure collaborator-owned classes in `service/team/` (service tier in `.dependency-cruiser.cjs`):
+    - **`service/team/worktree.ts`** (replacing `worktree-cleanup.ts`): `TeamWorktree` holding `{ teamId, record, worktrees, members }`, owning `creating`, `isMaterializing`, `materialize()`, `cancelMaterialize()`, `assertCleanForDissolve()`, and `reclaimAll(force)` plus `closedTeamRecordPatch` / `settleTeamWorktreeCleanup`.
+    - **`service/team/roster.ts`**: `TeamRoster` holding `{ record, coreEvents, teammates }`, subscribing to `teammates.events.on('state', ...)` in its constructor (R71) and owning `entries`, `observeLeader()`, `seedMembers()`, `remember()`, `publish()`, and `publishTeamState()`.
+  - `TeamService.leaderBusy()` returns `this.worktree.isMaterializing || (this.leader_?.isBusy() ?? false)`.
+  - `TeamService` binds `'cron'` and `'member'` at its own `SchedulerService` and `TeammateCollection` constructor edges, allowing `service/scheduler/index.ts` and `service/agent/member-mcp.ts` to drop their constant literal `origin` parameters.
+- **Dispatcher & MCP delegate hygiene**:
+  - `DispatcherLifecycleOptions` takes `stopHook: SyncHook<[]>` directly instead of a closure `onStop: () => void`.
+  - `service/mcp/plugin-delegates.ts` validates `outcome !== null && typeof outcome === 'object' && typeof outcome.ok === 'boolean'` (throwing inside `McpLeaseRegistry.invoke` so malformed returns log stack traces) and maps `outcome.value -> structured`.
+
+## 3. Core Agent Launch Refresh & Module Cleanup (`packages/dreamux/src/service/agent/`)
+
+### 3.1 Cohesive Module Split (Curing `agent/service.ts` 699/700)
+
+- **`service/agent/launch-refresh.ts`** (new, service tier): Sole owner of `LaunchRefreshGate`, refresh coalescing, idle wait, `/stop` cancellation, and swap-to-start handoff (with `PreparedLaunchRefresh`, `LaunchRefreshHook`, and `SubmitInputOptions` in `service-types.ts`).
+- **`service/agent/completion-reporter.ts`** (new, service tier): Cohesive owner of one entity's outgoing completion delivery tracking (`InFlightWork`, first-failure retention, `report()`, `converge()`), constructed with plain immutable args `(policy, source, role)`.
+- **`service/agent/turn.ts`**: Restored strictly to `Turn`, `TurnAdmission`, `TurnOutcome`, `EntityTurn`, `TurnTracker`, `asError`, and shared `raceWithAbort`.
+- **`service/agent/submission.ts`**: Restored to 100% source-agnostic envelope rendering; `prepareCompletionSubmission` moves to `service/agent/completion-renderer.ts`.
+- **`service/agent/admission.ts`**: Restored strictly to `AdmissionLedger` + `TurnAdmission` mappers; `unsupportedPreparedCompletion` moves to `service/completion-router/index.ts` (shared by `AgentService` and `TeamService`).
+- **`service/agent/launch-options.ts`**: Keeps invoking `teammateLaunch` on `createLocked` (`ordinary === false`) with `{ reservedMcpServerNames: [TEAMMATE_MCP_SERVER_NAME], allowMcpServers: ordinary }`, attaching plugin MCP delegates only when `ordinary === true`, and returning `{ options, commitAccepted }`.
+- **`service/agent/index.ts`**: Wraps `onCreated` + `teammateOptions` + `unbuilt.build` in `createFreshEntity` with `unbuilt.close` on throw; invokes `commitAccepted()` only after `publish` + `selfCloseIfClosing` succeed; returns `{ teammate, status: 'stopped' }` synchronously in `sendAdmitted` when `activeOnly === true && !resolved.isActive()`.
+
+### 3.2 Cross-Slice Launch Refresh Handshake & Concurrency Fixes
+
+- **Locked interface (`service/agent/service-types.ts`)**:
+  ```ts
+  export interface PreparedLaunchRefresh {
+    readonly options: TeammateLaunchOptions;
+    readonly commitAccepted: () => void;
+  }
+  export interface LaunchRefreshHook {
+    shouldRefresh(): Promise<boolean>;
+    compose(): Promise<PreparedLaunchRefresh | null>;
+  }
+  export interface SubmitInputOptions {
+    readonly launchRefresh?: LaunchRefreshHook;
+  }
+  ```
+- **Post-`AdmissionLedger` `leaderInput`**: `AgentService.submitAdmitted` invokes `launchRefresh.shouldRefresh()` inside `this.admissions.admit(this.ledgerKey, input.sourceId, ...)` and before `projectInput(input)`. Duplicate `sourceId` deliveries and closing Teams never run `leaderInput` or mutate plugin state.
+- **No concurrent double `runtime.stop()`**: `RuntimeGeneration` adds an instance-level `stopping: { runtime, task } | null` fence so `stopOwnedRuntime` joins an in-flight stop on the same runtime instead of calling `runtime.stop()` twice. `recycleForLaunchRefresh(next, stopSignal)` captures `stopGeneration`, loops `while (this.starting !== null)`, rechecks `stopGeneration` and `stopSignal.aborted` before and after `retireRuntimeForReplacement`, and returns `'applied' | 'aborted'`. `performSwap()` checks `stopSignal.aborted || !isActive()` both before and after `compose()`, never calling `commitAccepted()` on host stop, close, or `RuntimeTerminationUnproven` (and setting `phase = 'closing'` on `RuntimeTerminationUnproven` only when `hostStop === null`).
+- **Turn-1 `turn.ended` suppression during `waitIdle()` (zero changes in `feishu-channel`)**: `LaunchRefreshGate` maintains `pendingTokens = new Map<object, number>()` (`token -> observedPrepareId`) and exposes `suppressesTurnEnd()`. `AgentService.observeRuntimeEvent` drops `turn.ended` while `suppressesTurnEnd()` is true so Gen 1's completion cannot prematurely close the incoming refresh's Feishu COT card (leaving it open for Gen 2 completion or `projectFailedEnd`). Right before starting Gen 2 (once `lastCompletedPrepareId` advances), `LaunchRefreshGate` synchronously deletes the winner token and all coalesced tokens with `observedPrepareId < myPrepareId`; `interrupt()` and `abortForStop()` clear `pendingTokens` synchronously before awaiting runtime interrupt/stop.
+- **Zero dropped concurrent member completions**: Inside `LaunchRefreshGate`'s swap task, when swap succeeds and the turn was not canceled, `deps.beginStart()` synchronously initiates `ensureRuntimeStarted(true)` (returning `Promise<AgentRuntime | null>` with unhandled-rejection guard attached) and enters `preSubmit` **before** clearing `this.swap = null`. `admitToRuntime` awaits `acquired.startPromise ?? this.ensureRuntimeStarted(wake)` once, and `AgentService.prepareCompletion` awaits `this.refreshGate.waitForSwap()` before `existingRuntimeAfterStart()`.
+- **Sound happens-before coalescing, `interrupt()`, and `isBusy()`**:
+  - Monotonic `(prepareCounter, lastCompletedPrepareId)` coalesces back-to-back refreshes queued behind Turn 1 only when `lastCompletedPrepareId > observedPrepareId` (a swap whose `compose()` started strictly after this submission's `shouldRefresh()`).
+  - `interruptSettlements = new WeakMap<AbortSignal, Promise<boolean>>()` prevents concurrent `/stop` clobbering and propagates thrown `runtime.interrupt()` as `interruptedByUser = false` so open display cards project failure instead of stranding.
+  - `AgentService.isBusy()` includes `this.refreshGate.isBusy()` (`pendingTokens.size > 0 || swap !== null || !preSubmit.idle`).
+
+## 4. External Swarm Plugin Redesign (`packages/plugins/swarm/`)
+
+### 4.1 Strict Acyclic Module DAG (12 Files, Zero Closure Bags, All < 480 Code LOC)
+
+| Layer | File | Sole Responsibility |
+| --- | --- | --- |
+| 0 | `src/types.ts` | Domain types, config defaults, `SwarmEvent`, `SwarmPluginApi`, `SwarmCaller`, `SwarmDomainError`, `getOwn`/`hasOwn`, `formatSwarmTime`, `assertActiveWorkerCaller`, `canAccessChannel` |
+| 1 | `src/mentions.ts` | Alias/channel validation, `stripBoardCode`, `isSwarmDonePost`, `extractMentionTokens`, `resolveMentions`, `groupMembers`, `expandWorkerSlices`, `resolveTargetAliases`, `findReservationConflict` |
+| 1 | `src/plan.ts` | `parsePlanContent`, `loadPlan`, and `manageSwarmPlan` (moved home from `board.ts`) |
+| 2 | `src/store.ts` | `SwarmStore`: atomic `swarm.json`/`plan.json`, crash-safe `board.jsonl` EOF tail repair, bounded in-memory `boardTail` (`MAX_CACHED_BOARD_ENTRIES = 512`) + async `FileHandle.readLines()` streaming cold reads, incremental `headSeq`/`lastDoneSeq`/`lastRealPost`/`lastPostByAuthor`, `withStateLock`/`withLock`, and `advanceReadCursors` |
+| 3 | `src/channels.ts` | `activeTopicChannels`, `resolveAddChannels`, `manageSwarmChannel` |
+| 3 | `src/roster.ts` | `SwarmRoster`: sole owner of `reservations`, `acceptedWorkerConcreteNames`, `addWorkers`, `killWorkers`, and worker tool acceptance tracking |
+| 3 | `src/status.ts` | Pure read-only status projections (`getSwarmStatusSnapshot`, `readSwarmStatusTable`) using `O(1)` `lastPostForAuthor` |
+| 3 | `src/board.ts` | `postSwarmMessage`, `commitWatchdogStallAlert`, `deliverDoorbells`, and `readSwarmBoard` |
+| 3 | `src/watchdog.ts` | `StallWatchdog` and pure `evaluateStallCandidate` with zero-copy `hasCandidate` + `O(1)` quiet-tick pre-check |
+| 4 | `src/coordinator.ts` | `TeamSwarm` facade owning `store`, `roster`, `watchdog`, and the four Core plugin hook handlers |
+| 4 | `src/mcp.ts` | `buildSwarmMcpServer` (`McpToolResult` with `value:`), complete nested property descriptions, strict runtime validation, `SwarmDomainError`-aware execution |
+| 4 | `src/index.ts` | Plugin factory, config validation, event bus (`emit` + `deepFreeze`), Dispatcher/Team hook wiring |
+
+Deletes `src/kill.ts`, `SwarmBoardContext`, and `SwarmLifecycleContext`.
+
+### 4.2 Verified Defect Fixes
+
+1. **`advanceReadCursors` wedge fix (`store.ts`)**: Treats `observedSeqs.has(entry.seq) || entry.from === caller.alias || entry.kind === 'stall'` as contiguous advancement while still stopping on any unobserved real peer post. Scans `await this.readEntriesAfter(minOpenCursor)` so lagging cursors behind the 512-entry tail never skip evicted unread gaps.
+2. **Prototype-key safety (`types.ts` & all lookups)**: Replaces every unguarded plain-object lookup into `state.members`, `state.channels`, `readSeq`, and `coordinatorReadSeq` with `getOwn`/`hasOwn` (`Object.hasOwn`), eliminating `@constructor`/`#constructor` crashes and watchdog DoS.
+3. **Zero Core `AdmissionLedger` pollution (`board.ts`)**: Removes unused doorbell `sourceId` and the dead `res.status !== 'duplicate'` branch so Swarm wakeups do not evict Feishu/cron dedupe keys from Core's global 1,024-entry ring.
+4. **`addWorkers` consistency (`roster.ts`, `mentions.ts`)**:
+   - Moves `rollbackPendingMember` out of `finally` so `state.members[alias]` is deleted only after `members.close()` succeeds (and in `spawn`'s `.catch()`, only when Core `members.list()` confirms no non-closed member remains, fail-closed if `list()` throws).
+   - Defers assignment `appendBoard` into the first shard's `onCreated(concreteName)` callback (emitting `board.posted` once outside `withLock`), eliminating phantom board posts when all shards fail pre-creation while preserving assignment-before-reply ordering.
+   - Reports `ambiguous` retained shards explicitly (`retained: true, concrete_name`) with actionable guidance instead of masking them as rolled-back failures.
+   - Blocks concurrent prefix/shard reservation races (`worker` vs `worker-N`) while preserving sequential derived-group creation (`report-1`, `report-2` killed via `report`).
+5. **Bounded board cache & `O(1)` quiet watchdog (`store.ts`, `watchdog.ts`)**: Keeps at most 512 entries in `boardTail`, falls back to async `readline` streaming over `board.jsonl` for lagging cursors, older `since`, `seqs`, or quiet-channel `read_board` queries, and checks `!state.active || lastRealPost === null || now - lastRealPost.ts < stallIdleThresholdMs` in `O(1)` with zero `structuredClone` / array copies on quiet ticks.
+6. **Shadow-state drift, helper prompt, and MCP errors (`roster.ts`, `coordinator.ts`, `mcp.ts`)**:
+   - Maps `m.killed || core === undefined || core.status === 'closed'` to `'killed'`, `core.busy` to `'working'`, and `core.status === 'stopped' || core.runtimeStatus === null` to `'stopped'`, fixing post-crash `'waiting'` drift and externally Core-closed members.
+   - Filters `assertNoLiveBorrowers` against `coreOther !== undefined && coreOther.status !== 'closed'` so externally closed `inherit` borrowers cannot deadlock `share` owner `kill`.
+   - Routes recursive helper launch prompt `[done]` guidance to `@${member.addedBy}`.
+   - Converts only `SwarmDomainError` to `{ ok: false, message }` in `mcp.ts`, letting unexpected FS/corruption/Core errors propagate to Core's `McpLeaseRegistry.invoke` error logger; validates `workspace` at runtime and documents `goal.*` and `threads.items.*` schema properties.

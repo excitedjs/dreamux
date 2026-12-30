@@ -3,10 +3,11 @@ import type {
   TeamPluginMemberSummary,
 } from '@excitedjs/dreamux-types';
 
-import { stripBoardCode } from './mentions.js';
+import { isSwarmDonePost } from './mentions.js';
 import {
   COORDINATOR_ALIAS,
   DEFAULT_CHANNEL,
+  getOwn,
   type SwarmBoardEntry,
   type SwarmMemberRecord,
   type SwarmPluginConfig,
@@ -25,11 +26,19 @@ export type WatchdogCoreMember = Pick<
 >;
 
 export interface StallWatchdogHost {
-  readSnapshot(): Promise<{
-    readonly state: SwarmStateFile;
-    readonly board: readonly SwarmBoardEntry[];
-  }>;
   isLeaderBusy(): boolean;
+  /**
+   * Inspect the current epoch under the store lock without copying state or
+   * board arrays, short-circuiting quiet/dormant ticks in O(1) before querying
+   * Core member status.
+   */
+  hasCandidate(
+    now: number,
+    evaluate: (
+      state: SwarmStateFile,
+      board: readonly SwarmBoardEntry[],
+    ) => boolean,
+  ): Promise<boolean>;
   listCoreMembers(): Promise<readonly WatchdogCoreMember[]>;
   /**
    * Evaluate against authoritative store state and atomically append the
@@ -43,8 +52,6 @@ export interface StallWatchdogHost {
     ) => StallWatchdogAlert | null,
   ): Promise<boolean>;
 }
-
-const DONE_MARKER = /^\[done\](?:\s|$)/i;
 
 /**
  * Zero-token deterministic stall watchdog.
@@ -92,24 +99,24 @@ export class StallWatchdog {
     this.running = true;
     try {
       if (this.host.isLeaderBusy()) return false;
-      const initial = await this.host.readSnapshot();
-      if (this.stopped) return false;
-      const candidate = evaluateStallCandidate(
-        initial.state,
-        initial.board,
+      const mayStall = await this.host.hasCandidate(
         now,
-        this.config.stallIdleThresholdMs,
-        this.config.stallCooldownMs,
-        null,
+        (state, board) =>
+          evaluateStallCandidate(
+            state,
+            board,
+            now,
+            this.config.stallIdleThresholdMs,
+            this.config.stallCooldownMs,
+            null,
+          ) !== null,
       );
-      if (candidate === null) return false;
+      if (!mayStall || this.stopped || this.host.isLeaderBusy()) return false;
 
-      if (this.host.isLeaderBusy()) return false;
       const coreMembers = await this.host.listCoreMembers();
       if (this.stopped || this.host.isLeaderBusy()) return false;
 
       const coreByConcrete = new Map(coreMembers.map((m) => [m.name, m]));
-      if (hasBusyActiveMember(initial.state, coreByConcrete)) return false;
 
       return await this.host.commitStallAlert((state, board) => {
         if (this.stopped || this.host.isLeaderBusy()) return null;
@@ -127,7 +134,7 @@ export class StallWatchdog {
         return {
           targetAlias: verified.targetAlias,
           channel:
-            state.channels[channel]?.archived === false
+            getOwn(state.channels, channel)?.archived === false
               ? channel
               : DEFAULT_CHANNEL,
           text: `[stall] @${verified.targetAlias} ${verified.reason} (#${seq} in #${channel}) while all members are idle. Call read_board(since=${seq - 1}, channel="${channel}") to review the context, assign the next step, or post [done] in #main.`,
@@ -169,16 +176,6 @@ function hasBusyActiveMember(
   return false;
 }
 
-function isSwarmDonePost(entry: SwarmBoardEntry): boolean {
-  return (
-    entry.kind !== 'stall' &&
-    entry.from === COORDINATOR_ALIAS &&
-    entry.channel === DEFAULT_CHANNEL &&
-    entry.mentions.length === 0 &&
-    DONE_MARKER.test(stripBoardCode(entry.text).trimStart())
-  );
-}
-
 function evaluateStallCandidate(
   state: SwarmStateFile,
   board: readonly SwarmBoardEntry[],
@@ -193,7 +190,7 @@ function evaluateStallCandidate(
   );
 
   const isArchived = (channel: string): boolean => {
-    const ch = state.channels[channel];
+    const ch = getOwn(state.channels, channel);
     return ch === undefined || ch.archived;
   };
 
@@ -244,7 +241,7 @@ function evaluateStallCandidate(
     for (const mentioned of entry.mentions) {
       if ((lastReplyByAuthor.get(mentioned) ?? 0) > entry.seq) continue;
       if (mentioned === COORDINATOR_ALIAS) {
-        const cursor = state.coordinatorReadSeq[entry.channel] ?? 0;
+        const cursor = getOwn(state.coordinatorReadSeq, entry.channel) ?? 0;
         return {
           targetAlias: COORDINATOR_ALIAS,
           trigger: entry,
@@ -254,12 +251,12 @@ function evaluateStallCandidate(
               : 'has an unanswered mention',
         };
       }
-      const member = state.members[mentioned];
+      const member = getOwn(state.members, mentioned);
       if (
         member !== undefined &&
         isActiveWatchdogMember(member, coreByConcrete)
       ) {
-        const cursor = member.readSeq[entry.channel] ?? 0;
+        const cursor = getOwn(member.readSeq, entry.channel) ?? 0;
         return {
           targetAlias: member.alias,
           trigger: entry,
@@ -278,7 +275,7 @@ function evaluateStallCandidate(
     if (entry.mentions.length > 0) continue;
     if (isArchived(entry.channel)) continue;
     if (entry.from !== COORDINATOR_ALIAS) {
-      const coordCursor = state.coordinatorReadSeq[entry.channel] ?? 0;
+      const coordCursor = getOwn(state.coordinatorReadSeq, entry.channel) ?? 0;
       if (entry.seq > coordCursor) {
         return {
           targetAlias: COORDINATOR_ALIAS,
@@ -290,7 +287,7 @@ function evaluateStallCandidate(
     for (const member of liveMembers) {
       if (entry.from === member.alias) continue;
       if (!member.channels.includes(entry.channel)) continue;
-      const cursor = member.readSeq[entry.channel] ?? 0;
+      const cursor = getOwn(member.readSeq, entry.channel) ?? 0;
       if (entry.seq > cursor) {
         return {
           targetAlias: member.alias,

@@ -1,4 +1,10 @@
-import type { SwarmPlanContent, SwarmPlanFile } from './types.js';
+import {
+  SwarmDomainError,
+  type JsonRecord,
+  type SwarmEvent,
+  type SwarmPlanContent,
+  type SwarmPlanFile,
+} from './types.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -28,7 +34,7 @@ export function parsePlanContent({
       !isOptionalString(goal['line']) ||
       Object.keys(goal).some((key) => key !== 'title' && key !== 'line'))
   ) {
-    throw new Error(
+    throw new SwarmDomainError(
       'goal must be null or an object with a non-empty title and an optional line',
     );
   }
@@ -39,11 +45,17 @@ export function parsePlanContent({
         isNonEmptyString(name) && isNonEmptyString(description),
     )
   ) {
-    throw new Error('tasks must map non-empty names to non-empty descriptions');
+    throw new SwarmDomainError(
+      'tasks must map non-empty names to non-empty descriptions',
+    );
   }
-  if (!Array.isArray(threads)) throw new Error('threads must be an array');
+  if (!Array.isArray(threads)) {
+    throw new SwarmDomainError('threads must be an array');
+  }
   const parsedThreads = threads.map((thread: unknown) => {
-    if (!isRecord(thread)) throw new Error('each thread must be an object');
+    if (!isRecord(thread)) {
+      throw new SwarmDomainError('each thread must be an object');
+    }
     const { id, title, goal, tasks } = thread;
     if (
       !isNonEmptyString(id) ||
@@ -55,7 +67,7 @@ export function parsePlanContent({
         (key) => !['id', 'title', 'goal', 'tasks'].includes(key),
       )
     ) {
-      throw new Error(
+      throw new SwarmDomainError(
         'each thread needs a non-empty id and title, an optional goal, and an array of task names',
       );
     }
@@ -85,9 +97,46 @@ export function loadPlan(raw: unknown): SwarmPlanFile {
   ) {
     throw new Error('corrupted plan.json: expected version 1 plan object');
   }
-  return {
-    ...parsePlanContent(raw),
-    version: 1,
-    updatedAt: raw['updatedAt'],
-  };
+  try {
+    return {
+      ...parsePlanContent(raw),
+      version: 1,
+      updatedAt: raw['updatedAt'],
+    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`corrupted plan.json: ${detail}`);
+  }
+}
+
+export interface SwarmPlanStore {
+  withLock<T>(fn: () => Promise<T>): Promise<T>;
+  currentPlan(): SwarmPlanFile;
+  savePlan(content: SwarmPlanContent): Promise<SwarmPlanFile>;
+}
+
+/** Read or replace the persisted Overview plan, emitting only on writes. */
+export async function manageSwarmPlan(
+  deps: {
+    readonly store: SwarmPlanStore;
+    readonly dispatcherId: string;
+    readonly teamId: string;
+    readonly emit: (event: SwarmEvent) => void;
+  },
+  content?: SwarmPlanContent,
+): Promise<JsonRecord> {
+  const plan = await deps.store.withLock(async () =>
+    content === undefined
+      ? deps.store.currentPlan()
+      : deps.store.savePlan(content),
+  );
+  if (content !== undefined) {
+    deps.emit({
+      kind: 'plan.updated',
+      dispatcherId: deps.dispatcherId,
+      teamId: deps.teamId,
+      plan,
+    });
+  }
+  return plan;
 }

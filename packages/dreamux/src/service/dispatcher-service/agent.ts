@@ -25,7 +25,7 @@ import {
   bundledSharedSkillRoot,
   dispatcherDir,
 } from '../../platform/paths.js';
-import { composeLaunchDraft } from '../../plugin/hooks.js';
+import { composeLaunchDraft } from '../../plugin/launch-draft.js';
 import { pluginMcpDelegates } from '../mcp/plugin-delegates.js';
 import type { AgentServiceFactory } from '../agent/factory.js';
 import {
@@ -117,7 +117,9 @@ export class DispatcherAgent {
         dispatcherIdentityReconcile(existing, identityInput),
       role: 'dispatcher',
     });
-    this.service = unbuilt.build(await this.dispatcherOptions());
+    const { options, commitAccepted } = await this.dispatcherOptions();
+    this.service = unbuilt.build(options);
+    commitAccepted();
     return this.service;
   }
 
@@ -127,9 +129,10 @@ export class DispatcherAgent {
    * `append`; plugin skill roots follow the bundled roots, fenced against
    * them.
    */
-  private async dispatcherOptions(): Promise<
-    Omit<TeammateServiceOptions, 'role'>
-  > {
+  private async dispatcherOptions(): Promise<{
+    readonly options: Omit<TeammateServiceOptions, 'role'>;
+    readonly commitAccepted: () => void;
+  }> {
     const builtinSkills = [
       {
         name: 'dispatcher',
@@ -160,27 +163,33 @@ export class DispatcherAgent {
       builtinDelegates.map((delegate) => delegate.name),
     );
     return {
-      mcp: {
-        ...this.opts.mcp,
-        delegates: [
-          ...builtinDelegates,
-          ...pluginMcpDelegates(draft.mcpServers, (operation) =>
-            this.opts.dispatcher.fence.admit(operation),
-          ),
-        ],
+      options: {
+        mcp: {
+          ...this.opts.mcp,
+          delegates: [
+            ...builtinDelegates,
+            ...pluginMcpDelegates(draft.mcpServers, (operation) =>
+              this.opts.dispatcher.fence.admit(operation),
+            ),
+          ],
+        },
+        runtimeId: dispatcherRuntimeId(this.opts.id),
+        // This Agent is the Dispatcher Service's own; the role follows from that.
+        loggerFields: {},
+        skillSources: [...builtinSkills, ...draft.skillSources],
+        disabledFeatures: [DISABLE_FEATURE_CRON],
+        systemPrompt: {
+          replace: [
+            DREAMUX_DISPATCHER_BASE_INSTRUCTIONS,
+            ...draft.instructions,
+          ].join('\n\n'),
+          append: [
+            DREAMUX_DISPATCHER_APPEND_INSTRUCTIONS,
+            ...draft.instructions,
+          ],
+        },
       },
-      runtimeId: dispatcherRuntimeId(this.opts.id),
-      // This Agent is the Dispatcher Service's own; the role follows from that.
-      loggerFields: {},
-      skillSources: [...builtinSkills, ...draft.skillSources],
-      disabledFeatures: [DISABLE_FEATURE_CRON],
-      systemPrompt: {
-        replace: [
-          DREAMUX_DISPATCHER_BASE_INSTRUCTIONS,
-          ...draft.instructions,
-        ].join('\n\n'),
-        append: [DREAMUX_DISPATCHER_APPEND_INSTRUCTIONS, ...draft.instructions],
-      },
+      commitAccepted: draft.commitAccepted,
     };
   }
 

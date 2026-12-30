@@ -42,7 +42,8 @@ the rush path only.
 | `@excitedjs/feishu-transport` | `/packages/channel/feishu-transport/` | platform-I/O core; **sole** importer of `@larksuiteoapi/node-sdk` |
 | `@excitedjs/feishu-channel` | `/packages/channel/feishu-channel/` | always-loaded built-in Feishu plugin: contributes the Channel provider behind `builtin:feishu` and publishes the Feishu extension api |
 | `@excitedjs/dreamux-plugin-bootstrap` | `/packages/plugins/bootstrap/` | built-in opt-in bootstrap plugin behind `builtin:bootstrap` (bundled with `@excitedjs/dreamux`): Dispatcher-only profile and personal Markdown memory files from the Dispatcher cwd's `.workspace/` (`identity.md`, `user.md`, optional `memory.md`) |
-| `@excitedjs/eslint-config` | `/packages/eslint-config/` | private shared ESLint flat config; single source of the sync-IO ban and the 700-line cap |
+| `@excitedjs/dreamux-plugin-swarm` | `/packages/plugins/swarm/` | external opt-in Swarm collaboration plugin behind `npm:@excitedjs/dreamux-plugin-swarm` (compiles against `@excitedjs/dreamux-types` only): dynamic `swarm it` activation, shared append-only board with `@mentions` and channels, isolated worker worktrees and recursive helpers, plan tracking, read-only plugin API, and zero-token stall watchdog |
+| `@excitedjs/eslint-config` | `/packages/eslint-config/` | private shared ESLint flat config; single source of the sync-IO ban, provider/plugin import boundaries, and the 700-line cap |
 
 Windows native capabilities live in `/packages/dreamux-utils/src/windows-job.ts`
 and `/packages/dreamux-utils/src/windows-security.ts`. Each owner loads Koffi
@@ -127,9 +128,15 @@ admin socket and an opaque lease token, asks `mcp.describe`, forwards to
 (`/packages/dreamux/src/mcp/server.ts`) owns transport, negotiation (exactly
 `2026-07-28`, `2025-11-25`, `2025-06-18`), schema validation, and framing.
 Every tool surface is an in-server delegate owned by its domain under
-`src/service/`. Record-based Team, owner and member delegates share catalog
-publication and dispatch through `service/mcp/projection.ts`; their handlers
-still own admission and argument parsing. The final adapter emits nonempty
+`src/service/` — or, for plugin-contributed MCP servers declared in launch
+hooks, adapted through `/packages/dreamux/src/service/mcp/plugin-delegates.ts`.
+Transport-level catalog validation lives at foundation tier in
+`/packages/dreamux/src/mcp/catalog.ts` (shared by `plugin/launch-draft.ts`,
+`service/mcp/leases.ts`, and `mcp/shim.ts`, including banning top-level
+`anyOf`/`oneOf`/`allOf` combinators on advertised `inputSchema`). Record-based
+Team, owner and member delegates share catalog publication and dispatch through
+`service/mcp/projection.ts`; their handlers still own admission and argument
+parsing. The final adapter emits nonempty
 tool-authored text as one content block without `structuredContent`; absent or
 empty text exposes the structured object as `structuredContent` alongside its
 compact serialized JSON in `content`. Create/send/workflow

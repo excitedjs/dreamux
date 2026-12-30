@@ -49,7 +49,7 @@ import { TeamService, type TeamServiceDeps } from './service.js';
 import { TeamStore, type TeamRecordHandle } from './store.js';
 import { DISPATCHER_TASK_REMINDER } from '../submission-sources.js';
 import { teamSummary } from './team-summary.js';
-import { settleTeamWorktreeCleanup } from './worktree-cleanup.js';
+import { settleTeamWorktreeCleanup } from './worktree.js';
 import type { TeamsPort } from './teams-port.js';
 import {
   owesTeamWorktreeCleanup,

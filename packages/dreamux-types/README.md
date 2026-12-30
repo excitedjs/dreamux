@@ -31,14 +31,20 @@ shared structural types.
   activity queries/pages/errors. Cold reads may expose opaque native turn
   identifiers and a verified transcript path as observations; cursor positions,
   history parsing and settlement correlation remain provider-owned;
+- neutral MCP tool descriptor and result contracts (`McpToolAnnotations`,
+  `McpToolIcon`, `McpToolDescriptor`, and unified `McpToolResult` in
+  `src/mcp.ts`, shared by Channel and plugin MCP servers with
+  `ChannelMcpTool*` / `ChannelMcpToolOutcome` compatibility aliases);
 - Channel provider/session contracts, target shapes, inbound envelope shapes,
-  tool descriptor/call shapes, config/session contexts, optional strict
+  tool call shapes, config/session contexts, optional strict
   collaboration operations, and dispatcher-scoped read-only core event DTOs.
   Channel delivery receipts are status-only and the core event surface carries
   no service Turn submitted/settled events;
 - plugin contracts: `DreamuxPlugin`, its `ContributeHost` / `ServerHost`, the
-  hooked `Dispatcher` / `Team` faces, `LaunchDraft`, and the
-  `DreamuxPluginApis` map a plugin augments to type its published `api`;
+  hooked `Dispatcher` / `Team` faces (`members`, `leaderBusy`, `submitLeader`,
+  `closed`, `leaderInput`, `stop`), `LaunchDraft` (`mcpServers`, `onAccepted`),
+  `TeamLeaderLaunchDraft`, `TeammateLaunchDraft` (`suppressDefaultMemberChannel`),
+  and the `DreamuxPluginApis` map a plugin augments to type its published `api`;
 - a minimal public logger type (`DreamuxLogger`).
 
 It does **not** export runtime implementations, default loggers, loader logic,

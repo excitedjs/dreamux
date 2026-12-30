@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   appendFile,
   mkdir,
+  open,
   readFile,
   rename,
   rm,
@@ -9,15 +10,22 @@ import {
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { isSwarmDonePost } from './mentions.js';
 import { loadPlan } from './plan.js';
-
 import {
+  COORDINATOR_ALIAS,
   DEFAULT_CHANNEL,
+  canAccessChannel,
+  getOwn,
   type SwarmBoardEntry,
+  type SwarmCaller,
   type SwarmPlanContent,
   type SwarmPlanFile,
   type SwarmStateFile,
 } from './types.js';
+
+/** Bounded in-memory board tail window; older entries stream on demand from `board.jsonl`. */
+export const MAX_CACHED_BOARD_ENTRIES = 512;
 
 function isEnoent(error: unknown): boolean {
   return (
@@ -26,6 +34,10 @@ function isEnoent(error: unknown): boolean {
     'code' in error &&
     (error as { code?: unknown }).code === 'ENOENT'
   );
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function createInitialState(): SwarmStateFile {
@@ -50,15 +62,17 @@ export function createInitialState(): SwarmStateFile {
 function loadState(raw: SwarmStateFile | null): SwarmStateFile {
   if (raw === null) return createInitialState();
   if (
-    typeof raw !== 'object' ||
+    !isPlainObject(raw) ||
     raw.version !== 1 ||
-    typeof raw.members !== 'object' ||
-    raw.members === null
+    !isPlainObject(raw.members) ||
+    !isPlainObject(raw.channels) ||
+    !isPlainObject(raw.coordinatorReadSeq)
   ) {
     throw new Error('corrupted swarm.json: expected version 1 state object');
   }
   for (const [key, member] of Object.entries(raw.members)) {
     if (
+      !isPlainObject(member) ||
       typeof member.agentRuntime !== 'string' ||
       member.agentRuntime.trim() === ''
     ) {
@@ -70,6 +84,15 @@ function loadState(raw: SwarmStateFile | null): SwarmStateFile {
   return raw;
 }
 
+interface LoadedBoardIndex {
+  readonly tail: SwarmBoardEntry[];
+  readonly truncated: boolean;
+  readonly headSeq: number;
+  readonly lastDoneSeq: number;
+  readonly lastRealPost: SwarmBoardEntry | null;
+  readonly lastPostByAuthor: Map<string, { seq: number; ts: number }>;
+}
+
 /**
  * Single-source-of-truth durable store for one Team's Swarm under
  * `<stateDir>/<dispatcherId>/<teamId>/`:
@@ -77,15 +100,15 @@ function loadState(raw: SwarmStateFile | null): SwarmStateFile {
  * - `board.jsonl`: append-only NDJSON, sole authority for monotonic `seq`.
  *   On load, any truncated trailing line or missing final newline left behind
  *   by a crash is repaired atomically before subsequent appends so later posts
- *   never concatenate onto a partial record.
+ *   never concatenate onto a partial record. Only the most recent
+ *   {@link MAX_CACHED_BOARD_ENTRIES} entries stay resident in memory; older
+ *   queries stream `board.jsonl` asynchronously on demand.
  * - `swarm.json`: atomic temp+rename roster/channel/read-cursor state.
  * - `plan.json`: atomic temp+rename goal/tasks/threads state.
  *
  * All mutations serialize through an internal promise tail that wraps ONLY
  * local state/disk IO — callers must invoke Core APIs (`members.*`,
  * `submitLeader`) and external event listeners OUTSIDE `withLock`.
- * Failed state mutations and board appends invalidate their cached data. A
- * plan replacement enters the cache only after its atomic write succeeds.
  */
 export class SwarmStore {
   private readonly statePath: string;
@@ -96,7 +119,12 @@ export class SwarmStore {
   private boardAndPlanLoaded = false;
   private state: SwarmStateFile = createInitialState();
   private plan: SwarmPlanFile = loadPlan(null);
-  private board: SwarmBoardEntry[] = [];
+  private boardTail: SwarmBoardEntry[] = [];
+  private boardTruncated = false;
+  private headSeq = 0;
+  private lastDoneSeq = 0;
+  private lastRealPost: SwarmBoardEntry | null = null;
+  private lastPostByAuthor = new Map<string, { seq: number; ts: number }>();
 
   constructor(private readonly dir: string) {
     this.statePath = join(dir, 'swarm.json');
@@ -142,7 +170,13 @@ export class SwarmStore {
   private async ensureBoardAndPlanLoaded(): Promise<void> {
     if (this.boardAndPlanLoaded) return;
     this.plan = loadPlan(await readJsonFile(this.planPath));
-    this.board = await readAndRepairBoardEntries(this.boardPath);
+    const loaded = await readAndRepairBoardIndex(this.boardPath);
+    this.boardTail = loaded.tail;
+    this.boardTruncated = loaded.truncated;
+    this.headSeq = loaded.headSeq;
+    this.lastDoneSeq = loaded.lastDoneSeq;
+    this.lastRealPost = loaded.lastRealPost;
+    this.lastPostByAuthor = loaded.lastPostByAuthor;
     this.boardAndPlanLoaded = true;
   }
 
@@ -154,12 +188,73 @@ export class SwarmStore {
     return this.plan;
   }
 
+  /** Bounded in-memory tail of the board (up to {@link MAX_CACHED_BOARD_ENTRIES}). */
   currentBoard(): readonly SwarmBoardEntry[] {
-    return this.board;
+    return this.boardTail;
+  }
+
+  isBoardTruncated(): boolean {
+    return this.boardTruncated;
   }
 
   latestSeq(): number {
-    return this.board.length === 0 ? 0 : this.board[this.board.length - 1]!.seq;
+    return this.headSeq;
+  }
+
+  currentLastDoneSeq(): number {
+    return this.lastDoneSeq;
+  }
+
+  currentLastRealPost(): SwarmBoardEntry | null {
+    return this.lastRealPost;
+  }
+
+  lastPostForAuthor(alias: string): { seq: number; ts: number } | null {
+    return this.lastPostByAuthor.get(alias) ?? null;
+  }
+
+  /**
+   * Read board entries with `seq > afterSeq`, serving from the bounded tail
+   * cache when covered and streaming `board.jsonl` asynchronously otherwise.
+   */
+  async readEntriesAfter(
+    afterSeq: number,
+  ): Promise<readonly SwarmBoardEntry[]> {
+    if (
+      !this.boardTruncated ||
+      (this.boardTail.length > 0 && afterSeq >= this.boardTail[0]!.seq - 1)
+    ) {
+      return afterSeq <= 0
+        ? this.boardTail
+        : this.boardTail.filter((entry) => entry.seq > afterSeq);
+    }
+    return streamBoardEntries(this.boardPath, (entry) => entry.seq > afterSeq);
+  }
+
+  /** Read all board entries from disk when the in-memory tail is truncated. */
+  async readAllEntries(): Promise<readonly SwarmBoardEntry[]> {
+    return this.readEntriesAfter(0);
+  }
+
+  /**
+   * Read exact board entries by sequence number, serving from the bounded tail
+   * cache when every requested seq is within the cached window.
+   */
+  async readEntriesBySeqs(
+    wanted: ReadonlySet<number>,
+  ): Promise<SwarmBoardEntry[]> {
+    if (wanted.size === 0) return [];
+    let minWanted = Infinity;
+    for (const seq of wanted) {
+      if (seq < minWanted) minWanted = seq;
+    }
+    if (
+      !this.boardTruncated ||
+      (this.boardTail.length > 0 && minWanted >= this.boardTail[0]!.seq)
+    ) {
+      return this.boardTail.filter((entry) => wanted.has(entry.seq));
+    }
+    return streamBoardEntries(this.boardPath, (entry) => wanted.has(entry.seq));
   }
 
   async saveState(): Promise<void> {
@@ -191,7 +286,7 @@ export class SwarmStore {
   }): Promise<SwarmBoardEntry> {
     await mkdir(this.dir, { recursive: true });
     const entry: SwarmBoardEntry = {
-      seq: this.latestSeq() + 1,
+      seq: this.headSeq + 1,
       ts: Date.now(),
       from: input.from,
       channel: input.channel,
@@ -205,8 +300,76 @@ export class SwarmStore {
       this.boardAndPlanLoaded = false;
       throw error;
     }
-    this.board.push(entry);
+    this.headSeq = entry.seq;
+    this.boardTail.push(entry);
+    if (this.boardTail.length > MAX_CACHED_BOARD_ENTRIES) {
+      this.boardTail.shift();
+      this.boardTruncated = true;
+    }
+    if (entry.kind !== 'stall') {
+      this.lastPostByAuthor.set(entry.from, { seq: entry.seq, ts: entry.ts });
+      if (isSwarmDonePost(entry)) {
+        this.lastDoneSeq = entry.seq;
+        this.lastRealPost = null;
+      } else {
+        this.lastRealPost = entry;
+      }
+    }
     return entry;
+  }
+
+  /**
+   * Advance per-channel cursors through every contiguous covered entry up to
+   * the highest observed seq. Entries authored by the caller or `kind: 'stall'`
+   * entries are never unread gaps (matching doorbell bundling), while any
+   * unobserved real post from another author halts cursor advancement.
+   */
+  async advanceReadCursors(
+    caller: SwarmCaller,
+    observed: readonly SwarmBoardEntry[],
+  ): Promise<void> {
+    const cursors =
+      caller.role === COORDINATOR_ALIAS
+        ? this.state.coordinatorReadSeq
+        : getOwn(this.state.members, caller.alias)?.readSeq;
+    if (cursors === undefined) return;
+
+    const observedSeqs = new Set(observed.map((entry) => entry.seq));
+    const openChannels = new Set<string>();
+    let minOpenCursor = Infinity;
+    for (const entry of observed) {
+      if (!canAccessChannel(this.state, caller, entry.channel)) continue;
+      const cursor = getOwn(cursors, entry.channel) ?? 0;
+      if (entry.seq > cursor) {
+        openChannels.add(entry.channel);
+        if (cursor < minOpenCursor) minOpenCursor = cursor;
+      }
+    }
+    if (openChannels.size === 0) return;
+
+    const lastObserved = observed.at(-1)!.seq;
+    const entries = await this.readEntriesAfter(minOpenCursor);
+    let updated = false;
+    for (const entry of entries) {
+      if (entry.seq > lastObserved || openChannels.size === 0) break;
+      if (
+        !openChannels.has(entry.channel) ||
+        entry.seq <= (getOwn(cursors, entry.channel) ?? 0)
+      ) {
+        continue;
+      }
+      if (
+        observedSeqs.has(entry.seq) ||
+        entry.from === caller.alias ||
+        entry.kind === 'stall'
+      ) {
+        cursors[entry.channel] = entry.seq;
+        updated = true;
+      } else {
+        openChannels.delete(entry.channel);
+      }
+    }
+    if (updated) await this.saveState();
   }
 
   /** Fast check used during Team rebuild/launch to see whether `swarm.json` is active. */
@@ -249,27 +412,84 @@ async function atomicWriteJson(
   await atomicWriteText(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-/**
- * Read complete valid JSONL entries from `board.jsonl`. Only an unterminated
- * trailing line at EOF (crash mid-append) is truncated/repaired; a complete
- * newline-terminated malformed line throws loudly instead of silently dropping
- * committed history.
- */
-async function readAndRepairBoardEntries(
+async function streamBoardEntries(
   filePath: string,
+  predicate: (entry: SwarmBoardEntry) => boolean,
 ): Promise<SwarmBoardEntry[]> {
-  let raw: string;
+  let fh;
   try {
-    raw = await readFile(filePath, 'utf8');
+    fh = await open(filePath, 'r');
   } catch (error) {
     if (isEnoent(error)) return [];
     throw error;
   }
-  if (raw === '') return [];
+  const matched: SwarmBoardEntry[] = [];
+  let lineNumber = 0;
+  try {
+    for await (const line of fh.readLines({ encoding: 'utf8' })) {
+      lineNumber += 1;
+      const trimmed = line.trim();
+      if (trimmed === '') continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        throw new Error(`corrupted board.jsonl line ${lineNumber}`);
+      }
+      if (!isValidBoardEntry(parsed)) {
+        throw new Error(`invalid board.jsonl entry at line ${lineNumber}`);
+      }
+      if (predicate(parsed)) matched.push(parsed);
+    }
+  } finally {
+    await fh.close();
+  }
+  return matched;
+}
+
+/**
+ * Validate `board.jsonl`, repair an unterminated trailing EOF line atomically,
+ * and retain only the bounded tail plus O(1) indexes in memory.
+ */
+async function readAndRepairBoardIndex(
+  filePath: string,
+): Promise<LoadedBoardIndex> {
+  let raw: string;
+  try {
+    raw = await readFile(filePath, 'utf8');
+  } catch (error) {
+    if (isEnoent(error)) {
+      return {
+        tail: [],
+        truncated: false,
+        headSeq: 0,
+        lastDoneSeq: 0,
+        lastRealPost: null,
+        lastPostByAuthor: new Map(),
+      };
+    }
+    throw error;
+  }
+  if (raw === '') {
+    return {
+      tail: [],
+      truncated: false,
+      headSeq: 0,
+      lastDoneSeq: 0,
+      lastRealPost: null,
+      lastPostByAuthor: new Map(),
+    };
+  }
   const hasTrailingNewline = raw.endsWith('\n');
   const lines = raw.split('\n');
-  const entries: SwarmBoardEntry[] = [];
   let needsRepair = !hasTrailingNewline;
+  const repairedLines: string[] = [];
+  const tail: SwarmBoardEntry[] = [];
+  let truncated = false;
+  let headSeq = 0;
+  let lastDoneSeq = 0;
+  let lastRealPost: SwarmBoardEntry | null = null;
+  const lastPostByAuthor = new Map<string, { seq: number; ts: number }>();
 
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i]!.trim();
@@ -285,25 +505,44 @@ async function readAndRepairBoardEntries(
       }
       throw new Error(`corrupted board.jsonl line ${i + 1}`);
     }
-    if (isValidBoardEntry(parsed)) {
-      entries.push(parsed);
-    } else {
+    if (!isValidBoardEntry(parsed)) {
       if (isUnterminatedEof) {
         needsRepair = true;
         break;
       }
       throw new Error(`invalid board.jsonl entry at line ${i + 1}`);
     }
+    if (needsRepair) repairedLines.push(JSON.stringify(parsed));
+    headSeq = parsed.seq;
+    tail.push(parsed);
+    if (tail.length > MAX_CACHED_BOARD_ENTRIES) {
+      tail.shift();
+      truncated = true;
+    }
+    if (parsed.kind !== 'stall') {
+      lastPostByAuthor.set(parsed.from, { seq: parsed.seq, ts: parsed.ts });
+      if (isSwarmDonePost(parsed)) {
+        lastDoneSeq = parsed.seq;
+        lastRealPost = null;
+      } else {
+        lastRealPost = parsed;
+      }
+    }
   }
 
   if (needsRepair) {
     const repaired =
-      entries.length === 0
-        ? ''
-        : `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+      repairedLines.length === 0 ? '' : `${repairedLines.join('\n')}\n`;
     await atomicWriteText(filePath, repaired);
   }
-  return entries;
+  return {
+    tail,
+    truncated,
+    headSeq,
+    lastDoneSeq,
+    lastRealPost,
+    lastPostByAuthor,
+  };
 }
 
 function isValidBoardEntry(value: unknown): value is SwarmBoardEntry {
