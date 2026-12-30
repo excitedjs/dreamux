@@ -451,14 +451,12 @@ describe('Core plugin platform extensions', () => {
       if (!stoppingRuntime) await interrupt;
       launchBarrier.resolve();
       stopBarrier.resolve();
-      await expect(interrupt).resolves.toEqual({
-        status: replacesRuntime ? 'idle' : 'interrupted',
-      });
+      await expect(interrupt).resolves.toEqual({ status: 'interrupted' });
       await expect(refresh).resolves.toEqual({ status: 'stopped' });
       expect(nativeInterrupt).toHaveBeenCalledTimes(stoppingRuntime ? 0 : 1);
       expect(provider.runtimes).toHaveLength(1);
       expect(initial.inputs).toHaveLength(1);
-      expect(receivedEvents).toContainEqual(
+      expect(receivedEvents).not.toContainEqual(
         expect.objectContaining({
           kind: 'teammate.activity',
           teammateName: created.leader_name,
@@ -468,6 +466,25 @@ describe('Core plugin platform extensions', () => {
           }),
         }),
       );
+      if (replacesRuntime) {
+        expect(receivedEvents).toContainEqual(
+          expect.objectContaining({
+            kind: 'teammate.activity',
+            teammateName: created.leader_name,
+            activity: expect.objectContaining({ kind: 'turn.interrupted' }),
+          }),
+        );
+        expect(receivedEvents).toContainEqual(
+          expect.objectContaining({
+            kind: 'teammate.activity',
+            teammateName: created.leader_name,
+            activity: expect.objectContaining({
+              kind: 'turn.ended',
+              status: 'interrupted',
+            }),
+          }),
+        );
+      }
 
       const followup = await team.submitInput(
         { source: 'channel', text: 'ordinary follow-up' },
@@ -1045,5 +1062,48 @@ describe('Core plugin platform extensions', () => {
     expect(toolCalls).toBe(1);
 
     stopGate.resolve();
+  });
+
+  it('rejects plugin MCP tools whose inputSchema uses a top-level combinator', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ publishReady: true });
+    const fixture = await dispatcherFixture({ provider });
+    let badAccepted = false;
+
+    fixture.host.hooks.team.tap('bad-combinator-mcp', (team) => {
+      team.hooks.leaderLaunch.tap('add-bad-combinator', (draft) => {
+        draft.mcpServers.push({
+          name: 'bad-combinator',
+          tools: [
+            {
+              descriptor: {
+                name: 'bad_tool',
+                title: 'Bad Tool',
+                description: 'Uses top-level allOf',
+                inputSchema: {
+                  type: 'object',
+                  allOf: [{ required: ['x'] }],
+                  properties: { x: { type: 'string' } },
+                },
+              },
+              execute: async () => ({ ok: true, structured: {} }),
+            },
+          ],
+        });
+        draft.onAccepted = () => {
+          badAccepted = true;
+        };
+      });
+    });
+
+    await fixture.teams.createFromRequest(
+      teamRequest('bad-combinator-team', 'Start leader'),
+    );
+    const rt = provider.runtimes[0]!;
+    expect(rt.context.mcpServers.map((s) => s.name)).not.toContain(
+      'bad-combinator',
+    );
+    expect(badAccepted).toBe(false);
+    rt.submissions[0]!.complete('done');
   });
 });

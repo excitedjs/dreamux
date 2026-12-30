@@ -183,25 +183,6 @@ export function buildSwarmMcpServer(
         type: 'object',
         additionalProperties: false,
         required: ['action'],
-        allOf: [
-          {
-            if: { properties: { action: { const: 'add' } } },
-            then: {
-              required: ['agent_runtime'],
-              ...(coordinator
-                ? { properties: { tasks: shardTasksSchema } }
-                : {}),
-            },
-          },
-          ...(coordinator
-            ? [
-                {
-                  if: { properties: { action: { const: 'plan' } } },
-                  then: { properties: { tasks: planTasksSchema } },
-                },
-              ]
-            : []),
-        ],
         properties: {
           ...(coordinator ? coordinatorProperties : {}),
           action: {

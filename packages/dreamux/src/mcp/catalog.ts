@@ -98,6 +98,7 @@ export function validateMcpToolCatalog(
     const inputSchema = requireSchemaObject(
       obj['inputSchema'],
       `${name}.inputSchema`,
+      true,
     );
     const outputSchema =
       obj['outputSchema'] === undefined
@@ -125,14 +126,26 @@ export function validateMcpToolCatalog(
   });
 }
 
+const TOP_LEVEL_INPUT_SCHEMA_COMBINATORS = ['anyOf', 'oneOf', 'allOf'] as const;
+
 function requireSchemaObject(
   value: unknown,
   label: string,
+  forbidTopLevelCombinators = false,
 ): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label} must be a JSON Schema object`);
   }
   const schema = value as Record<string, unknown>;
+  if (forbidTopLevelCombinators) {
+    for (const combinator of TOP_LEVEL_INPUT_SCHEMA_COMBINATORS) {
+      if (combinator in schema) {
+        throw new Error(
+          `${label} must not have a top-level '${combinator}' (Anthropic-compatible clients reject such tools)`,
+        );
+      }
+    }
+  }
   validateMcpJsonSchema(schema, label);
   return schema;
 }

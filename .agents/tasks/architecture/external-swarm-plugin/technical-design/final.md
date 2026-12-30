@@ -95,16 +95,16 @@ The plugin owns the files below under `<stateDir>/<dispatcherId>/<teamId>/`.
 - `swarm.json` contains version, active flag, title, members, channels, and
   per-channel read cursors. A group is derived from numbered aliases with
   the same prefix when there is no standalone alias for that prefix.
-  Member metadata includes the explicit runtime ID. The alpha loader
-  supplies an unknown runtime if absent and omits obsolete fields from
-  new writes. Core's member status supplies the runtime ID where available.
+  Member metadata requires the explicit runtime ID and fails loudly on
+  corrupted or incomplete records (0.x fail-loud policy, no silent migration).
   Member launch isolation reads this file independently.
 - `plan.json` contains `{ version: 1, goal, tasks, threads, updatedAt }`.
   `goal` is null or `{ title, line? }`. `tasks` is a name-to-description map.
   Each thread contains `{ id, title, goal?, tasks }`, where its tasks are
   names in the plan. The Coordinator reads with no write fields and replaces
   the whole file when it supplies any write field. Omitted fields use their
-  empty defaults. Older alpha shapes load as an empty plan.
+  empty defaults. Loading an existing `plan.json` with an invalid or corrupted
+  shape fails loudly.
 
 The store serializes file mutations. Core calls and API events stay outside
 the store lock. Alias reservations protect concurrent lifecycle operations

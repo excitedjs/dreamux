@@ -13,9 +13,7 @@ import { loadPlan } from './plan.js';
 
 import {
   DEFAULT_CHANNEL,
-  UNKNOWN_LEGACY_RUNTIME,
   type SwarmBoardEntry,
-  type SwarmMemberRecord,
   type SwarmPlanContent,
   type SwarmPlanFile,
   type SwarmStateFile,
@@ -49,46 +47,27 @@ export function createInitialState(): SwarmStateFile {
   };
 }
 
-type StoredMember = Omit<SwarmMemberRecord, 'agentRuntime'> & {
-  readonly agentRuntime?: string | null;
-};
-
-function loadState(
-  raw:
-    | (Omit<SwarmStateFile, 'members'> & {
-        readonly members: Record<string, StoredMember>;
-      })
-    | null,
-): SwarmStateFile {
+function loadState(raw: SwarmStateFile | null): SwarmStateFile {
   if (raw === null) return createInitialState();
-  return {
-    version: raw.version,
-    active: raw.active,
-    title: raw.title,
-    coordinatorReadSeq: raw.coordinatorReadSeq,
-    channels: raw.channels,
-    members: Object.fromEntries(
-      Object.entries(raw.members).map(([key, member]) => [
-        key,
-        {
-          alias: member.alias,
-          concreteName: member.concreteName,
-          addedBy: member.addedBy,
-          workspace: member.workspace,
-          agentRuntime: member.agentRuntime ?? UNKNOWN_LEGACY_RUNTIME,
-          channels: member.channels,
-          killed: member.killed,
-          readSeq: Object.fromEntries(
-            Object.entries(member.readSeq).filter(
-              ([channel]) =>
-                channel === DEFAULT_CHANNEL ||
-                member.channels.includes(channel),
-            ),
-          ),
-        },
-      ]),
-    ),
-  };
+  if (
+    typeof raw !== 'object' ||
+    raw.version !== 1 ||
+    typeof raw.members !== 'object' ||
+    raw.members === null
+  ) {
+    throw new Error('corrupted swarm.json: expected version 1 state object');
+  }
+  for (const [key, member] of Object.entries(raw.members)) {
+    if (
+      typeof member.agentRuntime !== 'string' ||
+      member.agentRuntime.trim() === ''
+    ) {
+      throw new Error(
+        `corrupted swarm.json: member '${key}' must have a non-empty agentRuntime`,
+      );
+    }
+  }
+  return raw;
 }
 
 /**

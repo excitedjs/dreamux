@@ -6,7 +6,7 @@ export interface SwarmPluginConfig {
   readonly stallCheckIntervalMs: number;
   /** Minimum idle duration before raising a `[stall]` alert (default 120_000). */
   readonly stallIdleThresholdMs: number;
-  /** Minimum interval between consecutive `[stall]` alerts (default 300_000). */
+  /** Minimum interval before escalating a worker `[stall]` alert to `@coordinator` (default 300_000). */
   readonly stallCooldownMs: number;
 }
 
@@ -18,7 +18,6 @@ export const DEFAULT_SWARM_CONFIG: SwarmPluginConfig = Object.freeze({
 
 export const DEFAULT_CHANNEL = 'main';
 export const COORDINATOR_ALIAS = 'coordinator';
-export const UNKNOWN_LEGACY_RUNTIME = 'unknown';
 
 export type SwarmWorkspaceMode = 'inherit' | 'share';
 

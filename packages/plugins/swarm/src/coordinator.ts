@@ -33,7 +33,6 @@ import { SwarmStore } from './store.js';
 import {
   COORDINATOR_ALIAS,
   DEFAULT_CHANNEL,
-  UNKNOWN_LEGACY_RUNTIME,
   type JsonRecord,
   type SwarmCaller,
   type SwarmEvent,
@@ -119,7 +118,12 @@ export class TeamSwarm {
   async handleLeaderInput(ctx: TeamLeaderInputContext): Promise<void> {
     if (this.stopped) return;
     if (ctx.origin !== 'channel' && ctx.origin !== 'dispatcher') return;
-    if (!SWARM_TRIGGER_REGEX.test(ctx.text)) return;
+    if (!SWARM_TRIGGER_REGEX.test(ctx.text)) {
+      if (!this.leaderInjected && (await this.store.isPersistedActive())) {
+        ctx.refreshLaunch = true;
+      }
+      return;
+    }
     await this.store.withStateLock(async () => {
       const state = this.store.currentState();
       if (!state.active) {
@@ -217,12 +221,7 @@ export class TeamSwarm {
     }
 
     const { member, defaultChannel } = lookup;
-    const agentRuntime =
-      member.agentRuntime === UNKNOWN_LEGACY_RUNTIME
-        ? ((await this.deps.team.members.list()).find(
-            (entry) => entry.name === concreteName,
-          )?.agentRuntime ?? member.agentRuntime)
-        : member.agentRuntime;
+    const agentRuntime = member.agentRuntime;
     draft.mcpServers.push(
       buildSwarmMcpServer(this, {
         role: 'worker',

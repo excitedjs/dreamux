@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -140,23 +140,31 @@ describe('SwarmStore', () => {
     });
   });
 
-  it('reads an alpha roster and plan without carrying legacy fields into new writes', async () => {
-    const state = {
+  it('fails loudly when persisted swarm.json or plan.json is invalid or corrupted', async () => {
+    const badState = {
       ...createInitialState(),
       members: {
         'coder-1': {
           alias: 'coder-1',
           concreteName: 'old-coder',
           addedBy: 'coordinator',
-          group: 'coder',
           workspace: 'inherit',
           channels: ['main'],
           killed: false,
-          readSeq: { main: 2, old: 9 },
+          readSeq: { main: 2 },
         },
       },
     };
-    await writeFile(join(dir, 'swarm.json'), JSON.stringify(state));
+    await writeFile(join(dir, 'swarm.json'), JSON.stringify(badState));
+    const badStateStore = new SwarmStore(dir);
+    await expect(
+      badStateStore.withStateLock(async () => badStateStore.currentState()),
+    ).rejects.toThrow("corrupted swarm.json: member 'coder-1'");
+
+    await writeFile(
+      join(dir, 'swarm.json'),
+      JSON.stringify(createInitialState()),
+    );
     await writeFile(
       join(dir, 'plan.json'),
       JSON.stringify({
@@ -167,23 +175,10 @@ describe('SwarmStore', () => {
         updatedAt: 1,
       }),
     );
-    const store = new SwarmStore(dir);
-    await store.withLock(async () => {
-      expect(store.currentPlan()).toMatchObject({
-        version: 1,
-        goal: null,
-        tasks: {},
-        threads: [],
-      });
-      expect(store.currentState().members['coder-1']).toMatchObject({
-        agentRuntime: 'unknown',
-        readSeq: { main: 2 },
-      });
-      await store.saveState();
-    });
-    const saved = await readFile(join(dir, 'swarm.json'), 'utf8');
-    expect(saved).not.toContain('"group"');
-    expect(saved).not.toContain('"old"');
+    const badPlanStore = new SwarmStore(dir);
+    await expect(
+      badPlanStore.withLock(async () => badPlanStore.currentPlan()),
+    ).rejects.toThrow();
   });
 
   it('rejects a complete newline-terminated corrupted board.jsonl line instead of dropping history', async () => {
@@ -1077,16 +1072,49 @@ describe('Swarm coordinator', () => {
     },
   );
 
-  it('requires an explicit runtime for add and restricts worker schemas', async () => {
-    const { swarm, spawn } = await createSwarm();
-    const [tool] = buildSwarmMcpServer(swarm, coordinator).tools;
-    expect(tool!.descriptor.inputSchema).toMatchObject({
-      allOf: expect.arrayContaining([
-        expect.objectContaining({
-          then: expect.objectContaining({ required: ['agent_runtime'] }),
-        }),
-      ]),
+  it('refreshes a persisted-active Team when leader tools were not yet injected even without repeating swarm it', async () => {
+    const { swarm } = await createSwarm();
+    await swarm.handleLeaderInput({
+      origin: 'channel',
+      source: 'channel',
+      text: 'Please swarm it',
+      appendInstructions: [],
+      refreshLaunch: false,
     });
+    expect(await swarm.store.isPersistedActive()).toBe(true);
+
+    // Simulate `/stop` cancelling the first refresh before handleLeaderLaunch ran.
+    const followup = {
+      origin: 'channel' as const,
+      source: 'channel',
+      text: 'Continue with the plan',
+      appendInstructions: [] as string[],
+      refreshLaunch: false,
+    };
+    await swarm.handleLeaderInput(followup);
+    expect(followup.refreshLaunch).toBe(true);
+  });
+
+  it('requires an explicit runtime for add, restricts worker schemas, and forbids top-level schema combinators', async () => {
+    const { swarm, spawn } = await createSwarm();
+    const coordServer = buildSwarmMcpServer(swarm, coordinator);
+    const workerServer = buildSwarmMcpServer(swarm, {
+      role: 'worker',
+      alias: 'helper',
+      concreteName: 'tm-helper',
+    });
+    for (const server of [coordServer, workerServer]) {
+      for (const exportedTool of server.tools) {
+        const schema = exportedTool.descriptor.inputSchema as Record<
+          string,
+          unknown
+        >;
+        for (const combinator of ['anyOf', 'oneOf', 'allOf']) {
+          expect(combinator in schema).toBe(false);
+        }
+      }
+    }
+    const [tool] = coordServer.tools;
     const add = {
       action: 'add',
       name: 'parser',
@@ -1106,11 +1134,7 @@ describe('Swarm coordinator', () => {
       tool!.execute({ action: 'agent_runtimes' }),
     ).resolves.toMatchObject({ ok: false });
     expect(spawn).not.toHaveBeenCalled();
-    const [workerTool] = buildSwarmMcpServer(swarm, {
-      role: 'worker',
-      alias: 'parser',
-      concreteName: 'member-parser',
-    }).tools;
+    const [workerTool] = workerServer.tools;
     const schema = workerTool!.descriptor.inputSchema;
     for (const field of ['title', 'description', 'goal', 'tasks', 'threads']) {
       expect(schema).not.toHaveProperty(`properties.${field}`);
@@ -1121,6 +1145,51 @@ describe('Swarm coordinator', () => {
         action: { enum: ['status', 'add', 'kill', 'channel'] },
       },
     });
+  });
+
+  it('skips self-authored and stall posts when bundling an unread doorbell range', async () => {
+    const { swarm, send } = await createSwarm();
+    await swarm.addWorkers(coordinator, {
+      name: 'alice',
+      brief: 'Own feature A',
+      agentRuntime: 'm1',
+    });
+    await swarm.addWorkers(coordinator, {
+      name: 'bob',
+      brief: 'Own feature B',
+      agentRuntime: 'm1',
+    });
+    const aliceCaller = {
+      role: 'worker' as const,
+      alias: 'alice',
+      concreteName: swarm.store.currentState().members['alice']!.concreteName,
+    };
+    const bobCaller = {
+      role: 'worker' as const,
+      alias: 'bob',
+      concreteName: swarm.store.currentState().members['bob']!.concreteName,
+    };
+    // Create an earlier unread gap so alice's own post and a stall alert sit
+    // between alice's cursor and bob's mention.
+    await swarm.postMessage(bobCaller, { text: 'Interim note from bob' });
+    await swarm.postMessage(aliceCaller, { text: 'My own earlier update' });
+    await swarm.store.withLock(() =>
+      swarm.store.appendBoard({
+        from: 'watchdog',
+        channel: 'main',
+        text: '[stall] @alice has an unread board post',
+        mentions: ['alice'],
+        kind: 'stall',
+      }),
+    );
+    send.mockClear();
+    await swarm.postMessage(bobCaller, { text: '@alice ready to review' });
+    expect(send).toHaveBeenCalledTimes(1);
+    const deliveredText = send.mock.calls[0]![1].text;
+    expect(deliveredText).toContain('Interim note from bob');
+    expect(deliveredText).toContain('@alice ready to review');
+    expect(deliveredText).not.toContain('My own earlier update');
+    expect(deliveredText).not.toContain('[stall]');
   });
 
   it('writes and reads a complete replacement plan and emits only for writes', async () => {

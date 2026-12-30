@@ -43,6 +43,14 @@ close option. The audit fixes cover:
   MCP annotations reflect the close operation and durable read cursors.
 - A5. An explicit linked checkout uses the main repository's setup config and
   `DREAMUX_SOURCE_REPO`, while resolving `base_ref` in the linked checkout.
+- Re-review hardening: removed top-level `allOf` from Swarm's `inputSchema` and
+  rejected top-level `anyOf`/`oneOf`/`allOf` across all MCP catalogs in
+  `validateMcpToolCatalog`; converged `/stop` on queued `refreshLaunch` to
+  `{ status: 'interrupted' }` with `turn.interrupted` / `turn.ended('interrupted')`
+  and recovered half-activated Swarm teams on the next ordinary leader input;
+  removed pre-release alpha fallback loaders in `store.ts`/`plan.ts` in favor
+  of 0.x fail-loud validation; skipped self-authored and `[stall]` posts when
+  bundling doorbell unread ranges.
 - A worktree-manager test provides distinct setup files in both checkouts.
   The final runtime selection contract uses `teammate.get_capabilities` for
   discovery, requires `add.agent_runtime`, and removes the Swarm runtime

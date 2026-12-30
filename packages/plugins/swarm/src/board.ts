@@ -488,7 +488,9 @@ async function deliverDoorbells(
                 (post) =>
                   post.seq > prev &&
                   post.seq <= entry.seq &&
-                  post.channel === entry.channel,
+                  post.channel === entry.channel &&
+                  (post.seq === entry.seq ||
+                    (post.from !== alias && post.kind !== 'stall')),
               )
           : [];
         const current = formatDoorbellPost(entry);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  AgentRuntimeInterruptOutcome,
   RuntimeAdmission,
   RuntimeCompletion,
   RuntimeSubmission,
@@ -244,10 +245,17 @@ function raceWithAbort<T>(
 
 type LaunchSwapOutcome = 'retry' | 'stopped' | (() => void);
 
+export type RefreshAcquireResult =
+  | { readonly leavePreSubmit: () => void; readonly interruptedByUser: false }
+  | { readonly leavePreSubmit: null; readonly interruptedByUser: boolean };
+
 /**
  * Coordinates launch-refresh runtime swaps against ordinary submissions:
  * waiting for active turns to settle NEVER blocks ordinary inputs (#63), while
  * the brief idle swap itself serializes concurrent submissions cleanly.
+ *
+ * Also owns user `/stop` cancellation of queued refreshes so a cancelled
+ * refresh never races ahead of an interrupt's terminal projection.
  *
  * `acquirePreSubmit()` checks `swap === null` and registers a pre-submit token
  * in the same synchronous turn with zero microtask yield in between, and
@@ -257,12 +265,74 @@ type LaunchSwapOutcome = 'retry' | 'stopped' | (() => void);
 export class LaunchRefreshGate {
   private swap: Promise<LaunchSwapOutcome> | null = null;
   private readonly preSubmit = new InFlightWork();
+  private pending = 0;
+  private interruptAbort = new AbortController();
+  private interruptInFlight: Promise<void> | null = null;
 
   async acquirePreSubmit(): Promise<() => void> {
     while (this.swap !== null) {
       await this.swap.catch(() => undefined);
     }
     return this.preSubmit.enter();
+  }
+
+  async interrupt(
+    interruptRuntime: () => Promise<AgentRuntimeInterruptOutcome>,
+    onCanceledIdleRefresh: () => void,
+  ): Promise<AgentRuntimeInterruptOutcome> {
+    const canceledRefresh = this.pending > 0;
+    this.interruptAbort.abort();
+    this.interruptAbort = new AbortController();
+    const run = (async (): Promise<AgentRuntimeInterruptOutcome> => {
+      const outcome = await interruptRuntime();
+      if (outcome.status === 'idle' && canceledRefresh) {
+        onCanceledIdleRefresh();
+        return { status: 'interrupted' };
+      }
+      return outcome;
+    })();
+    const marker = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.interruptInFlight = marker;
+    try {
+      return await run;
+    } finally {
+      if (this.interruptInFlight === marker) this.interruptInFlight = null;
+    }
+  }
+
+  async runInterruptibleRefresh(deps: {
+    readonly turns: TurnTracker;
+    readonly stopSignal: AbortSignal;
+    readonly isActive: () => boolean;
+    readonly performSwap: () => Promise<boolean>;
+  }): Promise<RefreshAcquireResult> {
+    const interruptSignal = this.interruptAbort.signal;
+    const signal = AbortSignal.any([deps.stopSignal, interruptSignal]);
+    let leavePreSubmit: (() => void) | null;
+    this.pending += 1;
+    try {
+      leavePreSubmit = await this.runRefresh({
+        turns: deps.turns,
+        signal,
+        isActive: deps.isActive,
+        performSwap: deps.performSwap,
+      });
+    } finally {
+      this.pending -= 1;
+    }
+    if (leavePreSubmit !== null && !signal.aborted) {
+      return { leavePreSubmit, interruptedByUser: false };
+    }
+    leavePreSubmit?.();
+    const interruptedByUser =
+      interruptSignal.aborted && !deps.stopSignal.aborted && deps.isActive();
+    if (interruptedByUser) {
+      await this.interruptInFlight?.catch(() => undefined);
+    }
+    return { leavePreSubmit: null, interruptedByUser };
   }
 
   async runRefresh(deps: {

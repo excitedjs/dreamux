@@ -256,9 +256,12 @@ no name or existing directory is rewritten.
     plugin passing one to `.tap`); a returned thenable is watched the same
     way a throw is, logged and skipped, never left to reject unhandled.
   - Launch hooks: each tap writes into its own empty sub-draft, merged only
-    after the tap resolved and its `skillSources` passed the skill fence. A
-    rejection or a fence violation drops that tap's instructions and skill
-    sources together and is logged; launch continues. The required roots
+    after the tap resolved and its `skillSources` passed the skill fence and
+    its `mcpServers` passed catalog validation (including rejecting top-level
+    `anyOf`/`oneOf`/`allOf` combinators on `inputSchema`). A rejection,
+    collision, or fence violation drops that tap's instructions, skill sources,
+    and MCP servers together and is logged without invoking `onAccepted`;
+    launch continues. The required roots
     (built-in roots, and a TeamLeader identity's persisted roots) are
     canonicalized once per launch, outside any tap's attribution, the first
     time a tap adds a skill root, and every later `accept` reuses that result

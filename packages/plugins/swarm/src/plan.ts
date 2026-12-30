@@ -69,26 +69,25 @@ export function parsePlanContent({
 }
 
 export function loadPlan(raw: unknown): SwarmPlanFile {
+  if (raw === null) {
+    return {
+      version: 1,
+      goal: null,
+      tasks: {},
+      threads: [],
+      updatedAt: Date.now(),
+    };
+  }
   if (
-    isRecord(raw) &&
-    raw['version'] === 1 &&
-    typeof raw['updatedAt'] === 'number'
+    !isRecord(raw) ||
+    raw['version'] !== 1 ||
+    typeof raw['updatedAt'] !== 'number'
   ) {
-    try {
-      return {
-        ...parsePlanContent(raw),
-        version: 1,
-        updatedAt: raw['updatedAt'],
-      };
-    } catch {
-      // The alpha format used a text goal, a task array, and channel-bound threads.
-    }
+    throw new Error('corrupted plan.json: expected version 1 plan object');
   }
   return {
+    ...parsePlanContent(raw),
     version: 1,
-    goal: null,
-    tasks: {},
-    threads: [],
-    updatedAt: Date.now(),
+    updatedAt: raw['updatedAt'],
   };
 }

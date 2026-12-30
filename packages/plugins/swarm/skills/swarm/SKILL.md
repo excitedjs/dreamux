@@ -58,8 +58,9 @@ swarm{action:"add", name:"parser", agent_runtime:"<runtime-id>",
              [done] with the diff summary and the test output when they pass."}
 ```
 
-Call `teammate.get_capabilities` to discover runtime IDs. Use the Team's
-runtime unless the user or assignment specifies another one. Workers
+Call `teammate.get_capabilities` to discover runtime IDs, and check
+`team.status` (`leader_agent_runtime`) for the current Team's runtime ID. Use
+the Team's runtime unless the user or assignment specifies another one. Workers
 receive their runtime ID in their launch instructions and can pass it
 explicitly when spawning helpers.
 

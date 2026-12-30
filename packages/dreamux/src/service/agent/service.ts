@@ -8,6 +8,7 @@ import type {
   RuntimeCompletion,
   TeammateRole,
 } from '@excitedjs/dreamux-types';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import type { ProjectedAgent } from '../dispatcher-core-events/conversation-projection.js';
@@ -106,7 +107,6 @@ export class AgentService {
   private readonly nativeResultRecipient: CompletionInitiator | undefined;
   private lockToken: object | null = null;
   private readonly refreshGate = new LaunchRefreshGate();
-  private interruptAbort = new AbortController();
   /** Aborted synchronously when host stop or close begins so idle waits never strand shutdown. */
   private stopAbort = new AbortController();
   /**
@@ -310,12 +310,13 @@ export class AgentService {
       // gets here, because the original already announced itself.
       this.projectInput(input);
       try {
-        const admission = await this.admitToRuntime(
+        const { admission, interruptedByUser } = await this.admitToRuntime(
           input,
           text,
           options.wake,
           options.prepareLaunch,
         );
+        if (interruptedByUser) return admission;
         // Only a `submitted` admission produces a turn, and only a turn's
         // runtime ever reports a native end. Every other outcome would leave
         // the surface this input just opened waiting forever, so Core ends it
@@ -335,30 +336,32 @@ export class AgentService {
     text: string,
     wake: boolean,
     prepareLaunch?: PrepareLaunchRefresh,
-  ): Promise<TurnAdmission> {
+  ): Promise<{ admission: TurnAdmission; interruptedByUser: boolean }> {
     let leavePreSubmit: (() => void) | null;
     if (prepareLaunch !== undefined) {
-      const signal = AbortSignal.any([
-        this.stopAbort.signal,
-        this.interruptAbort.signal,
-      ]);
-      leavePreSubmit = await this.performLaunchRefresh(prepareLaunch, signal);
-      if (leavePreSubmit === null) return { status: 'stopped' };
-      if (signal.aborted) {
-        leavePreSubmit();
-        return { status: 'stopped' };
+      const acquired = await this.performLaunchRefresh(prepareLaunch);
+      if (acquired.leavePreSubmit === null) {
+        return {
+          admission: { status: 'stopped' },
+          interruptedByUser: acquired.interruptedByUser,
+        };
       }
+      leavePreSubmit = acquired.leavePreSubmit;
     } else {
       leavePreSubmit = await this.refreshGate.acquirePreSubmit();
     }
     let submission: Promise<TurnAdmission>;
     try {
       let runtime = await this.ensureRuntimeStarted(wake);
-      if (runtime === null) return { status: 'stopped' };
+      if (runtime === null) {
+        return { admission: { status: 'stopped' }, interruptedByUser: false };
+      }
       if (input.intent !== undefined) {
         await this.state.update({ intent: input.intent });
         runtime = await this.ensureRuntimeStarted(wake);
-        if (runtime === null) return { status: 'stopped' };
+        if (runtime === null) {
+          return { admission: { status: 'stopped' }, interruptedByUser: false };
+        }
       }
       submission = this.submitRuntimeTurn(
         () => runtime.submit({ text, trigger: triggerForSource(input.source) }),
@@ -367,17 +370,14 @@ export class AgentService {
     } finally {
       leavePreSubmit();
     }
-    return submission;
+    return { admission: await submission, interruptedByUser: false };
   }
 
-  private performLaunchRefresh(
-    prepareLaunch: PrepareLaunchRefresh,
-    signal: AbortSignal,
-  ): Promise<(() => void) | null> {
+  private performLaunchRefresh(prepareLaunch: PrepareLaunchRefresh) {
     const isActive = () => this.phase === 'active' && this.hostStop === null;
-    return this.refreshGate.runRefresh({
+    return this.refreshGate.runInterruptibleRefresh({
       turns: this.turns,
-      signal,
+      stopSignal: this.stopAbort.signal,
       isActive,
       performSwap: async () => {
         const nextOptions = await prepareLaunch();
@@ -489,13 +489,15 @@ export class AgentService {
    * running.
    */
   async interrupt(): Promise<AgentRuntimeInterruptOutcome> {
-    // Cancel refreshes already waiting to swap. New input uses a fresh signal.
-    this.interruptAbort.abort();
-    this.interruptAbort = new AbortController();
-    const runtime = await this.runtimeGeneration
-      .existingRuntimeAfterStart()
-      .catch(() => null);
-    return runtime === null ? { status: 'idle' } : runtime.interrupt();
+    return this.refreshGate.interrupt(
+      async () => {
+        const runtime = await this.runtimeGeneration
+          .existingRuntimeAfterStart()
+          .catch(() => null);
+        return runtime === null ? { status: 'idle' } : runtime.interrupt();
+      },
+      () => this.projectInterruptedEnd(),
+    );
   }
 
   /**
@@ -533,6 +535,22 @@ export class AgentService {
       occurredAt: Date.now(),
       status: 'failed',
       reason,
+    });
+  }
+
+  private projectInterruptedEnd(): void {
+    const occurredAt = Date.now();
+    const agent = this.projectedAgent();
+    this.deps.conversationProjection.projectActivity(agent, {
+      kind: 'turn.interrupted',
+      id: randomUUID(),
+      occurredAt,
+    });
+    this.deps.conversationProjection.projectActivity(agent, {
+      kind: 'turn.ended',
+      occurredAt,
+      status: 'interrupted',
+      reason: null,
     });
   }
 
