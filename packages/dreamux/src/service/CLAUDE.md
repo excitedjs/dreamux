@@ -214,11 +214,13 @@ the Team.
   TeamLeader directly rather than through a leader-holder callback — the Team
   holds its leader for its whole life once `createNew`/`rebuild` succeed, so
   there is no lazy rebuild path.
-  Its retirement broadcast is `readonly closed: Promise<TeamClosedFact>`,
-  resolved once the dissolve's (or abandonment's) destroy pass has run,
-  succeeded or not — not at the moment the `closed` record itself lands — so a
-  host stop racing a dissolve still finds the Team live while its children are
-  mid-destroy; `TeamCollection` awaits it directly
+  Its retirement broadcast is `readonly closed: Promise<TeamClosedFact | null>`,
+  resolved with `TeamClosedFact` once a durable dissolve's (or durable
+  abandonment's) destroy pass has run, succeeded or not — not at the moment the
+  `closed` record itself lands — or with `null` via `retireUnclosed()` when
+  discarding an unclosed instance on failed abandonment/rebuild, so a host stop
+  racing a dissolve still finds the Team live while its children are mid-destroy
+  and no `closed_at` is fabricated; `TeamCollection` awaits it directly
   (`service.closed.then(() => this.evict(...))`) instead of holding a
   subscription. `teams-port.ts` (the `TeamsPort` interface) sits at
   this same tier, depending only on modules outside `team/`, never on the

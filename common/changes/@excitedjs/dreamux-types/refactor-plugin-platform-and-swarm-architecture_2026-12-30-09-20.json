@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Extract neutral MCP tool descriptor and result contracts (`McpToolAnnotations`, `McpToolIcon`, `McpToolDescriptor`, unified `McpToolResult` using `{ ok: true, value, text? }`) into `src/mcp.ts` while keeping `ChannelMcpTool*` and `ChannelMcpToolOutcome` aliases unchanged, replace `PluginMcpToolResult` with `McpToolResult`, remove unused `TeamLeaderInputContext.appendInstructions` and `source` fields, and tighten JSDoc for `Dispatcher.hooks.team`, `Team.hooks.leaderInput`, `LaunchDraft.onAccepted`, and `TeamPluginMessageInput.attrs`.",
+      "comment": "Extract neutral MCP tool descriptor and result contracts (`McpToolAnnotations`, `McpToolIcon`, `McpToolDescriptor`, unified `McpToolResult` using `{ ok: true, value, text? }`) into `src/mcp.ts` while keeping `ChannelMcpTool*` and `ChannelMcpToolOutcome` aliases unchanged, replace `PluginMcpToolResult` with `McpToolResult`, add neutral optional `TeammateActivityEvent.continues` signaling queued follow-up work after `turn.ended`, remove unused `TeamLeaderInputContext.appendInstructions` and `source` fields, and tighten JSDoc for `Dispatcher.hooks.team`, `Team.hooks.leaderInput`, `LaunchDraft.onAccepted`, and `TeamPluginMessageInput.attrs`.",
       "type": "minor",
       "packageName": "@excitedjs/dreamux-types"
     }

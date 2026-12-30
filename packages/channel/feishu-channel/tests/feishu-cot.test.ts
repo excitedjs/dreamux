@@ -1111,6 +1111,63 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
     await closeWithin(seam);
   });
 
+  it('keeps the open card alive on continues: true turn.ended while rendering verbose failure reasons and clearing open tool calls', async () => {
+    const { seam, cot } = adapterHarness();
+    submitInbound(seam, LEADER, 'turn-1', anchorAt('oc_team', 'om_1'));
+    await settle();
+
+    // (a) completed + continues: true does NOT close the card.
+    seam.handle(nativeEnd(LEADER, 'completed', null, true));
+    await settle();
+    expect(cot.cards).toHaveLength(1);
+    expect(cotTerminal(cot.cards[0]!)).toBeNull();
+
+    // (b) failed + reason + continues: true prints the reason in verbose mode,
+    // clears open tool calls, and still keeps the card open.
+    seam.handle(toolCall(LEADER, 'call-stale', 'started'));
+    await settle();
+    expect(cotToolResultCount(cot.cards[0]!)).toBe(0);
+
+    seam.handle(nativeEnd(LEADER, 'failed', 'upstream rate limit', true));
+    await settle();
+    expect(cot.cards).toHaveLength(1);
+    expect(cotTerminal(cot.cards[0]!)).toBeNull();
+    expectOpeningTexts(cot.cards[0]!, ['upstream rate limit']);
+
+    // Stale completion for a tool call from the ended turn is dropped after openCalls.clear().
+    seam.handle(toolCall(LEADER, 'call-stale', 'completed'));
+    await settle();
+    expect(cotToolResultCount(cot.cards[0]!)).toBe(0);
+
+    // (c) Subsequent replacement activity lands on the SAME card and a final
+    // non-continues turn.ended cleanly closes it.
+    seam.handle(message(LEADER, 'replacement turn answer'));
+    seam.handle(nativeEnd(LEADER, 'completed'));
+    await settle();
+    expect(cot.cards).toHaveLength(1);
+    expectOpeningTexts(cot.cards[0]!, [
+      'upstream rate limit',
+      'replacement turn answer',
+    ]);
+    expect(cotTerminal(cot.cards[0]!)).toBe('done');
+
+    // Also verify a final failed non-continues turn.ended closes a continued card as error.
+    submitInbound(seam, LEADER, 'turn-2', anchorAt('oc_team', 'om_2'));
+    await settle();
+    seam.handle(nativeEnd(LEADER, 'completed', null, true));
+    await settle();
+    expect(cot.cards).toHaveLength(2);
+    expect(cotTerminal(cot.cards[1]!)).toBeNull();
+
+    seam.handle(nativeEnd(LEADER, 'failed', 'gen2 boot failed'));
+    await settle();
+    expect(cot.cards).toHaveLength(2);
+    expectOpeningTexts(cot.cards[1]!, ['gen2 boot failed']);
+    expect(cotTerminal(cot.cards[1]!)).toBe('error');
+
+    await closeWithin(seam);
+  });
+
   it('shows an input body whose sourceId this session did not send', async () => {
     const { seam, cot } = adapterHarness();
     const lease = seam.beginInboundSubmission({

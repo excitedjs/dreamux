@@ -16,12 +16,13 @@ import { activeTopicChannels, manageSwarmChannel } from './channels.js';
 import { buildSwarmMcpServer } from './mcp.js';
 import { manageSwarmPlan } from './plan.js';
 import { SwarmRoster } from './roster.js';
-import { getSwarmStatusSnapshot, readSwarmStatusTable } from './status.js';
 import { SwarmStore } from './store.js';
 import {
   COORDINATOR_ALIAS,
   DEFAULT_CHANNEL,
   SwarmDomainError,
+  assertActiveWorkerCaller,
+  formatSwarmTime,
   type JsonRecord,
   type SwarmCaller,
   type SwarmEvent,
@@ -43,10 +44,34 @@ export interface TeamSwarmDeps {
   readonly emit: (event: SwarmEvent) => void;
 }
 
+interface SwarmRosterMemberRow {
+  readonly name: string;
+  readonly role: 'coordinator' | 'worker';
+  readonly state: 'waiting' | 'working' | 'stopped' | 'killed';
+  readonly killed: boolean;
+  readonly last_read_seq: number;
+  readonly read_seq: Readonly<Record<string, number>>;
+  readonly last_post_seq: number | null;
+  readonly last_post_time: string | null;
+  readonly channels: readonly string[];
+  readonly concrete_name?: string;
+  readonly added_by?: string;
+  readonly agent_runtime?: string;
+  readonly workspace?: string;
+  readonly workspace_path?: string | null;
+  readonly branch?: string | null;
+}
+
+interface SwarmStatusSnapshot {
+  readonly head: number;
+  readonly members: readonly SwarmRosterMemberRow[];
+  readonly payload: JsonRecord;
+}
+
 /**
  * Per-Team Swarm coordinator facade: owns durable state, worker roster, stall
- * watchdog, and the four Core plugin hooks (`leaderInput`, `leaderLaunch`,
- * `teammateLaunch` isolation, `teammateLaunch` tools).
+ * watchdog, read-only status projection, and the four Core plugin hooks
+ * (`leaderInput`, `leaderLaunch`, `teammateLaunch` isolation, `teammateLaunch` tools).
  */
 export class TeamSwarm {
   readonly store: SwarmStore;
@@ -249,12 +274,7 @@ export class TeamSwarm {
   }
 
   async status(caller: SwarmCaller): Promise<JsonRecord> {
-    return (
-      await getSwarmStatusSnapshot(
-        { team: this.deps.team, store: this.store },
-        caller,
-      )
-    ).payload;
+    return (await this.getStatusSnapshot(caller)).payload;
   }
 
   addWorkers(
@@ -315,7 +335,7 @@ export class TeamSwarm {
     return postSwarmMessage(this.boardDeps, caller, input);
   }
 
-  readBoard(
+  async readBoard(
     caller: SwarmCaller,
     input: {
       readonly since?: number | undefined;
@@ -326,11 +346,121 @@ export class TeamSwarm {
     },
   ): Promise<{ readonly value: JsonRecord; readonly text?: string }> {
     if (input.status === true) {
-      return readSwarmStatusTable(
-        { team: this.deps.team, store: this.store },
-        caller,
-      );
+      const snapshot = await this.getStatusSnapshot(caller);
+      return {
+        value: {
+          head: snapshot.head,
+          members: snapshot.payload['members']!,
+        },
+        text: formatStatusTable(snapshot.head, snapshot.members),
+      };
     }
     return readSwarmBoard(this.boardDeps, caller, input);
   }
+
+  private async getStatusSnapshot(
+    caller: SwarmCaller,
+  ): Promise<SwarmStatusSnapshot> {
+    const coreMembers = await this.deps.team.members.list();
+    const byConcrete = new Map(coreMembers.map((m) => [m.name, m]));
+    const leaderBusy = this.deps.team.leaderBusy();
+
+    return this.store.withLock(async () => {
+      const state = this.store.currentState();
+      assertActiveWorkerCaller(state, caller);
+      const head = this.store.latestSeq();
+      const coordLastPost = this.store.lastPostForAuthor(COORDINATOR_ALIAS);
+      const coordinatorRow: SwarmRosterMemberRow = {
+        name: COORDINATOR_ALIAS,
+        role: 'coordinator',
+        state: leaderBusy ? 'working' : 'waiting',
+        killed: false,
+        last_read_seq: maxReadSeq(state.coordinatorReadSeq),
+        read_seq: { ...state.coordinatorReadSeq },
+        last_post_seq: coordLastPost?.seq ?? null,
+        last_post_time:
+          coordLastPost !== null ? formatSwarmTime(coordLastPost.ts) : null,
+        channels: Object.keys(state.channels),
+      };
+      const workerRows: SwarmRosterMemberRow[] = Object.values(
+        state.members,
+      ).map((m) => {
+        const core = byConcrete.get(m.concreteName);
+        const isClosedOrMissing =
+          m.killed || core === undefined || core.status === 'closed';
+        const stateLabel: SwarmRosterMemberRow['state'] = isClosedOrMissing
+          ? 'killed'
+          : core.busy
+            ? 'working'
+            : core.status === 'stopped' || core.runtimeStatus === null
+              ? 'stopped'
+              : 'waiting';
+        const lastPost = this.store.lastPostForAuthor(m.alias);
+        return {
+          name: m.alias,
+          role: 'worker',
+          state: stateLabel,
+          killed: isClosedOrMissing,
+          last_read_seq: maxReadSeq(m.readSeq),
+          read_seq: { ...m.readSeq },
+          last_post_seq: lastPost?.seq ?? null,
+          last_post_time:
+            lastPost !== null ? formatSwarmTime(lastPost.ts) : null,
+          concrete_name: m.concreteName,
+          added_by: m.addedBy,
+          agent_runtime: core?.agentRuntime ?? m.agentRuntime,
+          workspace: m.workspace,
+          workspace_path: core?.workspacePath ?? null,
+          branch: core?.branch ?? null,
+          channels: [...m.channels],
+        };
+      });
+      const members: SwarmRosterMemberRow[] = [coordinatorRow, ...workerRows];
+      const channels = Object.values(state.channels).map((ch) => ({
+        name: ch.name,
+        description: ch.description,
+        archived: ch.archived,
+      }));
+      const payload: JsonRecord = {
+        head,
+        title: state.title,
+        active: state.active,
+        members: members.map((row) => ({ ...row }) as unknown as JsonRecord),
+        channels,
+        plan: this.store.currentPlan(),
+      };
+      return { head, members, payload };
+    });
+  }
+}
+
+function maxReadSeq(record: Readonly<Record<string, number>>): number {
+  let best = 0;
+  for (const seq of Object.values(record)) {
+    if (seq > best) best = seq;
+  }
+  return best;
+}
+
+function formatStatusTable(
+  head: number,
+  members: readonly SwarmRosterMemberRow[],
+): string {
+  const lines = [
+    `head: #${head}`,
+    '| member | state | read | last post | channels |',
+    '|---|---|---|---|---|',
+  ];
+  for (const m of members) {
+    const readCol = `#${m.last_read_seq}`;
+    const lastPostCol = m.last_post_seq !== null ? `#${m.last_post_seq}` : '-';
+    const channelsCol =
+      m.role === 'coordinator'
+        ? '*'
+        : m.channels.map((ch) => `#${ch}`).join(', ');
+    lines.push(
+      `| ${m.name} | ${m.state} | ${readCol} | ${lastPostCol} | ${channelsCol} |`,
+    );
+  }
+  return lines.join('\n');
 }

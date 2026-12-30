@@ -435,7 +435,7 @@ describe('TeammateStateEvent, teammate.input, and teammate.activity', () => {
     assertType<
       Equal<
         keyof TeammateActivityEvent,
-        keyof TeammateActorScope | 'kind' | 'activity'
+        keyof TeammateActorScope | 'kind' | 'activity' | 'continues'
       >
     >();
 
@@ -484,12 +484,17 @@ describe('TeammateStateEvent, teammate.input, and teammate.activity', () => {
         reason: 'the agent runtime is not running',
       },
     };
+    const continuingEnd: TeammateActivityEvent = {
+      ...ended,
+      continues: true,
+    };
 
     // Every member is addressed by the same actor scope; none carries a turn or
     // submission identity a consumer would have to correlate on.
-    for (const event of [message, toolCall, ended]) {
+    for (const event of [message, toolCall, ended, continuingEnd]) {
       expect(event.teammateName).toBe('agent-1');
       expect(Object.keys(event.activity)).not.toContain('turn_id');
     }
+    expect(continuingEnd.continues).toBe(true);
   });
 });

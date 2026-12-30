@@ -27,6 +27,12 @@ import {
 /** Bounded in-memory board tail window; older entries stream on demand from `board.jsonl`. */
 export const MAX_CACHED_BOARD_ENTRIES = 512;
 
+export interface BoardReadAfterOptions {
+  readonly limit?: number;
+  readonly maxSeq?: number;
+  readonly predicate?: (entry: SwarmBoardEntry) => boolean;
+}
+
 function isEnoent(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -102,7 +108,8 @@ interface LoadedBoardIndex {
  *   by a crash is repaired atomically before subsequent appends so later posts
  *   never concatenate onto a partial record. Only the most recent
  *   {@link MAX_CACHED_BOARD_ENTRIES} entries stay resident in memory; older
- *   queries stream `board.jsonl` asynchronously on demand.
+ *   queries stream `board.jsonl` asynchronously with early exit / O(limit)
+ *   bounding.
  * - `swarm.json`: atomic temp+rename roster/channel/read-cursor state.
  * - `plan.json`: atomic temp+rename goal/tasks/threads state.
  *
@@ -214,47 +221,100 @@ export class SwarmStore {
   }
 
   /**
-   * Read board entries with `seq > afterSeq`, serving from the bounded tail
-   * cache when covered and streaming `board.jsonl` asynchronously otherwise.
+   * Visit board entries with `seq > afterSeq` in ascending order, serving from
+   * the bounded tail cache when covered and streaming `board.jsonl` otherwise.
+   * Returning `false` from `visitor` stops iteration immediately.
    */
-  async readEntriesAfter(
+  async forEachEntryAfter(
     afterSeq: number,
-  ): Promise<readonly SwarmBoardEntry[]> {
+    visitor: (entry: SwarmBoardEntry) => boolean | void,
+  ): Promise<void> {
     if (
       !this.boardTruncated ||
       (this.boardTail.length > 0 && afterSeq >= this.boardTail[0]!.seq - 1)
     ) {
-      return afterSeq <= 0
-        ? this.boardTail
-        : this.boardTail.filter((entry) => entry.seq > afterSeq);
+      for (const entry of this.boardTail) {
+        if (entry.seq <= afterSeq) continue;
+        if (visitor(entry) === false) break;
+      }
+      return;
     }
-    return streamBoardEntries(this.boardPath, (entry) => entry.seq > afterSeq);
-  }
-
-  /** Read all board entries from disk when the in-memory tail is truncated. */
-  async readAllEntries(): Promise<readonly SwarmBoardEntry[]> {
-    return this.readEntriesAfter(0);
+    await forEachBoardEntry(this.boardPath, (entry) => {
+      if (entry.seq <= afterSeq) return;
+      return visitor(entry);
+    });
   }
 
   /**
-   * Read exact board entries by sequence number, serving from the bounded tail
-   * cache when every requested seq is within the cached window.
+   * Read board entries with `seq > afterSeq`, optionally filtered and bounded
+   * by `limit` / `maxSeq` with early streaming stop so large boards never
+   * materialize unnecessary rows.
+   */
+  async readEntriesAfter(
+    afterSeq: number,
+    options?: BoardReadAfterOptions,
+  ): Promise<SwarmBoardEntry[]> {
+    const limit = options?.limit;
+    const maxSeq = options?.maxSeq;
+    const predicate = options?.predicate;
+    const matched: SwarmBoardEntry[] = [];
+    await this.forEachEntryAfter(afterSeq, (entry) => {
+      if (maxSeq !== undefined && entry.seq > maxSeq) return false;
+      if (predicate === undefined || predicate(entry)) {
+        matched.push(entry);
+        if (limit !== undefined && matched.length >= limit) return false;
+      }
+    });
+    return matched;
+  }
+
+  /**
+   * Read the latest `limit` matching board entries. Serves directly from the
+   * bounded tail when sufficient; otherwise streams `board.jsonl` into an
+   * O(limit) rolling window without materializing full history.
+   */
+  async readLatestEntries(
+    limit: number,
+    predicate: (entry: SwarmBoardEntry) => boolean,
+  ): Promise<SwarmBoardEntry[]> {
+    const recent = this.boardTail.filter(predicate);
+    if (!this.boardTruncated || recent.length >= limit) {
+      return recent.length > limit
+        ? recent.slice(recent.length - limit)
+        : recent;
+    }
+    const ring: SwarmBoardEntry[] = [];
+    await forEachBoardEntry(this.boardPath, (entry) => {
+      if (!predicate(entry)) return;
+      ring.push(entry);
+      if (ring.length > limit) ring.shift();
+    });
+    return ring;
+  }
+
+  /**
+   * Read exact board entries by sequence number, stopping as soon as all
+   * requested seqs are found or `maxWanted` is passed.
    */
   async readEntriesBySeqs(
     wanted: ReadonlySet<number>,
   ): Promise<SwarmBoardEntry[]> {
     if (wanted.size === 0) return [];
     let minWanted = Infinity;
+    let maxWanted = 0;
     for (const seq of wanted) {
       if (seq < minWanted) minWanted = seq;
+      if (seq > maxWanted) maxWanted = seq;
     }
-    if (
-      !this.boardTruncated ||
-      (this.boardTail.length > 0 && minWanted >= this.boardTail[0]!.seq)
-    ) {
-      return this.boardTail.filter((entry) => wanted.has(entry.seq));
-    }
-    return streamBoardEntries(this.boardPath, (entry) => wanted.has(entry.seq));
+    const matched: SwarmBoardEntry[] = [];
+    await this.forEachEntryAfter(minWanted - 1, (entry) => {
+      if (entry.seq > maxWanted) return false;
+      if (wanted.has(entry.seq)) {
+        matched.push(entry);
+        if (matched.length >= wanted.size) return false;
+      }
+    });
+    return matched;
   }
 
   async saveState(): Promise<void> {
@@ -320,9 +380,9 @@ export class SwarmStore {
 
   /**
    * Advance per-channel cursors through every contiguous covered entry up to
-   * the highest observed seq. Entries authored by the caller or `kind: 'stall'`
-   * entries are never unread gaps (matching doorbell bundling), while any
-   * unobserved real post from another author halts cursor advancement.
+   * the highest observed seq in O(1) memory. Entries authored by the caller or
+   * `kind: 'stall'` entries are never unread gaps (matching doorbell bundling),
+   * while any unobserved real post from another author halts advancement.
    */
   async advanceReadCursors(
     caller: SwarmCaller,
@@ -348,15 +408,14 @@ export class SwarmStore {
     if (openChannels.size === 0) return;
 
     const lastObserved = observed.at(-1)!.seq;
-    const entries = await this.readEntriesAfter(minOpenCursor);
     let updated = false;
-    for (const entry of entries) {
-      if (entry.seq > lastObserved || openChannels.size === 0) break;
+    await this.forEachEntryAfter(minOpenCursor, (entry) => {
+      if (entry.seq > lastObserved || openChannels.size === 0) return false;
       if (
         !openChannels.has(entry.channel) ||
         entry.seq <= (getOwn(cursors, entry.channel) ?? 0)
       ) {
-        continue;
+        return;
       }
       if (
         observedSeqs.has(entry.seq) ||
@@ -368,7 +427,7 @@ export class SwarmStore {
       } else {
         openChannels.delete(entry.channel);
       }
-    }
+    });
     if (updated) await this.saveState();
   }
 
@@ -412,18 +471,17 @@ async function atomicWriteJson(
   await atomicWriteText(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-async function streamBoardEntries(
+async function forEachBoardEntry(
   filePath: string,
-  predicate: (entry: SwarmBoardEntry) => boolean,
-): Promise<SwarmBoardEntry[]> {
+  visitor: (entry: SwarmBoardEntry) => boolean | void,
+): Promise<void> {
   let fh;
   try {
     fh = await open(filePath, 'r');
   } catch (error) {
-    if (isEnoent(error)) return [];
+    if (isEnoent(error)) return;
     throw error;
   }
-  const matched: SwarmBoardEntry[] = [];
   let lineNumber = 0;
   try {
     for await (const line of fh.readLines({ encoding: 'utf8' })) {
@@ -439,12 +497,11 @@ async function streamBoardEntries(
       if (!isValidBoardEntry(parsed)) {
         throw new Error(`invalid board.jsonl entry at line ${lineNumber}`);
       }
-      if (predicate(parsed)) matched.push(parsed);
+      if (visitor(parsed) === false) break;
     }
   } finally {
     await fh.close();
   }
-  return matched;
 }
 
 /**

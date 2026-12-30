@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Honor `TeammateActivityEvent.continues` in `FeishuCotAdapter.finishCard` so a retiring turn's `turn.ended` still renders any verbose failure reason and clears `openCalls` without closing the active COT card when Core already has queued follow-up work (such as a pending launch refresh).",
+      "type": "patch",
+      "packageName": "@excitedjs/feishu-channel"
+    }
+  ],
+  "packageName": "@excitedjs/feishu-channel"
+}

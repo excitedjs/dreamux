@@ -724,7 +724,7 @@ describe('service/channel-service/mcp-delegate.ts — createChannelMcpDelegate',
 });
 
 describe('pluginMcpDelegates', () => {
-  it('maps McpToolResult.value to structured, passes refusals through, and logs malformed envelopes via McpLeaseRegistry.invoke', async () => {
+  it('maps McpToolResult.value to structured, passes refusals through, and logs every malformed shape via McpLeaseRegistry.invoke', async () => {
     const errors: unknown[] = [];
     const logger = {
       error: (...args: unknown[]) => errors.push(args),
@@ -733,6 +733,52 @@ describe('pluginMcpDelegates', () => {
       debug: () => {},
       trace: () => {},
     } as unknown as DreamuxLogger;
+    const malformedCases: readonly {
+      readonly name: string;
+      readonly payload: unknown;
+      readonly expectedMessage: RegExp;
+    }[] = [
+      {
+        name: 'bad_ok_type',
+        payload: { ok: 'yes', value: {} },
+        expectedMessage: /malformed result envelope/,
+      },
+      {
+        name: 'ok_missing_value',
+        payload: { ok: true },
+        expectedMessage: /without an object value/,
+      },
+      {
+        name: 'ok_null_value',
+        payload: { ok: true, value: null },
+        expectedMessage: /without an object value/,
+      },
+      {
+        name: 'ok_array_value',
+        payload: { ok: true, value: [] },
+        expectedMessage: /without an object value/,
+      },
+      {
+        name: 'ok_non_string_text',
+        payload: { ok: true, value: {}, text: 123 },
+        expectedMessage: /non-string text/,
+      },
+      {
+        name: 'fail_missing_message',
+        payload: { ok: false },
+        expectedMessage: /without stating a reason/,
+      },
+      {
+        name: 'fail_empty_message',
+        payload: { ok: false, message: '   ' },
+        expectedMessage: /without stating a reason/,
+      },
+      {
+        name: 'fail_non_string_message',
+        payload: { ok: false, message: 123 },
+        expectedMessage: /without stating a reason/,
+      },
+    ];
     const servers: PluginMcpServer[] = [
       {
         name: 'custom-plugin',
@@ -762,16 +808,16 @@ describe('pluginMcpDelegates', () => {
               message: 'not permitted',
             }),
           },
-          {
+          ...malformedCases.map((entry) => ({
             descriptor: {
-              name: 'bad_envelope_tool',
-              title: 'Bad Envelope Tool',
-              description: 'Returns malformed envelope without boolean ok',
+              name: entry.name,
+              title: entry.name,
+              description: `Returns malformed payload for ${entry.name}`,
               inputSchema: { type: 'object', properties: {} },
             },
             execute: async () =>
-              ({ ok: 'yes', value: {} }) as unknown as ChannelMcpToolOutcome,
-          },
+              entry.payload as unknown as ChannelMcpToolOutcome,
+          })),
         ],
       },
     ];
@@ -798,15 +844,19 @@ describe('pluginMcpDelegates', () => {
       ok: false,
       message: 'not permitted',
     });
-    const malformed = await registry.invoke(minted.token, {
-      name: 'bad_envelope_tool',
-      arguments: {},
-    });
-    expect(malformed).toMatchObject({
-      ok: false,
-      message: expect.stringContaining('malformed result envelope'),
-    });
-    expect(errors).toHaveLength(1);
+    expect(errors).toHaveLength(0);
+
+    for (const [index, entry] of malformedCases.entries()) {
+      const result = await registry.invoke(minted.token, {
+        name: entry.name,
+        arguments: {},
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(entry.expectedMessage),
+      });
+      expect(errors).toHaveLength(index + 1);
+    }
   });
 });
 

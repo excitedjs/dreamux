@@ -60,17 +60,11 @@ function validatePluginMcpServers(
   reservedNames: ReadonlySet<string>,
   acceptedNames: ReadonlySet<string>,
   label: string,
-  allowMcpServers: boolean,
 ): PluginMcpServer[] {
   if (!Array.isArray(servers)) {
     throw new Error(`plugin "${label}" mcpServers must be an array`);
   }
   if (servers.length === 0) return [];
-  if (!allowMcpServers) {
-    throw new Error(
-      `plugin "${label}" cannot contribute MCP servers to this launch`,
-    );
-  }
   const batchNames = new Set<string>();
   const validatedServers: PluginMcpServer[] = [];
   for (let i = 0; i < servers.length; i += 1) {
@@ -175,7 +169,6 @@ class LaunchComposition {
     private readonly requiredSkillSources: readonly AgentRuntimeSkillSource[],
     readonly createSubDraft: () => LaunchDraft,
     reservedMcpServerNames: readonly string[] = [],
-    private readonly allowMcpServers = true,
   ) {
     this.reservedMcpServerNames = new Set(reservedMcpServerNames);
   }
@@ -233,7 +226,6 @@ class LaunchComposition {
       this.reservedMcpServerNames,
       this.mcpServerNames,
       label,
-      this.allowMcpServers,
     );
     if (!Array.isArray(sub.instructions)) {
       throw new Error(`plugin "${label}" instructions must be an array`);
@@ -261,7 +253,6 @@ class LaunchComposition {
       );
     }
     let nextSkillSources: AgentRuntimeSkillSource[] | null = null;
-    let skippedSkills = false;
     if (sub.skillSources.length > 0) {
       const requiredRoots = await this.canonicalRequiredRoots(log);
       if (requiredRoots !== null) {
@@ -272,8 +263,6 @@ class LaunchComposition {
             requiredRoots,
           },
         );
-      } else {
-        skippedSkills = true;
       }
     }
 
@@ -296,9 +285,8 @@ class LaunchComposition {
     ) {
       this.suppressDefaultMemberChannel = true;
     }
-    // Defer `onAccepted` until the caller commits the composed launch options,
-    // and omit it if this tap's skill sources had to be skipped.
-    if (typeof sub.onAccepted === 'function' && !skippedSkills) {
+    // Defer `onAccepted` until the caller commits the composed launch options.
+    if (typeof sub.onAccepted === 'function') {
       this.acceptedCallbacks.push({
         label,
         owner,
@@ -375,14 +363,12 @@ async function runLaunchComposition<D extends LaunchDraft, C extends unknown[]>(
   requiredSkillSources: readonly AgentRuntimeSkillSource[],
   createSubDraft: () => D,
   reservedMcpServerNames: readonly string[],
-  allowMcpServers: boolean,
   context: C,
 ): Promise<LaunchComposition> {
   const composition = new LaunchComposition(
     requiredSkillSources,
     createSubDraft,
     reservedMcpServerNames,
-    allowMcpServers,
   );
   const handle = createSubDraft();
   compositionsByHandle.set(handle, composition);
@@ -409,7 +395,6 @@ export async function composeLaunchDraft(
     requiredSkillSources,
     () => ({ instructions: [], skillSources: [], mcpServers: [] }),
     reservedMcpServerNames,
-    true,
     [],
   );
   return {
@@ -439,7 +424,6 @@ export async function composeTeamLeaderLaunchDraft(
       mcpServers: [],
     }),
     options.reservedMcpServerNames,
-    true,
     [],
   );
   return {
@@ -459,7 +443,6 @@ export async function composeTeammateLaunchDraft(
   context: Readonly<{ teamId: string | null; name: string }>,
   options: {
     readonly reservedMcpServerNames: readonly string[];
-    readonly allowMcpServers?: boolean;
   },
 ): Promise<ComposedLaunchDraft<TeammateLaunchDraft>> {
   const frozenContext = Object.freeze({
@@ -476,7 +459,6 @@ export async function composeTeammateLaunchDraft(
       suppressDefaultMemberChannel: false,
     }),
     options.reservedMcpServerNames,
-    options.allowMcpServers ?? true,
     [frozenContext],
   );
   return {

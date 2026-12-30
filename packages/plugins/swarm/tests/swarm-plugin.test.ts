@@ -28,6 +28,7 @@ import {
 import {
   DEFAULT_CHANNEL,
   DEFAULT_SWARM_CONFIG,
+  SwarmDomainError,
   type SwarmBoardEntry,
   type SwarmMemberRecord,
 } from '../src/types.js';
@@ -2501,5 +2502,272 @@ describe('Swarm refactor regression suite', () => {
     } finally {
       await rm(corruptDir, { recursive: true, force: true });
     }
+  });
+
+  it('re-validates channels inside onCreated on concurrent channel archive (#4)', async () => {
+    const { swarm, spawn } = await createSwarm();
+    const defaultSpawn = spawn.getMockImplementation()!;
+    await swarm.manageChannel(coordinator, { op: 'create', channel: 'topic' });
+
+    // Case 1: explicit channel archived while spawn is pending -> rejected cleanly, zero post in #topic.
+    let spawnPaused!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      spawnPaused = resolve;
+    });
+    let resumeSpawn!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resumeSpawn = resolve;
+    });
+    spawn.mockImplementationOnce(async (input) => {
+      spawnPaused();
+      await gate;
+      return defaultSpawn(input);
+    });
+    const explicitAdd = swarm.addWorkers(coordinator, {
+      name: 'explicit-w',
+      brief: 'Work in #topic',
+      channels: ['topic'],
+      agentRuntime: 'm1',
+    });
+    await paused;
+    await swarm.manageChannel(coordinator, { op: 'archive', channel: 'topic' });
+    resumeSpawn();
+    await expect(explicitAdd).rejects.toThrow(/channel '#topic' is archived/);
+    expect(swarm.store.latestSeq()).toBe(0);
+    expect(swarm.store.currentState().members['explicit-w']).toBeUndefined();
+
+    // Case 2: inherited default topic channel archived mid-spawn -> falls back to live #main.
+    await swarm.manageChannel(coordinator, { op: 'create', channel: 'area' });
+    await swarm.addWorkers(coordinator, {
+      name: 'parent',
+      brief: 'Own area',
+      channels: ['area'],
+      agentRuntime: 'm1',
+    });
+    const parentCaller = {
+      role: 'worker' as const,
+      alias: 'parent',
+      concreteName: swarm.store.currentState().members['parent']!.concreteName,
+    };
+    let helperPaused!: () => void;
+    const helperPausedDone = new Promise<void>((resolve) => {
+      helperPaused = resolve;
+    });
+    let resumeHelper!: () => void;
+    const helperGate = new Promise<void>((resolve) => {
+      resumeHelper = resolve;
+    });
+    spawn.mockImplementationOnce(async (input) => {
+      helperPaused();
+      await helperGate;
+      return defaultSpawn(input);
+    });
+    const helperAdd = swarm.addWorkers(parentCaller, {
+      name: 'child',
+      brief: 'Inherit active topics',
+      agentRuntime: 'm1',
+    });
+    await helperPausedDone;
+    await swarm.manageChannel(coordinator, { op: 'archive', channel: 'area' });
+    resumeHelper();
+    const res = await helperAdd;
+    expect(res).toMatchObject({
+      added: [{ alias: 'child', channels: ['main'] }],
+    });
+    const helperEntry = swarm.store
+      .currentBoard()
+      .find((entry) => entry.seq === res['board_seq']);
+    expect(helperEntry?.channel).toBe('main');
+    expect(swarm.store.currentState().members['child']?.channels).toEqual([
+      'main',
+    ]);
+  });
+
+  it('emits board.posted exactly once even if saveState fails after appendBoard succeeds (#7)', async () => {
+    const { swarm, emit } = await createSwarm();
+    const realSaveState = swarm.store.saveState.bind(swarm.store);
+    let saveCalls = 0;
+    const saveSpy = vi
+      .spyOn(swarm.store, 'saveState')
+      .mockImplementation(async () => {
+        saveCalls += 1;
+        // Call 1 is advanceReadCursors (or member save) right after appendBoard in shard 1.
+        if (saveCalls === 1) {
+          throw new Error('simulated ENOSPC on swarm.json');
+        }
+        return realSaveState();
+      });
+
+    try {
+      const result = await swarm.addWorkers(coordinator, {
+        name: 'batch',
+        brief: 'Two shards',
+        agentRuntime: 'm1',
+        tasks: ['Shard 1', 'Shard 2'],
+      });
+      expect(result).toMatchObject({
+        added: [{ alias: 'batch-2' }],
+        failed: [
+          {
+            alias: 'batch-1',
+            error: expect.stringContaining('simulated ENOSPC'),
+          },
+        ],
+        board_seq: 1,
+      });
+      const boardEvents = emit.mock.calls.filter(
+        ([event]) => event.kind === 'board.posted',
+      );
+      expect(boardEvents).toHaveLength(1);
+      expect(boardEvents[0]![0]).toMatchObject({
+        kind: 'board.posted',
+        entry: { seq: 1 },
+      });
+    } finally {
+      saveSpy.mockRestore();
+    }
+  });
+
+  it('preserves unexpected error classes and causes on all-fail addWorkers while keeping domain refusals as SwarmDomainError (#6)', async () => {
+    const { swarm, spawn } = await createSwarm();
+    const [swarmTool] = buildSwarmMcpServer(swarm, coordinator).tools;
+
+    // Single unexpected IO/Core error -> non-SwarmDomainError with cause preserved -> rethrows out of mcp.ts.
+    const rootCause = Object.assign(new Error('EACCES: permission denied'), {
+      code: 'EACCES',
+    });
+    spawn.mockRejectedValueOnce(rootCause);
+    let caughtSingle: unknown;
+    try {
+      await swarmTool!.execute({
+        action: 'add',
+        name: 'broken',
+        brief: 'Fails with EACCES',
+        agent_runtime: 'm1',
+      });
+    } catch (error) {
+      caughtSingle = error;
+    }
+    expect(caughtSingle).toBeInstanceOf(Error);
+    expect(caughtSingle).not.toBeInstanceOf(SwarmDomainError);
+    expect((caughtSingle as Error).cause).toBe(rootCause);
+
+    // Multiple unexpected shard failures -> AggregateError (non-SwarmDomainError) carrying all causes.
+    const err1 = new Error('disk error 1');
+    const err2 = new Error('disk error 2');
+    spawn.mockRejectedValueOnce(err1).mockRejectedValueOnce(err2);
+    let caughtMulti: unknown;
+    try {
+      await swarmTool!.execute({
+        action: 'add',
+        name: 'multi',
+        brief: 'Both fail',
+        agent_runtime: 'm1',
+        n: 2,
+      });
+    } catch (error) {
+      caughtMulti = error;
+    }
+    expect(caughtMulti).toBeInstanceOf(AggregateError);
+    expect((caughtMulti as AggregateError).errors).toEqual([err1, err2]);
+
+    // Pure domain refusal (unknown runtime) -> SwarmDomainError -> clean { ok: false } refusal from mcp.ts.
+    await expect(
+      swarmTool!.execute({
+        action: 'add',
+        name: 'badrt',
+        brief: 'Bad runtime',
+        agent_runtime: 'nonexistent',
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      message: expect.stringContaining("unknown agent_runtime 'nonexistent'"),
+    });
+  });
+
+  it('bounds cold board streaming for since+limit, quiet-channel rolling window, seqs, and lagging doorbells (#9)', async () => {
+    const { swarm, send } = await createSwarm();
+    await swarm.manageChannel(coordinator, { op: 'create', channel: 'quiet' });
+    await swarm.addWorkers(coordinator, {
+      name: 'reader',
+      brief: 'Lag behind flood',
+      channels: ['quiet'],
+      agentRuntime: 'm1',
+    });
+
+    // Write 4 early posts in #quiet, then flood #main past MAX_CACHED_BOARD_ENTRIES.
+    const quietSeqs: number[] = [];
+    for (let i = 1; i <= 4; i += 1) {
+      const posted = await swarm.postMessage(coordinator, {
+        channel: 'quiet',
+        text: `Quiet note ${i}`,
+      });
+      quietSeqs.push(posted['seq'] as number);
+    }
+    await swarm.store.withLock(async () => {
+      for (let i = 0; i < MAX_CACHED_BOARD_ENTRIES + 30; i += 1) {
+        await swarm.store.appendBoard({
+          from: 'coordinator',
+          channel: 'main',
+          text: `Main flood ${i} ${'x'.repeat(120)}`,
+          mentions: [],
+        });
+      }
+    });
+    expect(swarm.store.isBoardTruncated()).toBe(true);
+
+    // 1. Cold since=0 + limit=3 stops early and returns first 3 posts.
+    const firstPage = await swarm.readBoard(coordinator, {
+      since: 0,
+      limit: 3,
+    });
+    expect(
+      (firstPage.value['messages'] as Array<{ seq: number }>).map((m) => m.seq),
+    ).toEqual([1, 2, 3]);
+
+    // 2. Quiet-channel rolling window returns ONLY the last 2 quiet posts.
+    const quietPage = await swarm.readBoard(coordinator, {
+      channel: 'quiet',
+      limit: 2,
+    });
+    expect(
+      (quietPage.value['messages'] as Array<{ seq: number }>).map((m) => m.seq),
+    ).toEqual(quietSeqs.slice(-2));
+
+    // 3. Historical seqs lookup returns exact requested seqs in ascending order.
+    const seqsPage = await swarm.readBoard(coordinator, {
+      seqs: [quietSeqs[0]!, quietSeqs[2]!],
+    });
+    expect(
+      (seqsPage.value['messages'] as Array<{ seq: number }>).map((m) => m.seq),
+    ).toEqual([quietSeqs[0]!, quietSeqs[2]!]);
+
+    // 4. Lagging worker doorbell stops early past 4,000 chars and sends unread-range hint.
+    send.mockClear();
+    await swarm.postMessage(coordinator, {
+      text: '@reader catch up when ready',
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![1].text).toContain(
+      'Call read_board(since=1, channel="main") for the unread range.',
+    );
+    expect(swarm.store.currentState().members['reader']!.readSeq['main']).toBe(
+      1,
+    );
+  });
+
+  it('leaves untracked TeamMates (such as locked Workflow agents) untouched by Swarm hooks', async () => {
+    const { swarm } = await createSwarm();
+    const draft: TeammateLaunchDraft = {
+      instructions: [],
+      skillSources: [],
+      mcpServers: [],
+      suppressDefaultMemberChannel: false,
+    };
+    await swarm.handleTeammateIsolation(draft, 'workflow-step-1');
+    await swarm.handleTeammateTools(draft, 'workflow-step-1');
+    expect(draft.suppressDefaultMemberChannel).toBe(false);
+    expect(draft.mcpServers).toEqual([]);
+    expect(draft.instructions).toEqual([]);
   });
 });

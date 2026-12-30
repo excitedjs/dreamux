@@ -1578,7 +1578,12 @@ seal, and no Channel subscription. `token.usage` carries cumulative counters
 rather than conversation content and is live-only; `context.compacted` and
 `turn.interrupted` carry no text at all, only the fact and its id.
 `turn.ended` is the display stream's
-terminal, carrying the producer's own reason when it has one. Core publishes
+terminal, carrying the producer's own reason when it has one. When Core
+already has queued follow-up work for the same Agent (such as a pending launch
+refresh, or future `/new` / `/clear` session resets), Core marks that retiring
+`turn.ended` activity with `continues: true` so Channels still receive and
+render any terminal failure reason without closing the active turn surface
+prematurely. Core publishes
 that same terminal itself for an input no runtime ever accepted, because such
 an input still opened a surface that nothing else would close.
 
@@ -1819,7 +1824,12 @@ rules; see [the task record](../tasks/channel/refine-cot-tool-details-and-notifi
 A card's one terminal is a `turn.ended` activity. There is no per-submission
 lifecycle fact at this boundary at all: a provider folds any number of
 submissions into one native turn, so settlement could never say whether the card
-an operator is watching has finished. The end's three statuses are the
+an operator is watching has finished. When `event.continues === true` (Core
+already has queued follow-up work for the Agent, such as a pending launch
+refresh or a future `/new` / `/clear` session reset), `FeishuCotAdapter.finishCard`
+still renders a verbose failure `reason` onto the card and clears `openCalls`,
+then returns without detaching or closing the active card so the continuation
+turn completes or fails on that same card. The end's three statuses are the
 card's three terminals, and they are spelled across two AG-UI events, not one:
 `completed` and `interrupted` are `RUN_FINISHED` statuses (`done` and
 `interrupted`), while `failed` is the separate `RUN_ERROR` event. `RUN_FINISHED`

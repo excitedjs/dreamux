@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   PluginMcpServer,
@@ -9,6 +12,8 @@ import { CoreCommands } from '../src/command/registry.js';
 import { DREAMUX_MCP_LEASE_ENV } from '../src/mcp/launch.js';
 import { TeammateCollection } from '../src/service/agent/index.js';
 import { teamCommands } from '../src/service/team/commands.js';
+import { TeamClosedError } from '../src/service/team/errors.js';
+import { TeamStore } from '../src/service/team/store.js';
 import {
   ControlledRuntimeProvider,
   deferred,
@@ -1182,26 +1187,42 @@ describe('Core plugin platform extensions', () => {
     expect(provider.runtimes).toHaveLength(1);
   });
 
-  it('suppresses retiring Turn 1 turn.ended during waitIdle so Gen 2 completion or start failure projects cleanly', async () => {
-    for (const failGen2Start of [false, true]) {
+  it('projects retiring Turn 1 turn.ended (completed and failed) with continues: true during waitIdle so Gen 2 completion or failure finishes cleanly', async () => {
+    for (const scenario of [
+      {
+        slug: 'wait-end-ok',
+        turn1Status: 'completed' as const,
+        turn1Reason: null,
+        failGen2Start: false,
+      },
+      {
+        slug: 'wait-end-gen1-fail',
+        turn1Status: 'failed' as const,
+        turn1Reason: 'upstream error',
+        failGen2Start: false,
+      },
+      {
+        slug: 'wait-end-gen2-fail',
+        turn1Status: 'failed' as const,
+        turn1Reason: 'upstream error',
+        failGen2Start: true,
+      },
+    ]) {
       const provider = new ControlledRuntimeProvider();
       provider.planNext({ sessionId: 'sess-wait-end', publishReady: true });
       provider.planNext({ continuity: 'resumed', publishReady: true });
       const fixture = await dispatcherFixture({ provider, channel: true });
-      fixture.host.hooks.team.tap('suppress-wait-end', (team) => {
+      fixture.host.hooks.team.tap('continues-wait-end', (team) => {
         team.hooks.leaderInput.tap('trigger', (ctx) => {
           if (ctx.text === 'refresh while busy') ctx.refreshLaunch = true;
         });
       });
       await fixture.host.start();
       const created = await fixture.teams.createFromRequest(
-        teamRequest(
-          failGen2Start ? 'wait-end-fail' : 'wait-end-ok',
-          'Initial turn',
-        ),
+        teamRequest(scenario.slug, 'Initial turn'),
       );
       const gen1 = provider.runtimes[0]!;
-      if (failGen2Start) {
+      if (scenario.failGen2Start) {
         const originalCreate = provider.createRuntime.bind(provider);
         vi.spyOn(provider, 'createRuntime').mockImplementationOnce(
           async (context) => {
@@ -1222,7 +1243,13 @@ describe('Core plugin platform extensions', () => {
           event.kind === 'teammate.activity' &&
           event.teammateName === created.leader_name &&
           event.activity.kind === 'turn.ended'
-            ? [{ status: event.activity.status, reason: event.activity.reason }]
+            ? [
+                {
+                  status: event.activity.status,
+                  reason: event.activity.reason,
+                  continues: event.continues,
+                },
+              ]
             : [],
         );
 
@@ -1234,24 +1261,52 @@ describe('Core plugin platform extensions', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
 
       // Turn 1 emits its natural turn.ended while the refresh is waiting in waitIdle.
+      // Core projects it with `continues: true` (preserving any failure reason)
+      // instead of dropping it or closing the queued turn's display surface.
       gen1.context.events({
         kind: 'turn.ended',
         occurredAt: Date.now(),
-        status: 'completed',
-        reason: null,
+        status: scenario.turn1Status,
+        reason: scenario.turn1Reason,
       });
-      expect(turnEnds()).toEqual([]);
+      expect(turnEnds()).toEqual([
+        {
+          status: scenario.turn1Status,
+          reason: scenario.turn1Reason,
+          continues: true,
+        },
+      ]);
 
-      gen1.submissions[0]!.complete('turn 1 finished');
-      if (failGen2Start) {
+      if (scenario.turn1Status === 'failed') {
+        gen1.submissions[0]!.fail(new Error(scenario.turn1Reason!));
+      } else {
+        gen1.submissions[0]!.complete('turn 1 finished');
+      }
+
+      if (scenario.failGen2Start) {
         await expect(refreshPromise).rejects.toThrow(/gen2 boot failed/);
         expect(turnEnds()).toEqual([
-          { status: 'failed', reason: 'gen2 boot failed' },
+          {
+            status: scenario.turn1Status,
+            reason: scenario.turn1Reason,
+            continues: true,
+          },
+          {
+            status: 'failed',
+            reason: 'gen2 boot failed',
+            continues: undefined,
+          },
         ]);
       } else {
         const admission = await refreshPromise;
         expect(admission.status).toBe('submitted');
-        expect(turnEnds()).toEqual([]);
+        expect(turnEnds()).toEqual([
+          {
+            status: scenario.turn1Status,
+            reason: scenario.turn1Reason,
+            continues: true,
+          },
+        ]);
         const gen2 = provider.runtimes[1]!;
         gen2.context.events({
           kind: 'turn.ended',
@@ -1260,7 +1315,14 @@ describe('Core plugin platform extensions', () => {
           reason: null,
         });
         gen2.submissions[0]!.complete('turn 2 finished');
-        expect(turnEnds()).toEqual([{ status: 'completed', reason: null }]);
+        expect(turnEnds()).toEqual([
+          {
+            status: scenario.turn1Status,
+            reason: scenario.turn1Reason,
+            continues: true,
+          },
+          { status: 'completed', reason: null, continues: undefined },
+        ]);
       }
     }
   });
@@ -1639,57 +1701,183 @@ describe('Core plugin platform extensions', () => {
     stopBarrier.resolve();
   });
 
-  it('rejects plugin MCP servers on locked Workflow TeamMates while keeping plugin instructions', async () => {
-    const fixture = await dispatcherFixture();
-    const mcpTapAccepted = vi.fn();
-    const instructionTapAccepted = vi.fn();
+  it('rejects TeamLeader submission with TeamClosedError without projecting or submitting when force dissolve begins while leaderInput is suspended', async () => {
+    for (const refreshLaunch of [false, true]) {
+      const provider = new ControlledRuntimeProvider();
+      provider.planNext({ publishReady: true });
+      const fixture = await dispatcherFixture({ provider, channel: true });
+      const hookEntered = deferred<void>();
+      const hookBarrier = deferred<void>();
+      const recordWriteStarted = deferred<void>();
+      const recordWriteBarrier = deferred<void>();
+      fixture.releases.push(
+        () => hookBarrier.resolve(),
+        () => recordWriteBarrier.resolve(),
+      );
 
-    fixture.host.hooks.teammateLaunch.tap('mcp-tap', (draft) => {
-      draft.instructions.push('from-mcp-tap');
-      draft.mcpServers.push(pingServer('workflow-forbidden'));
-      draft.onAccepted = mcpTapAccepted;
-    });
-    fixture.host.hooks.teammateLaunch.tap('instruction-tap', (draft) => {
-      draft.instructions.push('from-instruction-tap');
-      draft.onAccepted = instructionTapAccepted;
-    });
-
-    const created = await fixture.teams.createFromRequest(
-      teamRequest('locked-mcp-team', 'Leader'),
-    );
-    fixture.provider.runtimes[0]!.submissions[0]!.complete('ready');
-    const team = await fixture.teams.open(created.team_name);
-    if (!(team.teammates instanceof TeammateCollection)) {
-      throw new Error('expected TeammateCollection');
-    }
-
-    const locked = await team.teammates.createLocked(
-      {
-        name: 'wf-agent',
-        intent: 'Locked workflow agent',
-        prompt: 'Compute JSON',
-      },
-      { systemPromptAppend: ['Workflow step contract'] },
-    );
-    try {
-      const admitted = await locked.submit({
-        source: 'task',
-        prompt: 'Compute JSON',
+      fixture.host.hooks.team.tap('dissolve-during-leader-input', (team) => {
+        team.hooks.leaderInput.tapPromise('hold-hook', async (ctx) => {
+          if (ctx.text !== 'raced input') return;
+          hookEntered.resolve();
+          await hookBarrier.promise;
+          ctx.refreshLaunch = refreshLaunch;
+        });
       });
-      expect(admitted.status).toBe('submitted');
-      const wfRuntime = fixture.provider.runtimes.at(-1)!;
-      expect(wfRuntime.context.mcpServers).toEqual([]);
-      expect(wfRuntime.context.systemPrompt?.append).toContain(
-        'from-instruction-tap',
+
+      const originalAcquire = TeamStore.prototype.acquire;
+      const acquireSpy = vi
+        .spyOn(TeamStore.prototype, 'acquire')
+        .mockImplementation(async function (this: TeamStore, teamId: string) {
+          const handle = await originalAcquire.call(this, teamId);
+          const originalUpdate = handle.update.bind(handle);
+          return {
+            ...handle,
+            get current() {
+              return handle.current;
+            },
+            update: async (patch) => {
+              if (patch.status === 'closed') {
+                recordWriteStarted.resolve();
+                await recordWriteBarrier.promise;
+              }
+              return originalUpdate(patch);
+            },
+          };
+        });
+
+      try {
+        await fixture.host.start();
+        const created = await fixture.teams.createFromRequest(
+          teamRequest(
+            refreshLaunch ? 'dissolve-race-refresh' : 'dissolve-race-plain',
+            'Initial turn',
+          ),
+        );
+        const rt = provider.runtimes[0]!;
+        rt.submissions[0]!.complete('ready');
+        const inputsBefore = rt.inputs.length;
+        const { receivedEvents } =
+          fixture.channel.sessions.get('fixture-channel')!;
+        const eventsBefore = receivedEvents.length;
+
+        // Start leader submission and pause inside leaderInput.
+        const submitPromise = fixture.teams.submitToLeader(created.team_name, {
+          source: 'channel',
+          text: 'raced input',
+          deliverCompletionToDispatcher: false,
+        });
+        await hookEntered.promise;
+
+        // Start force dissolve and pause its closed-record write BEFORE leader.close() runs
+        // (so leader.phase is still 'active', while team.assertOpen() now throws TeamClosedError).
+        await fixture.teams.dissolve(created.team_name, {
+          note: 'force closing mid-hook',
+          force: true,
+        });
+        await recordWriteStarted.promise;
+
+        // Resume leaderInput while closed-record write is still pending.
+        hookBarrier.resolve();
+        await expect(submitPromise).rejects.toBeInstanceOf(TeamClosedError);
+
+        // Zero display projection and zero runtime submission for the raced input.
+        const eventsAfter = receivedEvents.slice(eventsBefore);
+        expect(
+          eventsAfter.some(
+            (event) =>
+              event.kind === 'teammate.input' &&
+              event.content === 'raced input',
+          ),
+        ).toBe(false);
+        expect(
+          eventsAfter.some(
+            (event) =>
+              event.kind === 'teammate.activity' &&
+              event.activity.kind === 'turn.ended',
+          ),
+        ).toBe(false);
+        expect(rt.inputs).toHaveLength(inputsBefore);
+
+        recordWriteBarrier.resolve();
+      } finally {
+        acquireSpy.mockRestore();
+      }
+    }
+  });
+
+  it('allows teammateLaunch plugins to contribute instructions, skillSources, and mcpServers on locked Workflow TeamMates while keeping built-in teammate absent', async () => {
+    const fixture = await dispatcherFixture();
+    const skillRoot = await mkdtemp(join(tmpdir(), 'dreamux-wf-skill-'));
+    await mkdir(join(skillRoot, 'wf-helper'), { recursive: true });
+    await writeFile(
+      join(skillRoot, 'wf-helper', 'SKILL.md'),
+      '---\nname: wf-helper\ndescription: Workflow helper skill\n---\n',
+    );
+    const pluginAccepted = vi.fn();
+
+    try {
+      fixture.host.hooks.teammateLaunch.tap('generic-plugin', (draft) => {
+        draft.instructions.push('from-generic-plugin');
+        draft.skillSources.push({
+          name: 'wf-helper',
+          path: skillRoot,
+          source: 'plugin:generic',
+        });
+        draft.mcpServers.push(pingServer('workflow-plugin-tool'));
+        draft.onAccepted = pluginAccepted;
+      });
+
+      const created = await fixture.teams.createFromRequest(
+        teamRequest('locked-mcp-team', 'Leader'),
       );
-      expect(wfRuntime.context.systemPrompt?.append).not.toContain(
-        'from-mcp-tap',
+      fixture.provider.runtimes[0]!.submissions[0]!.complete('ready');
+      const team = await fixture.teams.open(created.team_name);
+      if (!(team.teammates instanceof TeammateCollection)) {
+        throw new Error('expected TeammateCollection');
+      }
+
+      const locked = await team.teammates.createLocked(
+        {
+          name: 'wf-agent',
+          intent: 'Locked workflow agent',
+          prompt: 'Compute JSON',
+        },
+        { systemPromptAppend: ['Workflow step contract'] },
       );
-      expect(mcpTapAccepted).not.toHaveBeenCalled();
-      expect(instructionTapAccepted).toHaveBeenCalledTimes(1);
-      wfRuntime.submissions[0]!.complete('{"ok":true}');
+      try {
+        const admitted = await locked.submit({
+          source: 'task',
+          prompt: 'Compute JSON',
+        });
+        expect(admitted.status).toBe('submitted');
+        const wfRuntime = fixture.provider.runtimes.at(-1)!;
+        expect(wfRuntime.context.mcpServers.map((s) => s.name)).toEqual([
+          'workflow-plugin-tool',
+        ]);
+        expect(wfRuntime.context.systemPrompt?.append).toContain(
+          'from-generic-plugin',
+        );
+        expect(
+          wfRuntime.context.skillSources.some((s) => s.name === 'wf-helper'),
+        ).toBe(true);
+        expect(pluginAccepted).toHaveBeenCalledTimes(1);
+
+        const token = mcpToken(
+          wfRuntime.context.mcpServers,
+          'workflow-plugin-tool',
+        );
+        await expect(
+          fixture.mcpLeases.invoke(token, {
+            name: 'ping',
+            arguments: { msg: 'workflow' },
+          }),
+        ).resolves.toEqual({ ok: true, structured: { pong: 'workflow' } });
+        wfRuntime.submissions[0]!.complete('{"ok":true}');
+      } finally {
+        locked.unlock();
+      }
     } finally {
-      locked.unlock();
+      await rm(skillRoot, { recursive: true, force: true });
     }
   });
 

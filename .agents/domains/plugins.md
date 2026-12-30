@@ -51,12 +51,12 @@ host.hooks.plugin.for(name)      once, with plugin <name>'s api, at the end of l
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `host.hooks.dispatcher`           | `Dispatchers.get` (`/packages/dreamux/src/service/dispatchers/index.ts`), after the service is cached                                                                     | once per Dispatcher object, including a disabled Dispatcher a Command materializes                                                                                                                                                                                                           | again for the cached object                                                                                                           |
 | `dispatcher.hooks.launch`         | `DispatcherAgent.build()` (`/packages/dreamux/src/service/dispatcher-service/agent.ts`)                                                                                   | each Dispatcher input-source start                                                                                                                                                                                                                                                           | a runtime process restart inside the same Agent                                                                                       |
-| `dispatcher.hooks.teammateLaunch` | `TeammateCollection.teammateOptions` (`/packages/dreamux/src/service/agent/index.ts`, via `/packages/dreamux/src/service/agent/launch-options.ts`)                        | each construction of any TeamMate's Agent — Dispatcher-spawned, a Team member, or a Workflow agent (`createLocked`); `context` carries `{ teamId, name }` (`teamId` is `null` for a dispatcher-owned one), `TeammateLaunchDraft` supports `suppressDefaultMemberChannel`, and locked Workflow agents reject plugin `mcpServers` (`allowMcpServers: false`) while preserving `instructions` and `skillSources` | the Dispatcher's own Agent or a Team's leader (see `launch` / `leaderLaunch`); a runtime process restart inside the same AgentService |
+| `dispatcher.hooks.teammateLaunch` | `TeammateCollection.teammateOptions` (`/packages/dreamux/src/service/agent/index.ts`, via `/packages/dreamux/src/service/agent/launch-options.ts`)                        | each construction of any TeamMate's Agent — Dispatcher-spawned, a Team member, or a Workflow agent (`createLocked`); `context` carries `{ teamId, name }` (`teamId` is `null` for a dispatcher-owned one), `TeammateLaunchDraft` supports `suppressDefaultMemberChannel`, and plugin `mcpServers` remain allowed alongside `instructions` and `skillSources` | the Dispatcher's own Agent or a Team's leader (see `launch` / `leaderLaunch`); a runtime process restart inside the same AgentService |
 | `dispatcher.hooks.createTeam`     | `TeamCollection.createFromRequest` (`/packages/dreamux/src/service/team/index.ts`)                                                                                        | once per `team.create` request that is not a replay of an already-accepted one, after the replay check and before the Team's repo/skill-source translation and construction; an `AsyncSeriesWaterfallHook`, so each tap returns the value the next tap (and finally the translation) sees    | `rebuild`; a replayed `request_id` (decided against `payloadHash` alone, before this hook runs)                                       |
 | `dispatcher.hooks.team`           | `TeamService` `createNew` and `rebuild` (`/packages/dreamux/src/service/team/service.ts`), by calling the actual `dispatcherHooks.team` object                                                 | create (after `record.create` commits and before leader creation) and rebuild (after roster seeding, leader identity open, and `workflowService.recover()` succeed); `ctx.origin` says which                                                                                                | discarded name-taken create candidates, pre-record failures, rebuild recovery failures, or replayed `request_id`                      |
 | `dispatcher.hooks.stop`           | `DispatcherLifecycle.close()` (`/packages/dreamux/src/service/dispatcher-service/lifecycle.ts`), synchronously right when the work fence closes                           | once per Dispatcher shutdown so plugins can stop timers and background tasks without blocking teardown                                                                                                                                                                                       | more than once per Dispatcher                                                                                                         |
 | `team.hooks.leaderLaunch`         | `teamLeaderOptions`, reached through `TeamService.buildLeader` and session-preserving refresh (`/packages/dreamux/src/service/team/leader.ts`)                            | `TeamService.createNew`, `.rebuild`, and when `leaderInput` sets `refreshLaunch = true` (recycling the live runtime while preserving `session_id` after active turns settle); draft is `TeamLeaderLaunchDraft` carrying `leaderName`                                                          | a degraded runtime restart inside the same AgentService; creation-failure cleanup                                                     |
-| `team.hooks.leaderInput`          | `TeamService.submitInput` (`/packages/dreamux/src/service/team/service.ts`), invoked inside `AgentService`'s `AdmissionLedger.admit` before display projection             | every non-duplicate admitted TeamLeader input submission on an open Team; taps receive `{ origin, text, refreshLaunch }` and may set `refreshLaunch = true` to request a session-preserving launch refresh                                                                                   | non-leader submissions, duplicate `sourceId` deliveries, automatic completion pushbacks, or closing Teams                             |
+| `team.hooks.leaderInput`          | `TeamService.submitInput` (`/packages/dreamux/src/service/team/service.ts`), invoked inside `AgentService`'s `AdmissionLedger.admit` before display projection             | every non-duplicate admitted TeamLeader input submission on an open Team (rechecking `assertOpen()` both before and after `runLeaderInputHook`); taps receive `{ origin, text, refreshLaunch }` and may set `refreshLaunch = true` to request a session-preserving launch refresh           | non-leader submissions, duplicate `sourceId` deliveries, automatic completion pushbacks, or closing Teams                             |
 
 `dispatcher.hooks.createTeam` hands a tap the caller's own wire-shaped
 `TeamCreateParams` (`TeamCreateCommand` without `request_id`, since replay
@@ -93,30 +93,39 @@ Semantics that follow from the sites:
   `/packages/dreamux/src/plugin/launch-draft.ts` via foundation `mcp/catalog.ts`
   against built-in and earlier plugin server names and wired through
   `/packages/dreamux/src/service/mcp/plugin-delegates.ts` into
-  `McpLeaseRegistry`), and an optional `onAccepted` callback. `onAccepted` is
-  deferred until `ComposedLaunchDraft.commitAccepted()` runs after Core commits
-  the constructed agent or applied launch refresh (never mid-hook, never when a
-  tap's `skillSources` were skipped due to an unreadable Core required root, and
-  never when `recycleForLaunchRefresh` aborts or fails).
+  `McpLeaseRegistry`, validating every returned result with
+  `assertDelegateResult` inside `McpLeaseRegistry.invoke`), and an optional
+  `onAccepted` callback. `onAccepted` is deferred until
+  `ComposedLaunchDraft.commitAccepted()` runs after Core commits the
+  constructed agent or applied launch refresh (never mid-hook, and never when
+  `recycleForLaunchRefresh` aborts or fails; an unreadable Core/identity
+  required skill root degrades only `skillSources` while merged `instructions`
+  and `mcpServers` still invoke `onAccepted`).
 - `TeamLeaderInputContext.origin` is assigned by the Core entry point:
   `channel` for Channel Commands, `dispatcher` for Dispatcher MCP and admin
   Commands, `member` for a TeamMate messaging its TeamLeader, `cron` for a
   Team scheduled fire, and `plugin` for `Team.submitLeader`.
+  `TeamService.submitInput` checks `assertOpen()` both before and after
+  `runLeaderInputHook` so a force dissolve racing an async `leaderInput` tap
+  rejects with `TeamClosedError` before display projection or submission.
   A session-preserving refresh waits for idle without blocking ordinary inputs
-  (#63), suppresses Gen-1 `turn.ended` during `waitIdle()` so the incoming
-  turn's display stays open until Gen 2 settles or fails, coalesces queued
-  refreshes via happens-before prepare counters, and hands off Gen-2 start
-  before releasing the swap gate so concurrent member completions are not
-  dropped. Interrupting the leader while a refresh submission waits for idle,
-  composes launch options, or tears down the runtime settles that submission as
-  `stopped`. If launch composition has begun, its accepted contributions are
-  installed for the next runtime start without starting that runtime early.
+  (#63), marks retiring Gen-1 `turn.ended` events with
+  `TeammateActivityEvent.continues = true` while `hasPendingRefresh()` is true
+  so Channels render failure reasons without closing the open turn surface,
+  coalesces queued refreshes via happens-before prepare counters, and hands off
+  Gen-2 start before releasing the swap gate so concurrent member completions
+  are not dropped. Interrupting the leader while a refresh submission waits for
+  idle, composes launch options, or tears down the runtime settles that
+  submission as `stopped`. If launch composition has begun, its accepted
+  contributions are installed for the next runtime start without starting that
+  runtime early.
 - `Team` also exposes a controlled plugin orchestration surface: `members`
   (`list` with authoritative Core `busy`, `runtimes`, `spawn` with `onCreated`,
   `send` with `activeOnly`, `close(name, note)`), `leaderBusy()` (including
   worktree materialization and launch refresh), `submitLeader()`, and
   `closed: Promise<unknown>` (which resolves once dissolve/abandonment teardown
-  finishes, including post-handoff `rebuild` leader-build failures).
+  finishes, including post-handoff `rebuild` leader-build failures via
+  `retireUnclosed()`).
 - `TeamPluginMessageInput` carries `text`, optional `attrs` (keys must match
   `SAFE_TAG_NAME`), and optional `sourceId`. Only `members.send` takes
   `TeamPluginMemberMessageInput`, which adds optional `activeOnly` to keep a
@@ -276,8 +285,7 @@ no name or existing directory is rewritten.
     own empty sub-draft, merged only after the tap resolves and its
     `skillSources` pass the skill fence, its `mcpServers` pass catalog
     validation (including rejecting top-level `anyOf`/`oneOf`/`allOf`
-    combinators on `inputSchema` and rejecting any `mcpServers` when
-    `allowMcpServers === false` on locked Workflow builds), and
+    combinators on `inputSchema`), and
     `suppressDefaultMemberChannel` / `onAccepted` pass type validation. A
     rejection, collision, or fence violation drops that tap's instructions,
     skill sources, MCP servers, `suppressDefaultMemberChannel`, and
@@ -288,9 +296,9 @@ no name or existing directory is rewritten.
     instead of re-touching the filesystem for them — so a required root that
     turns unreadable partway through a launch is never misattributed to
     whichever plugin's tap happens to run next. If one is unreadable, that is
-    logged once naming the root, plugin skill roots are skipped for this launch
-    while plugin instructions still apply, and `onAccepted` is omitted for any
-    tap whose `skillSources` were skipped. Accepted `onAccepted` callbacks are
+    logged once naming the root, and plugin skill roots are skipped for this
+    launch while merged plugin instructions, MCP servers, and `onAccepted`
+    still apply. Accepted `onAccepted` callbacks are
     queued and invoked once by `ComposedLaunchDraft.commitAccepted()` only
     after Core commits the constructed agent or applied launch refresh. The
     hook itself is only ever handed an opaque `LaunchDraft` object, never the
@@ -316,7 +324,8 @@ A `LaunchDraft` starts empty: built-in prompts, skill roots, and MCP servers
 are not in it, so a plugin can only append, by structure rather than by
 validation. Every accepted `PluginMcpServer` uses the unified `McpToolResult`
 contract (`/packages/dreamux-types/src/mcp.ts`, `{ ok: true, value, text? } | { ok: false, message }`) and is wrapped under the caller's admission guard by
-`/packages/dreamux/src/service/mcp/plugin-delegates.ts`.
+`/packages/dreamux/src/service/mcp/plugin-delegates.ts` (which validates every
+adapted result through `assertDelegateResult` inside `McpLeaseRegistry.invoke`).
 
 - Dispatcher: `systemPrompt.replace = [base, ...instructions].join('\n\n')` and
   `systemPrompt.append = [append, ...instructions]`. Both forms carry the
@@ -340,9 +349,10 @@ contract (`/packages/dreamux-types/src/mcp.ts`, `{ ok: true, value, text? } | { 
   built-in `teammate` MCP server, the default owner-messaging prompt sentence,
   and both native and requested completion pushback to the owner (across spawn
   and reopen) while preserving accepted plugin MCP servers. Locked Workflow
-  TeamMates (`createLocked`) still receive `instructions` and `skillSources`
-  from `teammateLaunch`, but reject `mcpServers` (`allowMcpServers: false`) so
-  locked structured-output agents stay MCP-free.
+  TeamMates (`createLocked`) omit the built-in `teammate` MCP server while
+  keeping `teammateLaunch` `instructions`, `skillSources`, and plugin
+  `mcpServers` available to plugins that opt in (Swarm itself excludes Workflow
+  agents via `swarm.json`).
 
 ## Built-in Bootstrap Plugin
 
@@ -373,7 +383,8 @@ published separately from `/packages/plugins/swarm/`, opt-in via `plugins[]`)
 compiles strictly against `@excitedjs/dreamux-types` and registers no providers.
 It taps `dispatcher.hooks.team`, two split `dispatcher.hooks.teammateLaunch`
 taps (`swarm-isolation` and `swarm-tools`, so default-channel suppression stays
-fail-closed even on `'swarm'` MCP name collision), and `dispatcher.hooks.stop`,
+fail-closed even on `'swarm'` MCP name collision while non-Swarm and Workflow
+TeamMates are left untouched), and `dispatcher.hooks.stop`,
 and publishes a read-only `DreamuxPluginApis['swarm']` event stream emitting
 deep-frozen `board.posted`, `member.updated`, and `plan.updated` snapshots:
 
@@ -391,11 +402,12 @@ deep-frozen `board.posted`, `member.updated`, and `plan.updated` snapshots:
   Swarm MCP tools, `workspace: 'inherit' | 'share'` (Core managed worktrees),
   and `@mention` doorbell wakeups (without passing synthetic `sourceId` keys
   into Core's `AdmissionLedger`).
-- Internal layout is an acyclic 12-module DAG (`types`, `mentions`, `plan`,
-  `store`, `channels`, `roster`, `status`, `board`, `watchdog`, `coordinator`,
-  `mcp`, `index`) with bounded in-memory board caching (512 entries plus async
-  streaming cold reads), prototype-safe `Object.hasOwn` lookups, and `SwarmDomainError`
-  separation so unexpected IO/runtime errors propagate to Core's MCP error log.
+- Internal layout is an acyclic 11-module DAG (`types`, `mentions`, `plan`,
+  `store`, `channels`, `roster`, `board`, `watchdog`, `coordinator`, `mcp`,
+  `index`) with bounded in-memory board caching (512 entries plus early-stopping
+  async `forEachBoardEntry` cold streaming), prototype-safe `Object.hasOwn`
+  lookups, and `SwarmDomainError` separation so unexpected IO/runtime errors
+  propagate to Core's MCP error log.
 
 ## Feishu As A Plugin
 

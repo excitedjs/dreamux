@@ -331,12 +331,13 @@ export interface TeamServiceCreateInput {
 }
 
 /**
- * One Team is over.
+ * One Team is durably over.
  *
- * Resolved once, on `TeamService.closed`, after that Team's own record is
- * durably `closed` — the only fact that makes it true. Its owner
- * (`TeamCollection`) awaits that promise to drop the exact instance that
- * resolved it.
+ * Resolved on `TeamService.closed` only after that Team's own record is
+ * durably `closed` — the only fact that makes it true. When a `TeamService`
+ * instance is discarded without a durable closed record (e.g., failed
+ * `rebuild` or an `abandonCreated` whose closed-record write failed),
+ * `TeamService.closed` resolves to `null` instead of fabricating this fact.
  */
 export interface TeamClosedFact {
   readonly schema_version: 1;
@@ -346,7 +347,7 @@ export interface TeamClosedFact {
   readonly closed_at: number;
 }
 
-/** The fact a Team publishes from the record that made it closed. */
+/** The fact a Team publishes from the durable closed record that ended it. */
 export function teamClosedFact(record: TeamRecord): TeamClosedFact {
   return Object.freeze({
     schema_version: 1,

@@ -14,7 +14,6 @@ import type {
   DreamuxLogger,
   LaunchDraft,
   TeamLeaderInputContext,
-  TeammateLaunchDraft,
 } from '@excitedjs/dreamux-types';
 import { AsyncSeriesHook, SyncHook } from 'tapable';
 
@@ -28,7 +27,6 @@ import {
 } from '../src/plugin/hooks.js';
 import {
   composeLaunchDraft,
-  composeTeammateLaunchDraft,
   launchDraftTaps,
 } from '../src/plugin/launch-draft.js';
 import { PluginLoadError } from '../src/plugin/loader.js';
@@ -551,7 +549,7 @@ describe('composeLaunchDraft', () => {
     expect(acceptedCount).toBe(1);
   });
 
-  it('omits onAccepted for a tap whose skillSources were skipped due to an unreadable required root while keeping instruction-only taps', async () => {
+  it('still invokes onAccepted when a required skill root is unreadable because instructions and MCP servers still merge', async () => {
     const missing = join(await skillRoot(), 'deleted');
     const pluginRoot = await skillRoot('plugin-skill');
     const { log, errors } = recordingLog();
@@ -583,61 +581,9 @@ describe('composeLaunchDraft', () => {
 
     expect(draft.skillSources).toEqual([]);
     expect(draft.instructions).toEqual(['with-skills', 'instructions-only']);
-    expect(skillTapAccepted).toBe(0);
+    expect(skillTapAccepted).toBe(1);
     expect(instructionOnlyAccepted).toBe(1);
     expect(errors).toHaveLength(1);
-  });
-
-  it('atomically rejects taps pushing mcpServers when allowMcpServers is false', async () => {
-    const { log, errors } = recordingLog();
-    const hook = launchDraftTaps(
-      new AsyncSeriesHook<
-        [TeammateLaunchDraft, Readonly<{ teamId: string | null; name: string }>]
-      >(['draft', 'ctx'], 'teammateLaunch'),
-      log,
-    );
-    let rejectedAccepted = 0;
-    let allowedAccepted = 0;
-    hook.tapPromise('push-mcp', async (draft) => {
-      draft.instructions.push('dropped-instruction');
-      draft.mcpServers.push({
-        name: 'extra',
-        tools: [
-          {
-            descriptor: {
-              name: 'ping',
-              title: 'Ping',
-              description: 'Ping',
-              inputSchema: { type: 'object', properties: {} },
-            },
-            execute: async () => ({ ok: true, value: {} }),
-          },
-        ],
-      });
-      draft.onAccepted = () => {
-        rejectedAccepted += 1;
-      };
-    });
-    hook.tapPromise('instructions-only', async (draft) => {
-      draft.instructions.push('kept-instruction');
-      draft.onAccepted = () => {
-        allowedAccepted += 1;
-      };
-    });
-
-    const draft = await composeTeammateLaunchDraft(
-      hook,
-      [],
-      { teamId: 't1', name: 'wf-worker' },
-      { reservedMcpServerNames: ['teammate'], allowMcpServers: false },
-    );
-    draft.commitAccepted();
-
-    expect(draft.instructions).toEqual(['kept-instruction']);
-    expect(draft.mcpServers).toEqual([]);
-    expect(rejectedAccepted).toBe(0);
-    expect(allowedAccepted).toBe(1);
-    expect(errors.map((e) => e.fields['tap'])).toEqual(['push-mcp']);
   });
 });
 

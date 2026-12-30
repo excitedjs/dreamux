@@ -41,7 +41,8 @@ export type RefreshAcquireResult =
  *   throwing `runtime.interrupt()` still lets the caller close its display card,
  * - happens-before coalescing (`prepareCounter` / `lastCompletedPrepareId`) so
  *   back-to-back queued refreshes share a single swap without false coalescing,
- * - display `turn.ended` suppression while a projected refresh awaits idle,
+ * - queued continuation signaling (`hasPendingRefresh`) while a projected
+ *   refresh awaits idle so `turn.ended` carries `continues: true`,
  * - synchronous Gen-2 start handoff before releasing `swap` so concurrent
  *   completions (`prepareCompletion` / `submitCompletionInput`) join Gen 2
  *   instead of seeing an empty dead valley.
@@ -76,9 +77,10 @@ export class LaunchRefreshGate {
   /**
    * True while at least one projected refresh wait is still pending for an
    * upcoming generation swap. While true, the retiring generation's `turn.ended`
-   * must not close the display surface opened for the incoming refresh input.
+   * is projected with `continues: true` so displays keep their open turn
+   * surface alive while still rendering any terminal failure reason.
    */
-  suppressesTurnEnd(): boolean {
+  hasPendingRefresh(): boolean {
     return this.pendingTokens.size > 0;
   }
 
@@ -151,7 +153,7 @@ export class LaunchRefreshGate {
   ): Promise<AgentRuntimeInterruptOutcome> {
     const canceledRefresh = this.pendingTokens.size > 0;
     // Clear pending tokens synchronously before awaiting runtime interrupt so
-    // an active runtime's own `turn.ended(interrupted)` is never suppressed.
+    // an active runtime's own `turn.ended(interrupted)` is not tagged `continues`.
     this.pendingTokens.clear();
     const abortedController = this.interruptAbort;
     this.interruptAbort = new AbortController();
@@ -282,7 +284,8 @@ export class LaunchRefreshGate {
         this.lastCompletedPrepareId = myPrepareId;
         if (!canRefresh()) return { kind: 'stopped' };
         // Evict this refresh and every coalesced waiter synchronously BEFORE
-        // starting the next generation so its own `turn.ended` is never muted.
+        // starting the next generation so its own `turn.ended` is not tagged
+        // `continues`.
         this.pendingTokens.delete(deps.token);
         for (const [otherToken, otherObservedId] of this.pendingTokens) {
           if (otherObservedId < myPrepareId) {

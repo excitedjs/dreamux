@@ -524,7 +524,13 @@ export class FeishuCotAdapter {
         );
         return;
       case 'turn.ended':
-        this.finishCard(found.key, found.state, event.activity, found.mode);
+        this.finishCard(
+          found.key,
+          found.state,
+          event.activity,
+          found.mode,
+          event.continues === true,
+        );
         return;
       default: {
         // Compile-time exhaustiveness: every projected activity kind needs a
@@ -668,12 +674,18 @@ export class FeishuCotAdapter {
    * It is a terminal and never an opening activity: with no card open there is
    * nothing to finish, so the fact is ignored rather than turned into a card
    * that exists only to be closed. That also makes a repeated end harmless.
+   *
+   * When `continues` is `true`, Core has already queued follow-up work on this
+   * open card (such as a pending launch refresh or session handoff): print any
+   * terminal reason and clear open tool calls for the ending turn, then leave
+   * the card open for the continuation.
    */
   private finishCard(
     key: string,
     state: CotState,
     end: Extract<RuntimeActivity, { kind: 'turn.ended' }>,
     mode: CotPresentationMode,
+    continues: boolean,
   ): void {
     if (state.active === null) return;
     if (mode === 'verbose' && end.reason !== null) {
@@ -688,6 +700,7 @@ export class FeishuCotAdapter {
       );
     }
     state.openCalls.clear();
+    if (continues) return;
     this.detach(key, state, end.status);
     this.reapState(key, state);
   }

@@ -31,6 +31,7 @@ import {
 } from '../src/plugin/loader.js';
 import { ProviderRegistry } from '../src/registry/registry.js';
 import { AdmissionLedger } from '../src/service/agent/admission.js';
+import { TeammateCollection } from '../src/service/agent/index.js';
 import { teamCommands } from '../src/service/team/commands.js';
 import { createTeamMcpDelegate } from '../src/service/team/mcp.js';
 import { teamCreatePayloadHash } from '../src/service/team/create-request.js';
@@ -1567,5 +1568,95 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
       ]),
     );
     leader.submissions[0]!.complete('Loader E2E complete');
+  });
+
+  it('does not loop-recycle Swarm when a required skill root becomes unreadable (#2) and leaves locked Workflow TeamMates untouched (#3)', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-unreadable-'));
+    const extraSkillRoot = await mkdtemp(
+      join(tmpdir(), 'dreamux-swarm-extra-skill-'),
+    );
+    tempDirs.push(stateDir, extraSkillRoot);
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'leader-unreadable', publishReady: true });
+    provider.planNext({ continuity: 'resumed', publishReady: true });
+    const fixture = await dispatcherFixture({ provider });
+    mountSwarm(fixture.host, fixture.log, stateDir, {
+      stallCheckIntervalMs: 60_000,
+    });
+    await fixture.host.start();
+
+    const base = teamRequest('unreadable-skill-root', 'Initial turn');
+    const command: TeamCreateCommand = {
+      ...base.command,
+      leader: {
+        ...base.command.leader,
+        skill_sources: [
+          { name: 'custom-admin', path: extraSkillRoot, source: 'admin' },
+        ],
+      },
+    };
+    const created = await fixture.teams.createFromRequest({
+      ...base,
+      command,
+      payloadHash: teamCreatePayloadHash(command),
+    });
+    const leaderGen1 = provider.runtimes[0]!;
+    leaderGen1.submissions[0]!.complete('Ready');
+
+    // Remove the admin required skill root before activating Swarm so
+    // composeTeamLeaderLaunchDraft degrades plugin skillSources while still
+    // merging Swarm MCP + instructions and invoking onAccepted.
+    await rm(extraSkillRoot, { recursive: true, force: true });
+
+    await expect(
+      fixture.teams.submitToLeader(created.team_name, {
+        origin: 'channel',
+        source: 'channel',
+        text: 'Please swarm it',
+        deliverCompletionToDispatcher: false,
+      }),
+    ).resolves.toMatchObject({ status: 'submitted' });
+    expect(provider.runtimes).toHaveLength(2);
+    const leaderGen2 = provider.runtimes[1]!;
+    expect(findLeaseToken(leaderGen2.context.mcpServers, 'swarm')).toBeTruthy();
+    leaderGen2.submissions[0]!.complete('Swarm active');
+
+    // Subsequent ordinary turn MUST NOT loop-recycle the leader runtime.
+    await expect(
+      fixture.teams.submitToLeader(created.team_name, {
+        origin: 'channel',
+        source: 'channel',
+        text: 'Regular follow-up',
+        deliverCompletionToDispatcher: false,
+      }),
+    ).resolves.toMatchObject({ status: 'submitted' });
+    expect(provider.runtimes).toHaveLength(2);
+    leaderGen2.submissions[1]!.complete('Handled without recycle');
+
+    // Locked Workflow TeamMate inside the active Swarm Team receives zero Swarm MCP/instructions.
+    const team = await fixture.teams.open(created.team_name);
+    if (!(team.teammates instanceof TeammateCollection)) {
+      throw new Error(
+        'expected TeamService.teammates to be TeammateCollection',
+      );
+    }
+    const locked = await team.teammates.createLocked({
+      name: 'wf-step',
+      prompt: 'Run locked step',
+      intent: 'Workflow step',
+    });
+    const lockedAdmission = await locked.submit({
+      source: 'task',
+      prompt: 'Execute workflow step',
+    });
+    expect(lockedAdmission.status).toBe('submitted');
+    const lockedRuntime = provider.runtimes.at(-1)!;
+    expect(lockedRuntime.context.mcpServers).toEqual([]);
+    expect(
+      lockedRuntime.context.systemPrompt?.append?.join(' ') ?? '',
+    ).not.toContain('Dreamux Swarm');
+    lockedRuntime.submissions[0]!.complete('Workflow step done');
+    await locked.close({ note: 'Workflow finished' });
+    locked.unlock();
   });
 });

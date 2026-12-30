@@ -378,11 +378,13 @@ export interface LaunchDraft {
   readonly skillSources: AgentRuntimeSkillSource[];
   readonly mcpServers: PluginMcpServer[];
   /**
-   * Optional callback invoked by Core once after this tap's entire draft
-   * passes validation (including skill roots) and Core commits the composed
-   * launch options to the built Agent or refreshed runtime generation. Not
-   * called if the tap throws, its skill sources or MCP servers are rejected or
-   * skipped, or the launch/refresh fails before committing.
+   * Optional callback invoked by Core once after this tap's draft passes
+   * validation and Core commits the composed launch options to the built Agent
+   * or refreshed runtime generation. Not called if the tap throws, its own
+   * skill sources or MCP servers fail validation, or the launch/refresh fails
+   * before committing. (If a Core- or identity-owned required skill root is
+   * unreadable, plugin skill roots are skipped while the rest of the tap's
+   * draft still merges and invokes `onAccepted`.)
    */
   onAccepted?: () => void;
 }

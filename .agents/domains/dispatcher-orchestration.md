@@ -458,7 +458,13 @@ failures retain their input-scoped notices without a fabricated fold token.
 
 Native subscription eligibility is read at publication; requested/input-only
 eligibility is read when the accepted input settles. AgentService checks active
-phase and host release at the relevant boundary. Its close/host stop publishes the
+phase and host release at the relevant boundary. When an Agent already has
+queued follow-up work (for example a pending session-preserving launch refresh
+checked via `LaunchRefreshGate.hasPendingRefresh()`, or future `/new` / `/clear`
+session resets), `AgentService.observeRuntimeEvent` still projects the retiring
+turn's `turn.ended` activity (including failure reasons) with neutral
+`TeammateActivityEvent.continues = true` so display layers keep the open turn
+surface alive for the continuation turn. Its close/host stop publishes the
 fence before runtime teardown. A suppressed observation is never revived and a
 started delivery is not retracted. Closing stops the runtime, drains admissions
 and accepted mutations, proves accepted inputs settled, then drains started reports;
@@ -615,8 +621,8 @@ The role owner assembles its delegates: DispatcherAgent during build,
 `teamLeaderOptions` in `team/leader.ts` when TeamService builds or refreshes
 its leader, and `buildTeammateServiceOptions` in `agent/launch-options.ts` for
 TeammateCollection (omitting built-in member `teammate` MCP when `createLocked`
-or `suppressDefaultMemberChannel = true`, and excluding plugin `mcpServers` for
-locked Workflow builds via `allowMcpServers: false`). The member scope binds
+or `suppressDefaultMemberChannel = true`, while keeping plugin-contributed
+`mcpServers` available to any TeamMate). The member scope binds
 the real sender and structural actual owner; Workflow construction omits it.
 `/packages/dreamux/src/service/agent/member-mcp.ts` owns that member authority
 object, its send/list projections, and its admission-only receipt wording. The

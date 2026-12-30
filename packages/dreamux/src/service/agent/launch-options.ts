@@ -44,10 +44,7 @@ export async function buildTeammateServiceOptions(input: {
     input.teammateLaunch,
     identity.skill_sources,
     { teamId: input.teamScope, name: identity.name },
-    {
-      reservedMcpServerNames: [TEAMMATE_MCP_SERVER_NAME],
-      allowMcpServers: ordinary,
-    },
+    { reservedMcpServerNames: ordinary ? [TEAMMATE_MCP_SERVER_NAME] : [] },
   );
   const includeDefaultMemberChannel =
     ordinary && !draft.suppressDefaultMemberChannel;
@@ -59,22 +56,20 @@ export async function buildTeammateServiceOptions(input: {
       ? input.messagingOwner.memberOwner()
       : undefined,
   );
-  const delegates = ordinary
-    ? [
-        ...(includeDefaultMemberChannel
-          ? [
-              createTeamMateMcpDelegate({
-                kind: 'member',
-                name: identity.name,
-                owner: input.messagingOwner,
-              }),
-            ]
-          : []),
-        ...pluginMcpDelegates(draft.mcpServers, (operation) =>
-          input.fence.admit(operation),
-        ),
-      ]
-    : [];
+  const delegates = [
+    ...(includeDefaultMemberChannel
+      ? [
+          createTeamMateMcpDelegate({
+            kind: 'member',
+            name: identity.name,
+            owner: input.messagingOwner,
+          }),
+        ]
+      : []),
+    ...pluginMcpDelegates(draft.mcpServers, (operation) =>
+      input.fence.admit(operation),
+    ),
+  ];
   return {
     options: {
       runtimeId: childAgentRuntimeId(identity),

@@ -433,14 +433,16 @@ export class AgentService {
         this.events.emit('session.title.changed', event.title);
         return;
       }
-      // A retiring turn finishing while a projected refresh awaits idle must
-      // not close the display surface opened for the incoming refresh input.
-      if (event.kind === 'turn.ended' && this.refreshGate.suppressesTurnEnd()) {
-        return;
-      }
+      // A retiring turn finishing while a projected refresh awaits idle still
+      // projects its terminal (preserving any failure reason), tagged with
+      // `continues: true` so displays keep their open turn surface alive for
+      // the queued replacement turn.
       this.deps.conversationProjection.projectActivity(
         this.projectedAgent(),
         event,
+        event.kind === 'turn.ended' && this.refreshGate.hasPendingRefresh()
+          ? { continues: true }
+          : undefined,
       );
     } catch (error) {
       this.deps.log.error(

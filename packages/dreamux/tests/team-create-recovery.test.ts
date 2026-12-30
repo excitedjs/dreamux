@@ -276,12 +276,12 @@ describe('Team creation persistence and lazy start through real owners', () => {
     );
   });
 
-  it('resolves team.closed during abandonCreated even when writing the closed record fails', async () => {
+  it('resolves team.closed with null during abandonCreated when writing the closed record fails', async () => {
     const f = await dispatcherFixture();
-    let closedResolved = false;
+    let closedValue: unknown = 'pending';
     f.host.hooks.team.tap('observe-abandon', (team) => {
-      void team.closed.then(() => {
-        closedResolved = true;
+      void team.closed.then((value) => {
+        closedValue = value;
       });
     });
     const originalCreate = f.provider.createRuntime.bind(f.provider);
@@ -307,7 +307,7 @@ describe('Team creation persistence and lazy start through real owners', () => {
       f.teams.createFromRequest(teamRequest('abandon-write-fail', 'Start')),
     ).rejects.toThrow(/cleanup did not converge/);
     await Promise.resolve();
-    expect(closedResolved).toBe(true);
+    expect(closedValue).toBeNull();
   });
 
   it('does not invoke dispatcher.hooks.team or leaderLaunch when rebuild fails in workflowService.recover()', async () => {

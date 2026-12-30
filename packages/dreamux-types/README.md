@@ -37,7 +37,9 @@ shared structural types.
   `ChannelMcpTool*` / `ChannelMcpToolOutcome` compatibility aliases);
 - Channel provider/session contracts, target shapes, inbound envelope shapes,
   tool call shapes, config/session contexts, optional strict
-  collaboration operations, and dispatcher-scoped read-only core event DTOs.
+  collaboration operations, and dispatcher-scoped read-only core event DTOs
+  (including optional `TeammateActivityEvent.continues` marking a retiring
+  `turn.ended` activity whose Agent already has queued follow-up work).
   Channel delivery receipts are status-only and the core event surface carries
   no service Turn submitted/settled events;
 - plugin contracts: `DreamuxPlugin`, its `ContributeHost` / `ServerHost`, the

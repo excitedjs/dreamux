@@ -160,17 +160,17 @@ export class TeamService implements Team {
    */
   private dissolveTask: Promise<void> | null = null;
   /**
-   * Everyone holding this Team learns it is durably over by awaiting this:
-   * resolved once, after this Team's record is durably `closed` and the
-   * child-destroy that followed it has run (succeeded or not) — not at the
-   * moment the record write lands, so a host stop that starts in between still
-   * finds this Team live and reaches a leader or member whose runtime is still
-   * mid-destroy. Also resolved if post-handoff creation or rebuild fails so
-   * plugins never retain a discarded Team. `TeamCollection` evicts this exact
+   * Everyone holding this Team learns it is over by awaiting this: resolved
+   * with {@link TeamClosedFact} once this Team's record is durably `closed`
+   * and child teardown has run (succeeded or not) — not at the moment the
+   * record write lands, so a host stop in between still finds this Team live.
+   * Resolved with `null` if post-handoff creation or rebuild fails without a
+   * durable closed record, so plugins still release resources without
+   * fabricating a closed timestamp. `TeamCollection` evicts this exact
    * instance off it (`service.closed.then(() => this.evict(...))`).
    */
-  readonly closed: Promise<TeamClosedFact>;
-  private resolveClosed!: (fact: TeamClosedFact) => void;
+  readonly closed: Promise<TeamClosedFact | null>;
+  private resolveClosed!: (fact: TeamClosedFact | null) => void;
 
   private constructor(
     private readonly deps: TeamServiceDeps,
@@ -181,7 +181,7 @@ export class TeamService implements Team {
     this.name = init.name;
     this.workspace = init.workspace.runtimeCwd;
     this.hooks = createTeamPluginHooks(deps.log);
-    this.closed = new Promise<TeamClosedFact>((resolve) => {
+    this.closed = new Promise<TeamClosedFact | null>((resolve) => {
       this.resolveClosed = resolve;
     });
     // The leader lives at the Team root itself; its TeamMates live one level
@@ -381,11 +381,13 @@ export class TeamService implements Team {
       closed = true;
     });
     await collectShutdownFailure(failures, () => this.destroyChildren(note));
-    this.closeFromRecord();
     if (closed) {
+      this.closeFromRecord();
       await collectShutdownFailure(failures, () =>
         this.worktree.reclaimAll(false),
       );
+    } else {
+      this.retireUnclosed();
     }
     if (failures.length === 1) throw error;
     throw new AggregateError(
@@ -441,7 +443,7 @@ export class TeamService implements Team {
         service.leader_ = await service.buildLeader(opened);
       }
     } catch (error) {
-      service.closeFromRecord();
+      service.retireUnclosed();
       throw error;
     }
     return service;
@@ -674,12 +676,12 @@ export class TeamService implements Team {
         launchRefresh: {
           shouldRefresh: async () => {
             this.assertOpen();
-            return (
-              await runLeaderInputHook(this.hooks.leaderInput, {
-                origin,
-                text: input.text,
-              })
-            ).refreshLaunch;
+            const { refreshLaunch } = await runLeaderInputHook(
+              this.hooks.leaderInput,
+              { origin, text: input.text },
+            );
+            this.assertOpen();
+            return refreshLaunch;
           },
           compose: async () =>
             this.isClosing() || this.mustRecord().status === 'closed'
@@ -844,11 +846,20 @@ export class TeamService implements Team {
   }
 
   /**
-   * Resolve {@link closed} from this Team's record once child teardown has run
-   * (or when post-handoff creation/rebuild failed).
+   * Resolve {@link closed} with {@link TeamClosedFact} once this Team's
+   * durable closed record has landed and child teardown has run.
    */
   private closeFromRecord(): void {
     this.resolveClosed(teamClosedFact(this.mustRecord()));
+  }
+
+  /**
+   * Resolve {@link closed} with `null` when discarding an unclosed instance
+   * after post-handoff creation or rebuild fails, without fabricating a
+   * closed timestamp on a record that is not durably closed.
+   */
+  private retireUnclosed(): void {
+    this.resolveClosed(null);
   }
 
   /** This Team's leader, held for the Team's whole life once constructed. */

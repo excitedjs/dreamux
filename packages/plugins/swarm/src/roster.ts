@@ -117,46 +117,36 @@ export class SwarmRoster {
       )?.workspacePath;
     }
 
-    const { resolvedChannels, primaryChannel } =
-      await this.deps.store.withStateLock(async () => {
-        const state = this.deps.store.currentState();
-        assertActiveWorkerCaller(state, caller);
-        if (parentAlias !== null && this.reservations.has(parentAlias)) {
+    const resolvedChannels = await this.deps.store.withStateLock(async () => {
+      const state = this.deps.store.currentState();
+      assertActiveWorkerCaller(state, caller);
+      if (parentAlias !== null && this.reservations.has(parentAlias)) {
+        throw new SwarmDomainError(
+          `cannot add helper while '@${parentAlias}' has a lifecycle operation in progress`,
+        );
+      }
+      const targetChannels = resolveAddChannels(state, caller, input.channels);
+      const reservationConflict = findReservationConflict(
+        this.reservations,
+        reservedKeys,
+      );
+      if (reservationConflict !== null) {
+        throw new SwarmDomainError(
+          `swarm member or group '@${reservationConflict}' already exists`,
+        );
+      }
+      for (const key of reservedKeys) {
+        if (hasOwn(state.members, key) || groupMembers(state, key).length > 0) {
           throw new SwarmDomainError(
-            `cannot add helper while '@${parentAlias}' has a lifecycle operation in progress`,
+            `swarm member or group '@${key}' already exists`,
           );
         }
-        const targetChannels = resolveAddChannels(
-          state,
-          caller,
-          input.channels,
-        );
-        const reservationConflict = findReservationConflict(
-          this.reservations,
-          reservedKeys,
-        );
-        if (reservationConflict !== null) {
-          throw new SwarmDomainError(
-            `swarm member or group '@${reservationConflict}' already exists`,
-          );
-        }
-        for (const key of reservedKeys) {
-          if (
-            hasOwn(state.members, key) ||
-            groupMembers(state, key).length > 0
-          ) {
-            throw new SwarmDomainError(
-              `swarm member or group '@${key}' already exists`,
-            );
-          }
-        }
-        const primary =
-          activeTopicChannels(state, targetChannels)[0] ?? DEFAULT_CHANNEL;
-        for (const key of reservedKeys) {
-          this.reservations.set(key, parentAlias);
-        }
-        return { resolvedChannels: targetChannels, primaryChannel: primary };
-      });
+      }
+      for (const key of reservedKeys) {
+        this.reservations.set(key, parentAlias);
+      }
+      return targetChannels;
+    });
 
     const aliases = slices.map((slice) => slice.alias);
     const taskLines = slices
@@ -182,12 +172,15 @@ export class SwarmRoster {
 
     const added: JsonRecord[] = [];
     const failed: FailedAddEntry[] = [];
+    const unexpectedErrors: unknown[] = [];
     let announcement: SwarmBoardEntry | null = null;
+    let announcementEmitted = false;
 
     try {
       for (const slice of slices) {
         try {
           let createdConcrete: string | null = null;
+          let shardChannels: readonly string[] = resolvedChannels;
           const result = await this.deps.team.members
             .spawn({
               namePrefix: `swarm-${slice.alias}`,
@@ -208,26 +201,36 @@ export class SwarmRoster {
                 : {}),
               onCreated: async (concreteName) => {
                 this.acceptedWorkerConcreteNames.delete(concreteName);
-                let announcedNow = false;
                 // Defer board announcement until the first shard clears Core
                 // workspace/identity creation so all-fail pre-creation errors
                 // never write phantom posts, while replies still follow seq.
                 const register = async () => {
+                  const state = this.deps.store.currentState();
+                  assertActiveWorkerCaller(state, caller);
+                  // Re-resolve against current state so a concurrent channel
+                  // archive mid-spawn fails explicit requests and updates
+                  // inherited default subscriptions/announcement channel cleanly.
+                  const liveChannels = resolveAddChannels(
+                    state,
+                    caller,
+                    input.channels,
+                  );
                   if (announcement === null) {
+                    const livePrimaryChannel =
+                      activeTopicChannels(state, liveChannels)[0] ??
+                      DEFAULT_CHANNEL;
                     announcement = await this.deps.store.appendBoard({
                       from: caller.alias,
-                      channel: primaryChannel,
+                      channel: livePrimaryChannel,
                       text: announcementText,
                       mentions: aliases,
                     });
                     await this.deps.store.advanceReadCursors(caller, [
                       announcement,
                     ]);
-                    announcedNow = true;
                   }
-                  const state = this.deps.store.currentState();
                   const readSeq: Record<string, number> = {};
-                  for (const ch of resolvedChannels) {
+                  for (const ch of liveChannels) {
                     readSeq[ch] = announcement.seq;
                   }
                   state.members[slice.alias] = {
@@ -236,25 +239,32 @@ export class SwarmRoster {
                     addedBy: caller.alias,
                     workspace,
                     agentRuntime,
-                    channels: [...resolvedChannels],
+                    channels: [...liveChannels],
                     killed: false,
                     readSeq,
                   };
                   await this.deps.store.saveState();
+                  shardChannels = liveChannels;
                   createdConcrete = concreteName;
                 };
-                if (announcement === null) {
-                  await this.deps.store.withLock(register);
-                } else {
-                  await this.deps.store.withStateLock(register);
-                }
-                if (announcedNow && announcement !== null) {
-                  this.deps.emit({
-                    kind: 'board.posted',
-                    dispatcherId: this.deps.dispatcherId,
-                    teamId: this.deps.team.id,
-                    entry: announcement,
-                  });
+                try {
+                  if (announcement === null) {
+                    await this.deps.store.withLock(register);
+                  } else {
+                    await this.deps.store.withStateLock(register);
+                  }
+                } finally {
+                  // Emit once outside the store lock for any durably appended
+                  // announcement, even if a subsequent saveState() failed.
+                  if (announcement !== null && !announcementEmitted) {
+                    announcementEmitted = true;
+                    this.deps.emit({
+                      kind: 'board.posted',
+                      dispatcherId: this.deps.dispatcherId,
+                      teamId: this.deps.team.id,
+                      entry: announcement,
+                    });
+                  }
                 }
               },
             })
@@ -315,9 +325,12 @@ export class SwarmRoster {
             workspace,
             workspace_path: result.member.workspacePath,
             branch: result.member.branch,
-            channels: resolvedChannels,
+            channels: [...shardChannels],
           });
         } catch (error) {
+          if (!(error instanceof SwarmDomainError)) {
+            unexpectedErrors.push(error);
+          }
           failed.push({
             alias: slice.alias,
             error: error instanceof Error ? error.message : String(error),
@@ -329,11 +342,16 @@ export class SwarmRoster {
     }
 
     if (added.length === 0) {
-      throw new SwarmDomainError(
-        failed
-          .map(({ alias, error }) => `failed to start @${alias}: ${error}`)
-          .join('\n'),
-      );
+      const message = failed
+        .map(({ alias, error }) => `failed to start @${alias}: ${error}`)
+        .join('\n');
+      if (unexpectedErrors.length === 0) {
+        throw new SwarmDomainError(message);
+      }
+      if (unexpectedErrors.length === 1) {
+        throw new Error(message, { cause: unexpectedErrors[0] });
+      }
+      throw new AggregateError(unexpectedErrors, message);
     }
     return {
       added,

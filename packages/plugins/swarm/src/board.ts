@@ -209,35 +209,59 @@ async function deliverDoorbells(
           tracksChannel && cursors !== undefined
             ? (getOwn(cursors, entry.channel) ?? 0)
             : 0;
-        const unread = tracksChannel
-          ? (await deps.store.readEntriesAfter(prev)).filter(
-              (post) =>
-                post.seq <= entry.seq &&
-                post.channel === entry.channel &&
-                (post.seq === entry.seq ||
-                  (post.from !== alias && post.kind !== 'stall')),
-            )
-          : [];
         const current = formatDoorbellPost(entry);
-        const observed = unread.length > 0 ? unread : [entry];
-        let combined = '';
-        for (const post of observed) {
-          const formatted = post === entry ? current : formatDoorbellPost(post);
-          combined =
-            combined === '' ? formatted : `${combined}\n\n${formatted}`;
-          if (combined.length > MAX_DOORBELL_BODY_CHARS) break;
+        let observed: SwarmBoardEntry[] = [entry];
+        let combined = current;
+        let overflowed = false;
+        if (tracksChannel) {
+          const collected: SwarmBoardEntry[] = [];
+          let chars = 0;
+          await deps.store.forEachEntryAfter(prev, (post) => {
+            if (post.seq > entry.seq) return false;
+            if (
+              post.channel !== entry.channel ||
+              (post.seq !== entry.seq &&
+                (post.from === alias || post.kind === 'stall'))
+            ) {
+              return;
+            }
+            const formatted =
+              post.seq === entry.seq ? current : formatDoorbellPost(post);
+            const nextChars =
+              chars === 0 ? formatted.length : chars + 2 + formatted.length;
+            if (nextChars > MAX_DOORBELL_BODY_CHARS) {
+              overflowed = true;
+              // Record that at least one earlier post preceded `entry` so the
+              // recovery hint distinguishes single-post vs unread-range gaps.
+              collected.push(post);
+              return false;
+            }
+            collected.push(post);
+            chars = nextChars;
+          });
+          if (collected.length > 0) {
+            observed = collected;
+            combined = overflowed
+              ? ''
+              : collected
+                  .map((post) =>
+                    post.seq === entry.seq ? current : formatDoorbellPost(post),
+                  )
+                  .join('\n\n');
+          }
         }
-        if (combined.length <= MAX_DOORBELL_BODY_CHARS) {
+        if (!overflowed && combined.length <= MAX_DOORBELL_BODY_CHARS) {
           return {
             caller,
             text: combined,
             observed: tracksChannel ? observed : [],
           };
         }
-        const hint =
-          observed.length === 1
-            ? `Call read_board(seqs=[${entry.seq}]) for full text.`
-            : `Call read_board(since=${prev}, channel="${entry.channel}") for the unread range.`;
+        const singlePostOverflow =
+          observed.length === 1 && observed[0]!.seq === entry.seq;
+        const hint = singlePostOverflow
+          ? `Call read_board(seqs=[${entry.seq}]) for full text.`
+          : `Call read_board(since=${prev}, channel="${entry.channel}") for the unread range.`;
         const suffix = `\n\n${hint}`;
         const limit = MAX_DOORBELL_BODY_CHARS - suffix.length;
         const body =
@@ -330,24 +354,13 @@ export async function readSwarmBoard(
         return seesEntry(state, caller, entry);
       };
       const limit = Math.min(Math.max(input.limit ?? 20, 1), 200);
-      if (input.since !== undefined) {
-        const after = await deps.store.readEntriesAfter(input.since);
-        filtered = after.filter(matchesView);
-        if (filtered.length > limit) {
-          filtered = filtered.slice(0, limit);
-        }
-      } else {
-        filtered = deps.store.currentBoard().filter(matchesView);
-        // When the bounded in-memory tail is truncated and a quiet channel has
-        // fewer than `limit` recent matches, stream full history from disk.
-        if (deps.store.isBoardTruncated() && filtered.length < limit) {
-          const all = await deps.store.readAllEntries();
-          filtered = all.filter(matchesView);
-        }
-        if (filtered.length > limit) {
-          filtered = filtered.slice(filtered.length - limit);
-        }
-      }
+      filtered =
+        input.since !== undefined
+          ? await deps.store.readEntriesAfter(input.since, {
+              limit,
+              predicate: matchesView,
+            })
+          : await deps.store.readLatestEntries(limit, matchesView);
     }
 
     await deps.store.advanceReadCursors(caller, filtered);

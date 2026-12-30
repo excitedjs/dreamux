@@ -14,9 +14,9 @@
 ## Development approval
 
 - Status: Granted on 2026-12-30.
-- Approved implementation boundary: Full behavior-preserving architectural redesign and defect-fix refactor across `@excitedjs/dreamux-types`, `@excitedjs/eslint-config`, `@excitedjs/dreamux` (plugin hooks/launch drafts, MCP delegates, Agent launch refresh & completion reporting, Team worktree/roster/lifecycle, scheduler/member-mcp origin cleanup, `.dependency-cruiser.cjs`), `@excitedjs/dreamux-plugin-swarm`, tests, KB/governance sync, and Rush change files, delivered as a PR targeting `next`.
+- Approved implementation boundary: Full behavior-preserving architectural redesign and defect-fix refactor across `@excitedjs/dreamux-types`, `@excitedjs/eslint-config`, `@excitedjs/dreamux` (plugin hooks/launch drafts, MCP delegates, Agent launch refresh & completion reporting, Team worktree/roster/lifecycle, scheduler/member-mcp origin cleanup, `.dependency-cruiser.cjs`), `@excitedjs/feishu-channel` (`TeammateActivityEvent.continues` COT handling under 2026-12-30 operator ruling #8 Option B1), `@excitedjs/dreamux-plugin-swarm`, tests, KB/governance sync, and Rush change files, delivered as PR #530 targeting `next`.
 
 ## Delivery
 
-- Pull request: Submitted against `next`.
-- Knowledge closeout: Complete — updated [current-architecture](/.agents/domains/current-architecture.md), [dispatcher-orchestration](/.agents/domains/dispatcher-orchestration.md), [service-topology](/.agents/domains/service-topology.md), [plugins](/.agents/domains/plugins.md), [state-config-and-files](/.agents/domains/state-config-and-files.md), [repository-operations-and-release](/.agents/domains/repository-operations-and-release.md), [glossary](/.agents/glossary.md), [product catalog](/.agents/product/README.md), package `CLAUDE.md` / `README.md`, and `dreamux-maintenance` (`references/service-lifecycle.md`).
+- Pull request: PR #530 targeting `next`.
+- Knowledge closeout: Complete — updated [current-architecture](/.agents/domains/current-architecture.md), [channel](/.agents/domains/channel.md), [dispatcher-orchestration](/.agents/domains/dispatcher-orchestration.md), [service-topology](/.agents/domains/service-topology.md), [plugins](/.agents/domains/plugins.md), [state-config-and-files](/.agents/domains/state-config-and-files.md), [repository-operations-and-release](/.agents/domains/repository-operations-and-release.md), [glossary](/.agents/glossary.md), [product catalog](/.agents/product/README.md), package `CLAUDE.md` / `README.md`, and `dreamux-maintenance` (`references/service-lifecycle.md`).
