@@ -9,7 +9,7 @@ import { AgentIdentityStore } from '../src/service/agent/store.js';
 import type { TeammateOps } from '../src/service/agent/types.js';
 import { reuseCwdWorktree } from '../src/service/worktree/manager.js';
 import { createTeamMateMcpDelegate } from '../src/service/agent/mcp.js';
-import { validateMcpToolCatalog } from '../src/service/mcp/catalog.js';
+import { validateMcpToolCatalog } from '../src/mcp/catalog.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 afterEach(() => vi.restoreAllMocks());
 

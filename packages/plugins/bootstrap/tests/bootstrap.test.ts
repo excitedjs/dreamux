@@ -20,6 +20,9 @@ import type {
   ServerHost,
   Team,
   TeamCreateParams,
+  TeamLeaderInputContext,
+  TeamLeaderLaunchDraft,
+  TeammateLaunchDraft,
 } from '@excitedjs/dreamux-types';
 import {
   AsyncSeriesHook,
@@ -57,13 +60,14 @@ function fakeDispatcher(dispatcherCwd: string): Dispatcher {
     hooks: Object.freeze({
       launch: new AsyncSeriesHook<[LaunchDraft]>(['draft']),
       teammateLaunch: new AsyncSeriesHook<
-        [LaunchDraft, Readonly<{ teamId: string | null }>]
+        [TeammateLaunchDraft, Readonly<{ teamId: string | null; name: string }>]
       >(['draft', 'scope']),
       createTeam: new AsyncSeriesWaterfallHook<[TeamCreateParams]>(['params']),
       team: new SyncHook<[Team, { readonly origin: 'create' | 'rebuild' }]>([
         'team',
         'ctx',
       ]),
+      stop: new SyncHook<[]>([]),
     }),
   };
 }
@@ -73,8 +77,29 @@ function fakeTeam(): Team {
     id: 'alpha',
     name: 'alpha',
     workspace: join(cwd, 'alpha'),
+    closed: new Promise<void>(() => {}),
+    members: {
+      list: async () => [],
+      runtimes: async () => [],
+      spawn: async () => {
+        throw new Error('not implemented');
+      },
+      send: async () => {
+        throw new Error('not implemented');
+      },
+      close: async () => ({
+        worktree: {
+          path: join(cwd, 'alpha'),
+          branch: null,
+          cleanupState: 'not-managed',
+        },
+      }),
+    },
+    leaderBusy: () => false,
+    submitLeader: async () => ({ status: 'stopped' }),
     hooks: Object.freeze({
-      leaderLaunch: new AsyncSeriesHook<[LaunchDraft]>(['draft']),
+      leaderLaunch: new AsyncSeriesHook<[TeamLeaderLaunchDraft]>(['draft']),
+      leaderInput: new AsyncSeriesHook<[TeamLeaderInputContext]>(['ctx']),
     }),
   };
 }
@@ -100,7 +125,24 @@ function announce(dispatcher: Dispatcher): void {
 async function launch(
   hook: AsyncSeriesHook<[LaunchDraft]>,
 ): Promise<LaunchDraft> {
-  const draft: LaunchDraft = { instructions: [], skillSources: [] };
+  const draft: LaunchDraft = {
+    instructions: [],
+    skillSources: [],
+    mcpServers: [],
+  };
+  await hook.promise(draft);
+  return draft;
+}
+
+async function launchLeader(
+  hook: AsyncSeriesHook<[TeamLeaderLaunchDraft]>,
+): Promise<TeamLeaderLaunchDraft> {
+  const draft: TeamLeaderLaunchDraft = {
+    leaderName: 'alpha-leader',
+    instructions: [],
+    skillSources: [],
+    mcpServers: [],
+  };
   await hook.promise(draft);
   return draft;
 }
@@ -224,7 +266,11 @@ describe('bootstrap plugin', () => {
     await mkdir(join(cwd, '.workspace', 'identity.md'), { recursive: true });
     const dispatcher = fakeDispatcher(cwd);
     announce(dispatcher);
-    const draft: LaunchDraft = { instructions: [], skillSources: [] };
+    const draft: LaunchDraft = {
+      instructions: [],
+      skillSources: [],
+      mcpServers: [],
+    };
 
     await expect(dispatcher.hooks.launch.promise(draft)).rejects.toThrow();
 
@@ -241,7 +287,11 @@ describe('bootstrap plugin', () => {
     await mkdir(join(cwd, '.workspace', 'memory.md'), { recursive: true });
     const dispatcher = fakeDispatcher(cwd);
     announce(dispatcher);
-    const draft: LaunchDraft = { instructions: [], skillSources: [] };
+    const draft: LaunchDraft = {
+      instructions: [],
+      skillSources: [],
+      mcpServers: [],
+    };
 
     await expect(dispatcher.hooks.launch.promise(draft)).rejects.toThrow();
 
@@ -259,7 +309,7 @@ describe('bootstrap plugin', () => {
     const team = fakeTeam();
     dispatcher.hooks.team.call(team, { origin: 'create' });
 
-    const draft = await launch(team.hooks.leaderLaunch);
+    const draft = await launchLeader(team.hooks.leaderLaunch);
 
     expect(draft.instructions).toEqual([]);
     expect(await exists(join(cwd, '.workspace', 'bootstrap.md'))).toBe(false);

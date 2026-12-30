@@ -9,7 +9,7 @@ import { validateJsonSchema } from '../src/command/validate.js';
 import { runMcpServer } from '../src/mcp/server.js';
 import { createLogger } from '../src/platform/logger.js';
 import { WorkFence } from '../src/platform/work-fence.js';
-import { validateMcpToolCatalog } from '../src/service/mcp/catalog.js';
+import { validateMcpToolCatalog } from '../src/mcp/catalog.js';
 import { SchedulerService } from '../src/service/scheduler/index.js';
 import { createCronMcpDelegate } from '../src/service/scheduler/mcp.js';
 import {

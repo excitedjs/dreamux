@@ -40,7 +40,7 @@ import type { JsonInvoker, JsonValue } from '@excitedjs/dreamux-types';
 
 import { AdminClientError, adminJsonInvoker } from '../admin/client.js';
 import { commandFailureText, failureText } from '../command/errors.js';
-import { validateMcpToolCatalog } from '../service/mcp/catalog.js';
+import { validateMcpToolCatalog } from './catalog.js';
 import {
   PublicToolError,
   runMcpServer,

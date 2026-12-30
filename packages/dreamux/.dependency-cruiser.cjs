@@ -38,15 +38,12 @@
 // whole-directory placements - all were set from a real dependency-cruiser
 // run against this file's own layer list, not by eyeballing the source tree:
 //
-//   - src/mcp/{server,launch}.ts are foundation-tier: server.ts is the
-//     official-SDK protocol/validation primitive, and launch.ts (the MCP
+//   - src/mcp/{server,launch,catalog}.ts are foundation-tier: server.ts is the
+//     official-SDK protocol/validation primitive, catalog.ts validates MCP
+//     tool catalogs against it (shared by plugin/hooks.ts,
+//     service/mcp/leases.ts, and mcp/shim.ts), and launch.ts (the MCP
 //     shim's argv/env launch shape, formerly service/mcp/descriptor.ts) has
 //     only a platform/ dependency of its own, not a service-domain one.
-//     Catalog validation used to live beside them as src/mcp/catalog.ts, but
-//     its only production caller is service/mcp/leases.ts's mint-time pass,
-//     so it now sits beside that caller as service/mcp/catalog.ts
-//     (service-primitives tier); src/mcp/shim.ts, at the composition tier,
-//     reaches it there for its own defensive re-validation of wire bytes.
 //     src/mcp/shim.ts is a distinct file: it bridges a stdio MCP client to
 //     the admin socket (imports src/admin/client.ts) and is consumed only by
 //     cli/commands/mcp.ts, so it sits at the composition tier with admin/
@@ -99,7 +96,7 @@ const LAYERS = [
       '^src/plugin/',
       '^src/agent-runtime/',
       '^src/channel/',
-      '^src/mcp/(server|launch)\\.ts$',
+      '^src/mcp/(server|launch|catalog)\\.ts$',
     ],
   },
   {
@@ -146,7 +143,7 @@ const LAYERS = [
     // the reduced service-team layer below.
     name: 'service-agent-collection',
     path: [
-      '^src/service/agent/(index|commands|mcp|system-prompt|errors)\\.ts$',
+      '^src/service/agent/(index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',
     ],
   },
   {
@@ -247,7 +244,7 @@ const namedEdgeRules = [
       path: '^src/service/agent/(identity|store|runtime-state|activity|records|requests|runtime-id|types)\\.ts$',
     },
     to: {
-      path: '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types|index|commands|mcp|system-prompt|errors)\\.ts$',
+      path: '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types|index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',
     },
   },
   {
@@ -262,7 +259,7 @@ const namedEdgeRules = [
       path: '^src/service/agent/(runtime-generation|turn|admission|submission|channel-submission|completion-renderer|factory|service|service-types)\\.ts$',
     },
     to: {
-      path: '^src/service/agent/(index|commands|mcp|system-prompt|errors)\\.ts$',
+      path: '^src/service/agent/(index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',
     },
   },
   {
@@ -283,7 +280,7 @@ const namedEdgeRules = [
       path: '^src/service/team/(types|requests|create-request|store|errors)\\.ts$',
     },
     to: {
-      path: '^src/service/team/(leader|leader-mcp|team-summary|worktree-cleanup|service|teams-port|index|commands|mcp)\\.ts$',
+      path: '^src/service/team/(leader|leader-mcp|plugin-port|team-summary|worktree-cleanup|service|teams-port|index|commands|mcp)\\.ts$',
     },
   },
   {
@@ -291,12 +288,12 @@ const namedEdgeRules = [
     // reference to the old team-service/ directory this merge deleted.
     name: 'service-team-core-not-to-collection',
     comment:
-      'service/team/ service-tier files (leader, leader-mcp, team-summary, worktree-cleanup, service, ' +
+      'service/team/ service-tier files (leader, leader-mcp, plugin-port, team-summary, worktree-cleanup, service, ' +
       'teams-port) must not import the collection-tier files in the same ' +
       'directory.',
     severity: 'error',
     from: {
-      path: '^src/service/team/(leader|leader-mcp|team-summary|worktree-cleanup|service|teams-port)\\.ts$',
+      path: '^src/service/team/(leader|leader-mcp|plugin-port|team-summary|worktree-cleanup|service|teams-port)\\.ts$',
     },
     to: {
       path: '^src/service/team/(index|commands|mcp)\\.ts$',

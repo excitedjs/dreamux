@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  AgentRuntimeInterruptOutcome,
   RuntimeAdmission,
   RuntimeCompletion,
   RuntimeSubmission,
 } from '@excitedjs/dreamux-types';
+
+import { InFlightWork } from '../../platform/in-flight-work.js';
 
 export function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
@@ -45,7 +48,6 @@ export type TurnAdmission =
 export class EntityTurn implements Turn {
   readonly id = randomUUID();
   readonly settled: Promise<TurnOutcome>;
-  private selectedOutcome: TurnOutcome | null = null;
   private resolveSettled!: (outcome: TurnOutcome) => void;
 
   constructor() {
@@ -54,13 +56,8 @@ export class EntityTurn implements Turn {
     });
   }
 
-  isSettled(): boolean {
-    return this.selectedOutcome !== null;
-  }
-
   /** AgentService selects once, in the accepted runtime input's reaction. */
   settle(outcome: TurnOutcome): void {
-    this.selectedOutcome = outcome;
     this.resolveSettled(outcome);
   }
 }
@@ -86,9 +83,10 @@ function observeRuntimeAdmission(
 export class TurnTracker {
   private admissionContinuationTail: Promise<void> = Promise.resolve();
   private readonly retainedTurns = new Set<EntityTurn>();
+  private inFlightAdmissions = 0;
 
   hasUnsettled(): boolean {
-    return [...this.retainedTurns].some((turn) => !turn.isSettled());
+    return this.inFlightAdmissions > 0 || this.retainedTurns.size > 0;
   }
 
   submit(
@@ -98,27 +96,53 @@ export class TurnTracker {
       outcome: TurnOutcome,
     ) => void,
   ): Promise<TurnAdmission> {
+    this.inFlightAdmissions += 1;
     let admission: Promise<RuntimeAdmission>;
     try {
       admission = operation();
     } catch (error) {
+      this.inFlightAdmissions -= 1;
       return Promise.resolve({ status: 'ambiguous', error: asError(error) });
     }
     const observed = observeRuntimeAdmission(admission);
     return this.enqueueContinuation(async () => {
-      const result = await observed;
-      if (result.status === 'rejected') {
-        return { status: 'ambiguous', error: result.error };
+      try {
+        const result = await observed;
+        if (result.status === 'rejected') {
+          return { status: 'ambiguous', error: result.error };
+        }
+        if (result.admission.status !== 'submitted') {
+          return result.admission;
+        }
+        const turn = this.attachSubmission(
+          result.admission.submission,
+          onSettled,
+        );
+        return { status: 'submitted', turn };
+      } finally {
+        this.inFlightAdmissions -= 1;
       }
-      if (result.admission.status !== 'submitted') {
-        return result.admission;
-      }
-      const turn = this.attachSubmission(
-        result.admission.submission,
-        onSettled,
-      );
-      return { status: 'submitted', turn };
     });
+  }
+
+  /**
+   * Wait until every in-flight provider admission has resolved and every
+   * accepted turn has settled, or return `false` immediately if `signal`
+   * aborts (e.g., an interrupt cancels a queued launch refresh).
+   */
+  async waitIdle(signal?: AbortSignal): Promise<boolean> {
+    while (true) {
+      if (signal?.aborted) return false;
+      await raceWithAbort(this.drainAdmissions(), signal);
+      if (signal?.aborted) return false;
+      if (!this.hasUnsettled()) return true;
+      if (this.retainedTurns.size > 0) {
+        await raceWithAbort(
+          Promise.all(Array.from(this.retainedTurns, (turn) => turn.settled)),
+          signal,
+        );
+      }
+    }
   }
 
   /**
@@ -137,13 +161,11 @@ export class TurnTracker {
   /** Prove runtime stop selected every accepted input before releasing ownership. */
   async convergeRetained(entityName: string): Promise<void> {
     await Promise.resolve();
-    const unsettled = [...this.retainedTurns].filter(
-      (turn) => !turn.isSettled(),
-    );
-    if (unsettled.length > 0) {
+    if (this.retainedTurns.size > 0) {
+      const ids = Array.from(this.retainedTurns, (turn) => turn.id);
       throw new Error(
-        `runtime stop returned with ${unsettled.length} unsettled submission(s) for ` +
-          `${entityName}: ${unsettled.map((turn) => turn.id).join(', ')}`,
+        `runtime stop returned with ${ids.length} unsettled submission(s) for ` +
+          `${entityName}: ${ids.join(', ')}`,
       );
     }
   }
@@ -196,5 +218,160 @@ export class TurnTracker {
       },
     );
     return turn;
+  }
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | undefined> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise<T | undefined>((resolve, reject) => {
+    const onAbort = () => resolve(undefined);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+type LaunchSwapOutcome = 'retry' | 'stopped' | (() => void);
+
+export type RefreshAcquireResult =
+  | { readonly leavePreSubmit: () => void; readonly interruptedByUser: false }
+  | { readonly leavePreSubmit: null; readonly interruptedByUser: boolean };
+
+/**
+ * Coordinates launch-refresh runtime swaps against ordinary submissions:
+ * waiting for active turns to settle NEVER blocks ordinary inputs (#63), while
+ * the brief idle swap itself serializes concurrent submissions cleanly.
+ *
+ * Also owns user `/stop` cancellation of queued refreshes so a cancelled
+ * refresh never races ahead of an interrupt's terminal projection.
+ *
+ * `acquirePreSubmit()` checks `swap === null` and registers a pre-submit token
+ * in the same synchronous turn with zero microtask yield in between, and
+ * `runRefresh()` transfers a fresh pre-submit token synchronously before
+ * releasing `swap`, so no submission can slip into a dying runtime.
+ */
+export class LaunchRefreshGate {
+  private swap: Promise<LaunchSwapOutcome> | null = null;
+  private readonly preSubmit = new InFlightWork();
+  private pending = 0;
+  private interruptAbort = new AbortController();
+  private interruptInFlight: Promise<void> | null = null;
+
+  async acquirePreSubmit(): Promise<() => void> {
+    while (this.swap !== null) {
+      await this.swap.catch(() => undefined);
+    }
+    return this.preSubmit.enter();
+  }
+
+  async interrupt(
+    interruptRuntime: () => Promise<AgentRuntimeInterruptOutcome>,
+    onCanceledIdleRefresh: () => void,
+  ): Promise<AgentRuntimeInterruptOutcome> {
+    const canceledRefresh = this.pending > 0;
+    this.interruptAbort.abort();
+    this.interruptAbort = new AbortController();
+    const run = (async (): Promise<AgentRuntimeInterruptOutcome> => {
+      const outcome = await interruptRuntime();
+      if (outcome.status === 'idle' && canceledRefresh) {
+        onCanceledIdleRefresh();
+        return { status: 'interrupted' };
+      }
+      return outcome;
+    })();
+    const marker = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.interruptInFlight = marker;
+    try {
+      return await run;
+    } finally {
+      if (this.interruptInFlight === marker) this.interruptInFlight = null;
+    }
+  }
+
+  async runInterruptibleRefresh(deps: {
+    readonly turns: TurnTracker;
+    readonly stopSignal: AbortSignal;
+    readonly isActive: () => boolean;
+    readonly performSwap: () => Promise<boolean>;
+  }): Promise<RefreshAcquireResult> {
+    const interruptSignal = this.interruptAbort.signal;
+    const signal = AbortSignal.any([deps.stopSignal, interruptSignal]);
+    let leavePreSubmit: (() => void) | null;
+    this.pending += 1;
+    try {
+      leavePreSubmit = await this.runRefresh({
+        turns: deps.turns,
+        signal,
+        isActive: deps.isActive,
+        performSwap: deps.performSwap,
+      });
+    } finally {
+      this.pending -= 1;
+    }
+    if (leavePreSubmit !== null && !signal.aborted) {
+      return { leavePreSubmit, interruptedByUser: false };
+    }
+    leavePreSubmit?.();
+    const interruptedByUser =
+      interruptSignal.aborted && !deps.stopSignal.aborted && deps.isActive();
+    if (interruptedByUser) {
+      await this.interruptInFlight?.catch(() => undefined);
+    }
+    return { leavePreSubmit: null, interruptedByUser };
+  }
+
+  async runRefresh(deps: {
+    readonly turns: TurnTracker;
+    readonly signal: AbortSignal;
+    readonly isActive: () => boolean;
+    readonly performSwap: () => Promise<boolean>;
+  }): Promise<(() => void) | null> {
+    const canRefresh = () => !deps.signal.aborted && deps.isActive();
+    while (true) {
+      const idle = await deps.turns.waitIdle(deps.signal);
+      if (!idle || !canRefresh()) return null;
+      if (this.swap !== null) {
+        await raceWithAbort(
+          this.swap.catch(() => undefined),
+          deps.signal,
+        );
+        continue;
+      }
+      const task = (async (): Promise<LaunchSwapOutcome> => {
+        await raceWithAbort(this.preSubmit.drain(), deps.signal);
+        if (!canRefresh()) return 'stopped';
+        if (deps.turns.hasUnsettled()) return 'retry';
+        if (!(await deps.performSwap()) || !canRefresh()) return 'stopped';
+        // Reserve pre-submit ownership synchronously BEFORE clearing `swap`
+        // so another refresh cannot race ahead of this submission.
+        return this.preSubmit.enter();
+      })().finally(() => {
+        if (this.swap === task) this.swap = null;
+      });
+      this.swap = task;
+      const outcome = await task;
+      if (outcome === 'retry') continue;
+      if (outcome === 'stopped') return null;
+      if (!canRefresh()) {
+        outcome();
+        return null;
+      }
+      return outcome;
+    }
   }
 }

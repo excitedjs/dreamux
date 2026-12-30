@@ -114,10 +114,8 @@ export interface TeammateAgentMcp {
   adminSocketPath: string;
 }
 
-export interface TeammateServiceOptions {
+export interface TeammateLaunchOptions {
   mcp?: TeammateAgentMcp;
-  /** Stable actual owner, armed only for ordinary collection members. */
-  nativeResultRecipient?: CompletionInitiator;
   skillSources?: readonly AgentRuntimeSkillSource[];
   disabledFeatures?: readonly string[];
   systemPrompt?: AgentRuntimeSystemPrompt | undefined;
@@ -130,6 +128,14 @@ export interface TeammateServiceOptions {
    */
   outputSchema?: JsonSchema | undefined;
   runtimeId: string;
+  loggerFields?: Record<string, unknown>;
+}
+
+export type PrepareLaunchRefresh = () => Promise<TeammateLaunchOptions | null>;
+
+export interface TeammateServiceOptions extends TeammateLaunchOptions {
+  /** Native completion recipient bound when the entity is constructed. */
+  readonly nativeResultRecipient?: CompletionInitiator;
   /**
    * The runtime role of this entity, derived by its owner: `dispatcher` for the
    * Dispatcher Service's own Agent, `team_leader` for a Team's leader, and
@@ -137,7 +143,6 @@ export interface TeammateServiceOptions {
    * presentation and routing only and is never persisted.
    */
   role: TeammateRole;
-  loggerFields?: Record<string, unknown>;
 }
 
 /**

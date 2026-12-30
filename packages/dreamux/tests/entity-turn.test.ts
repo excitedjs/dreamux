@@ -6,10 +6,9 @@ describe('accepted input value record', () => {
     const first = new EntityTurn();
     const second = new EntityTurn();
     const id = first.id;
-    expect(first.isSettled()).toBe(false);
+    expect(await Promise.race([first.settled, 'pending'])).toBe('pending');
     expect(first.id).not.toBe(second.id);
     first.settle({ status: 'completed', resultText: 'done' });
-    expect(first.isSettled()).toBe(true);
     expect(first.id).toBe(id);
     expect(await first.settled).toEqual({
       status: 'completed',

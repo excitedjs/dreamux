@@ -394,9 +394,8 @@ def is_domain_index(name: str, text: str) -> bool:
 
 # Bullet labels that report where delivery stood at the moment of writing.
 # The rule is on the label, which is a closed structural token, and never on the
-# prose after it, which is not: a phrase list cannot tell a live status from the
-# same words quoted inside an operator ruling, and this repository's records
-# quote operators verbatim by policy.
+# prose after it, which is not: a phrase list cannot distinguish a live status
+# claim from the same words appearing inside recorded decisions or prose.
 DELIVERY_STATUS_LABELS = frozenset({
     "Baseline",
     "Branch",

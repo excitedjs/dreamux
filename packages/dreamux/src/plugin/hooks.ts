@@ -29,6 +29,11 @@ import type {
   AgentRuntimeSkillSource,
   DreamuxLogger,
   LaunchDraft,
+  McpToolDescriptor,
+  PluginMcpServer,
+  TeamLeaderInputContext,
+  TeamLeaderLaunchDraft,
+  TeammateLaunchDraft,
 } from '@excitedjs/dreamux-types';
 import type {
   AsyncSeriesHook,
@@ -41,6 +46,12 @@ import {
   normalizeAgentRuntimeSkillSources,
   type CanonicalSkillRoot,
 } from '../agent-runtime/skill-sources.js';
+import { validateMcpToolCatalog } from '../mcp/catalog.js';
+import {
+  canonicalJsonValue,
+  JsonValueError,
+  JSON_VALUE_UNBOUNDED,
+} from '../platform/json-value.js';
 import { errorInfo, errorMessage } from '@excitedjs/dreamux-utils';
 import { isThenable, PluginLoadError } from './loader.js';
 
@@ -339,22 +350,123 @@ export function loadPhaseTaps<H extends InterceptableHook>(
   return hook;
 }
 
+function validatePluginMcpServers(
+  servers: readonly PluginMcpServer[],
+  reservedNames: ReadonlySet<string>,
+  acceptedNames: ReadonlySet<string>,
+  label: string,
+): PluginMcpServer[] {
+  if (!Array.isArray(servers)) {
+    throw new Error(`plugin "${label}" mcpServers must be an array`);
+  }
+  if (servers.length === 0) return [];
+  const batchNames = new Set<string>();
+  const validatedServers: PluginMcpServer[] = [];
+  for (let i = 0; i < servers.length; i += 1) {
+    const server = servers[i] as unknown;
+    if (
+      server === null ||
+      typeof server !== 'object' ||
+      Array.isArray(server)
+    ) {
+      throw new Error(
+        `plugin "${label}" mcpServers[${i}] must be a server object`,
+      );
+    }
+    const candidate = server as Partial<PluginMcpServer>;
+    const name = candidate.name;
+    if (typeof name !== 'string' || name.trim() === '') {
+      throw new Error(
+        `plugin "${label}" mcpServers[${i}].name must be a non-empty string`,
+      );
+    }
+    if (reservedNames.has(name)) {
+      throw new Error(
+        `plugin "${label}" MCP server '${name}' collides with a built-in MCP server`,
+      );
+    }
+    if (acceptedNames.has(name) || batchNames.has(name)) {
+      throw new Error(
+        `plugin "${label}" MCP server '${name}' is already registered for this launch`,
+      );
+    }
+    if (!Array.isArray(candidate.tools)) {
+      throw new Error(
+        `plugin "${label}" MCP server '${name}'.tools must be an array`,
+      );
+    }
+    const descriptors: unknown[] = [];
+    const executors: PluginMcpServer['tools'][number]['execute'][] = [];
+    for (let j = 0; j < candidate.tools.length; j += 1) {
+      const tool = candidate.tools[j] as unknown;
+      if (tool === null || typeof tool !== 'object' || Array.isArray(tool)) {
+        throw new Error(
+          `plugin "${label}" MCP server '${name}'.tools[${j}] must be an object`,
+        );
+      }
+      const typedTool = tool as Partial<PluginMcpServer['tools'][number]>;
+      if (typeof typedTool.execute !== 'function') {
+        throw new Error(
+          `plugin "${label}" MCP server '${name}'.tools[${j}].execute must be a function`,
+        );
+      }
+      try {
+        descriptors.push(
+          canonicalJsonValue(typedTool.descriptor, JSON_VALUE_UNBOUNDED),
+        );
+      } catch (err) {
+        if (err instanceof JsonValueError) {
+          throw new Error(
+            `plugin "${label}" MCP server '${name}'.tools[${j}].descriptor is not JSON-representable — ${err.message}`,
+          );
+        }
+        throw err;
+      }
+      executors.push(typedTool.execute.bind(tool));
+    }
+    const validatedTools = validateMcpToolCatalog(
+      descriptors,
+      `plugin "${label}" MCP server '${name}' tool catalog`,
+    );
+    batchNames.add(name);
+    validatedServers.push({
+      name,
+      tools: validatedTools.map((descriptor, index) => ({
+        // `validateMcpToolCatalog` proved every optional field is either absent
+        // or a concrete value, matching `McpToolDescriptor` under
+        // `exactOptionalPropertyTypes`.
+        descriptor: descriptor as McpToolDescriptor,
+        execute: executors[index]!,
+      })),
+    });
+  }
+  return validatedServers;
+}
+
 /**
  * The composition a launch hook builds. Never handed to a hook itself (see
  * {@link composeLaunchDraft}): each wrapped tap writes into its own empty
  * sub-draft, and `accept` merges that sub-draft only after the tap resolved
- * and its skill roots passed the skill fence, so a failing tap contributes
- * nothing and a half-pushed draft never reaches a runtime.
+ * and its skill roots and MCP servers passed validation, so a failing tap
+ * contributes nothing and a half-pushed draft never reaches a runtime.
  */
 class LaunchComposition implements LaunchDraft {
   readonly instructions: string[] = [];
   readonly skillSources: AgentRuntimeSkillSource[] = [];
+  readonly mcpServers: PluginMcpServer[] = [];
+  suppressDefaultMemberChannel = false;
+  private readonly mcpServerNames = new Set<string>();
+  private readonly reservedMcpServerNames: ReadonlySet<string>;
   private requiredRoots:
     Promise<readonly CanonicalSkillRoot[] | null> | undefined;
 
   constructor(
     private readonly requiredSkillSources: readonly AgentRuntimeSkillSource[],
-  ) {}
+    readonly createSubDraft: () => LaunchDraft,
+    reservedMcpServerNames: readonly string[] = [],
+  ) {
+    this.reservedMcpServerNames = new Set(reservedMcpServerNames);
+  }
 
   /**
    * Canonicalize every required root (the built-in roots and a TeamLeader
@@ -405,22 +517,91 @@ class LaunchComposition implements LaunchDraft {
     label: string,
     log: DreamuxLogger,
   ): Promise<void> {
-    // The fence costs filesystem IO; a tap that adds no roots skips it.
-    if (sub.skillSources.length > 0) {
-      // launchDraftTaps only reaches this branch after requiredRootsReadable
-      // already resolved true for this launch (same memoized promise), so
-      // the roots are canonicalized by now.
+    // Validate ALL fields before mutating any accumulated state so a partial
+    // failure never leaks skill roots, instructions, or MCP servers.
+    const validatedServers = validatePluginMcpServers(
+      sub.mcpServers,
+      this.reservedMcpServerNames,
+      this.mcpServerNames,
+      label,
+    );
+    if (!Array.isArray(sub.instructions)) {
+      throw new Error(`plugin "${label}" instructions must be an array`);
+    }
+    if (sub.instructions.some((item) => typeof item !== 'string')) {
+      throw new Error(
+        `plugin "${label}" instructions must contain only strings`,
+      );
+    }
+    if (!Array.isArray(sub.skillSources)) {
+      throw new Error(`plugin "${label}" skillSources must be an array`);
+    }
+    if (
+      'suppressDefaultMemberChannel' in sub &&
+      typeof (sub as TeammateLaunchDraft).suppressDefaultMemberChannel !==
+        'boolean'
+    ) {
+      throw new Error(
+        `plugin "${label}" suppressDefaultMemberChannel must be a boolean`,
+      );
+    }
+    if (sub.onAccepted !== undefined && typeof sub.onAccepted !== 'function') {
+      throw new Error(
+        `plugin "${label}" onAccepted must be a function when provided`,
+      );
+    }
+    let nextSkillSources: AgentRuntimeSkillSource[] | null = null;
+    if (
+      sub.skillSources.length > 0 &&
+      (await this.requiredRootsReadable(log))
+    ) {
       const requiredRoots = (await this.canonicalRequiredRoots(log))!;
-      const fenced = await normalizeAgentRuntimeSkillSources(
+      nextSkillSources = await normalizeAgentRuntimeSkillSources(
         [...this.skillSources, ...sub.skillSources],
         {
           label: `plugin "${label}" skillSources`,
           requiredRoots,
         },
       );
-      this.skillSources.splice(0, this.skillSources.length, ...fenced);
+    }
+
+    // All validation passed — commit atomically.
+    if (nextSkillSources !== null) {
+      this.skillSources.splice(
+        0,
+        this.skillSources.length,
+        ...nextSkillSources,
+      );
     }
     this.instructions.push(...sub.instructions);
+    for (const server of validatedServers) {
+      this.mcpServerNames.add(server.name);
+      this.mcpServers.push(server);
+    }
+    if (
+      'suppressDefaultMemberChannel' in sub &&
+      (sub as TeammateLaunchDraft).suppressDefaultMemberChannel === true
+    ) {
+      this.suppressDefaultMemberChannel = true;
+    }
+    if (typeof sub.onAccepted === 'function') {
+      try {
+        const result: unknown = sub.onAccepted();
+        if (isThenable(result)) {
+          Promise.resolve(result).catch((err: unknown) => {
+            log.warn(
+              { plugin: label, err: errorInfo(err) },
+              'plugin launch onAccepted callback rejected after merge',
+            );
+          });
+        }
+      } catch (err) {
+        log.warn(
+          { plugin: label, err: errorInfo(err) },
+          'plugin launch onAccepted callback threw after merge',
+        );
+      }
+    }
   }
 }
 
@@ -429,45 +610,37 @@ class LaunchComposition implements LaunchDraft {
  * {@link composeLaunchDraft} passes to the hook. A plugin's own
  * `hook.intercept` callbacks receive that same handle, never the
  * composition: it carries none of the fence or attribution machinery, so an
- * interceptor cannot push a skill root past the fence the way a tap's
- * sub-draft is checked. Any `instructions` / `skillSources` an interceptor
- * writes onto the handle itself are never read back — only a tap's own
- * sub-draft, merged through `accept`, reaches the launch.
+ * interceptor cannot push a skill root or MCP server past validation the way a
+ * tap's sub-draft is checked. Any fields an interceptor writes onto the handle
+ * itself are never read back — only a tap's own sub-draft, merged through
+ * `accept`, reaches the launch.
  */
 const compositionsByHandle = new WeakMap<object, LaunchComposition>();
 
 /**
- * Launch hooks (`launch`, `leaderLaunch`, `teammateLaunch`). `C` is the
- * trailing context tuple a hook carries beside the draft handle — empty for
- * `launch`/`leaderLaunch`, `[Readonly<{ teamId: string | null }>]` for
- * `teammateLaunch` — forwarded verbatim to every tap and to `hook.promise()`.
+ * Launch hooks (`launch`, `leaderLaunch`, `teammateLaunch`). `D` is the draft
+ * subtype (`LaunchDraft`, `TeamLeaderLaunchDraft`, or `TeammateLaunchDraft`),
+ * and `C` is the trailing context tuple a hook carries beside the draft handle.
  */
-export function launchDraftTaps<C extends unknown[] = []>(
-  hook: AsyncSeriesHook<[LaunchDraft, ...C]>,
+export function launchDraftTaps<
+  D extends LaunchDraft = LaunchDraft,
+  C extends unknown[] = [],
+>(
+  hook: AsyncSeriesHook<[D, ...C]>,
   log: DreamuxLogger,
-): AsyncSeriesHook<[LaunchDraft, ...C]> {
+): AsyncSeriesHook<[D, ...C]> {
   install(
     hook,
     (tap, owner) => ({
       ...tap,
       type: 'promise',
       fn: async (handle, ...context) => {
-        // Set by composeLaunchDraft, the only caller that ever fires this hook.
+        // Set by composeLaunchDraft*, the only callers that ever fire this hook.
         const composition = compositionsByHandle.get(handle as object)!;
-        const sub: LaunchDraft = { instructions: [], skillSources: [] };
+        const sub = composition.createSubDraft();
         try {
           await asOwner(owner, () => invoke(tap, [sub, ...context]));
-        } catch (err) {
-          reportSkipped(log, hook, tap.name, owner, err);
-          return;
-        }
-        const accepted =
-          sub.skillSources.length > 0 &&
-          !(await composition.requiredRootsReadable(log))
-            ? { instructions: sub.instructions, skillSources: [] }
-            : sub;
-        try {
-          await composition.accept(accepted, owner ?? tap.name, log);
+          await composition.accept(sub, owner ?? tap.name, log);
         } catch (err) {
           reportSkipped(log, hook, tap.name, owner, err);
         }
@@ -484,37 +657,190 @@ export function launchDraftTaps<C extends unknown[] = []>(
   return hook;
 }
 
-/**
- * Run a launch hook created by {@link launchDraftTaps}. Plugin skill roots are
- * fenced against `requiredSkillSources`. The hook itself only ever sees an
- * opaque, disconnected handle — never the {@link LaunchComposition} — so a
- * plugin's own `hook.intercept` callbacks cannot reach the fence machinery or
- * the accumulated draft directly (see {@link compositionsByHandle}). Every tap
- * and every plugin-added interceptor on `hook` is already isolated by
- * {@link launchDraftTaps}, so `hook.promise()` here never rejects. `context`
- * is whatever trailing tuple this hook carries beside the draft handle (see
- * {@link launchDraftTaps}); empty for `launch`/`leaderLaunch`.
- */
-export async function composeLaunchDraft<C extends unknown[] = []>(
-  hook: AsyncSeriesHook<[LaunchDraft, ...C]>,
+async function runLaunchComposition<D extends LaunchDraft, C extends unknown[]>(
+  hook: AsyncSeriesHook<[D, ...C]>,
   requiredSkillSources: readonly AgentRuntimeSkillSource[],
-  ...context: C
-): Promise<LaunchDraft> {
-  const composition = new LaunchComposition(requiredSkillSources);
-  const handle: LaunchDraft = { instructions: [], skillSources: [] };
+  createSubDraft: () => D,
+  reservedMcpServerNames: readonly string[],
+  context: C,
+): Promise<LaunchComposition> {
+  const composition = new LaunchComposition(
+    requiredSkillSources,
+    createSubDraft,
+    reservedMcpServerNames,
+  );
+  const handle = createSubDraft();
   compositionsByHandle.set(handle, composition);
-  // tapable's `promise(...args: AsArray<T>)` cannot be reduced against the
-  // still-open `C` here, since `T` (`[LaunchDraft, ...C]`) is nested inside
-  // this function's own generic rather than a bare type parameter tapable's
-  // conditional type can resolve at the call site. The hook's real, concrete
-  // shape is exactly this: one `LaunchDraft` handle followed by the caller's
-  // own context tuple.
   const fire = hook.promise.bind(hook) as unknown as (
-    draft: LaunchDraft,
+    draft: D,
     ...rest: C
   ) => Promise<void>;
   await fire(handle, ...context);
   return composition;
+}
+
+/**
+ * Run a launch hook created by {@link launchDraftTaps}. Plugin skill roots are
+ * fenced against `requiredSkillSources`, and plugin MCP servers are validated
+ * per tap against `reservedMcpServerNames` and earlier taps.
+ */
+export async function composeLaunchDraft(
+  hook: AsyncSeriesHook<[LaunchDraft]>,
+  requiredSkillSources: readonly AgentRuntimeSkillSource[],
+  reservedMcpServerNames: readonly string[] = [],
+): Promise<LaunchDraft> {
+  return runLaunchComposition(
+    hook,
+    requiredSkillSources,
+    () => ({ instructions: [], skillSources: [], mcpServers: [] }),
+    reservedMcpServerNames,
+    [],
+  );
+}
+
+/** Run `team.hooks.leaderLaunch` carrying the concrete `leaderName`. */
+export async function composeTeamLeaderLaunchDraft(
+  hook: AsyncSeriesHook<[TeamLeaderLaunchDraft]>,
+  requiredSkillSources: readonly AgentRuntimeSkillSource[],
+  options: {
+    readonly leaderName: string;
+    readonly reservedMcpServerNames: readonly string[];
+  },
+): Promise<LaunchDraft> {
+  return runLaunchComposition(
+    hook,
+    requiredSkillSources,
+    () => ({
+      leaderName: options.leaderName,
+      instructions: [],
+      skillSources: [],
+      mcpServers: [],
+    }),
+    options.reservedMcpServerNames,
+    [],
+  );
+}
+
+/** Run `dispatcher.hooks.teammateLaunch` carrying `{ teamId, name }`. */
+export async function composeTeammateLaunchDraft(
+  hook: AsyncSeriesHook<
+    [TeammateLaunchDraft, Readonly<{ teamId: string | null; name: string }>]
+  >,
+  requiredSkillSources: readonly AgentRuntimeSkillSource[],
+  context: Readonly<{ teamId: string | null; name: string }>,
+  options: { readonly reservedMcpServerNames: readonly string[] },
+): Promise<TeammateLaunchDraft> {
+  const frozenContext = Object.freeze({
+    teamId: context.teamId,
+    name: context.name,
+  });
+  const composition = await runLaunchComposition(
+    hook,
+    requiredSkillSources,
+    () => ({
+      instructions: [],
+      skillSources: [],
+      mcpServers: [],
+      suppressDefaultMemberChannel: false,
+    }),
+    options.reservedMcpServerNames,
+    [frozenContext],
+  );
+  return {
+    instructions: composition.instructions,
+    skillSources: composition.skillSources,
+    mcpServers: composition.mcpServers,
+    suppressDefaultMemberChannel: composition.suppressDefaultMemberChannel,
+  };
+}
+
+type LeaderInputFacts = Pick<
+  TeamLeaderInputContext,
+  'origin' | 'source' | 'text'
+>;
+
+interface LeaderInputAccumulator extends LeaderInputFacts {
+  readonly appendInstructions: string[];
+  refreshLaunch: boolean;
+}
+
+const leaderInputsByHandle = new WeakMap<object, LeaderInputAccumulator>();
+
+/**
+ * Inbound TeamLeader hook (`team.hooks.leaderInput`): each tap receives its
+ * own isolated context, and its `appendInstructions` and `refreshLaunch` flag
+ * are merged only when the tap resolves without throwing.
+ */
+export function leaderInputTaps(
+  hook: AsyncSeriesHook<[TeamLeaderInputContext]>,
+  log: DreamuxLogger,
+): AsyncSeriesHook<[TeamLeaderInputContext]> {
+  install(
+    hook,
+    (tap, owner) => ({
+      ...tap,
+      type: 'promise',
+      fn: async (handle) => {
+        const acc = leaderInputsByHandle.get(handle as object)!;
+        const sub: TeamLeaderInputContext = {
+          origin: acc.origin,
+          source: acc.source,
+          text: acc.text,
+          appendInstructions: [],
+          refreshLaunch: false,
+        };
+        try {
+          await asOwner(owner, () => invoke(tap, [sub]));
+          if (
+            !Array.isArray(sub.appendInstructions) ||
+            sub.appendInstructions.some((item) => typeof item !== 'string')
+          ) {
+            throw new Error(
+              'leaderInput appendInstructions must be an array of strings',
+            );
+          }
+          acc.appendInstructions.push(...sub.appendInstructions);
+          if (sub.refreshLaunch === true) acc.refreshLaunch = true;
+        } catch (err) {
+          reportSkipped(log, hook, tap.name, owner, err);
+        }
+      },
+    }),
+    (owner, method, err) =>
+      reportSkipped(log, hook, `intercept.${method}`, owner, err),
+    (owner, method, result) => {
+      result.catch((err: unknown) =>
+        reportSkipped(log, hook, `intercept.${method}`, owner, err),
+      );
+    },
+  );
+  return hook;
+}
+
+/** Run `team.hooks.leaderInput` safely against an opaque handle. */
+export async function runLeaderInputHook(
+  hook: AsyncSeriesHook<[TeamLeaderInputContext]>,
+  input: LeaderInputFacts,
+): Promise<{
+  readonly appendInstructions: string[];
+  readonly refreshLaunch: boolean;
+}> {
+  const acc: LeaderInputAccumulator = {
+    ...input,
+    appendInstructions: [],
+    refreshLaunch: false,
+  };
+  const handle: TeamLeaderInputContext = {
+    ...input,
+    appendInstructions: [],
+    refreshLaunch: false,
+  };
+  leaderInputsByHandle.set(handle, acc);
+  await hook.promise(handle);
+  return {
+    appendInstructions: acc.appendInstructions,
+    refreshLaunch: acc.refreshLaunch,
+  };
 }
 
 /**

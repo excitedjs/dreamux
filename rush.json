@@ -93,6 +93,11 @@
       "packageName": "@excitedjs/dreamux-plugin-bootstrap",
       "projectFolder": "packages/plugins/bootstrap",
       "shouldPublish": true
+    },
+    {
+      "packageName": "@excitedjs/dreamux-plugin-swarm",
+      "projectFolder": "packages/plugins/swarm",
+      "shouldPublish": true
     }
   ]
 }

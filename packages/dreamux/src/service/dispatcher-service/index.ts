@@ -4,6 +4,7 @@ import type {
   LaunchDraft,
   Team,
   TeamCreateParams,
+  TeammateLaunchDraft,
 } from '@excitedjs/dreamux-types';
 import { AsyncSeriesHook, AsyncSeriesWaterfallHook, SyncHook } from 'tapable';
 import { WorkFence } from '../../platform/work-fence.js';
@@ -141,10 +142,12 @@ export class DispatcherService implements Dispatcher {
         opts.log,
       ),
       teammateLaunch: launchDraftTaps(
-        new AsyncSeriesHook<[LaunchDraft, Readonly<{ teamId: string | null }>]>(
-          ['draft', 'context'],
-          'teammateLaunch',
-        ),
+        new AsyncSeriesHook<
+          [
+            TeammateLaunchDraft,
+            Readonly<{ teamId: string | null; name: string }>,
+          ]
+        >(['draft', 'context'], 'teammateLaunch'),
         opts.log,
       ),
       createTeam: waterfallTaps(
@@ -161,6 +164,7 @@ export class DispatcherService implements Dispatcher {
         ),
         opts.log,
       ),
+      stop: isolatedTaps(new SyncHook<[]>([], 'stop'), opts.log),
     });
     const adminSocket = opts.adminSocketPath ?? defaultAdminSocketPath();
     const completionDelivery = new CompletionDeliveryPolicy({
@@ -303,6 +307,7 @@ export class DispatcherService implements Dispatcher {
       teams: this._teams,
       teammates: this._teammates,
       workflows: this.workflowService_,
+      onStop: () => this.hooks.stop.call(),
     });
   }
 

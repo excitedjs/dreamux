@@ -1,33 +1,22 @@
 /**
  * Fail-loud validation of one MCP tool catalog.
  *
- * Every Agent-facing catalog now crosses a process boundary as plain JSON: a
- * delegate in the server describes its tools, and the stdio shim registers what
- * it is handed. That makes catalog validation a property of the transport, not
- * of any one domain — so it lives beside the lease registry that runs the
- * authoritative pass, and the shim (`mcp/shim.ts`, the outermost layer) reaches
- * it from there for its own defensive re-validation of wire bytes.
+ * Every Agent-facing catalog crosses a process boundary as plain JSON: a
+ * delegate in the server describes its tools, a plugin launch hook validates
+ * contributed MCP servers per tap before accepting them, and the stdio shim
+ * defensively re-validates wire bytes before handing them to the MCP SDK.
  *
- * The authoritative run is in the server, when Core freezes a generation's
- * catalog: it happens before the runtime that would advertise the catalog is
- * constructed, so a malformed one fails a launch loudly, in the process that
- * can name the delegate that produced it. It runs on Core's own canonical copy
- * of the delegate's answer, never on the delegate's live objects, so what was
- * proven is what gets stored. The shim runs the same rules again on what it
- * received, because bytes off a socket are not the object Core validated.
+ * Keeping this pure validator beside `mcp/server.ts` at the foundation tier
+ * lets `plugin/hooks.ts`, `service/mcp/leases.ts`, and `mcp/shim.ts` all share
+ * one authoritative rule set without crossing layer boundaries.
  *
  * JSON-representability itself is each caller's own precondition, not this
- * module's: the lease registry hands in a value `canonicalJsonValue` already
- * proved, and the shim hands in `JSON.parse` output, which cannot carry a
- * function, `NaN`, a cycle, or a foreign prototype in the first place. This
- * module proves what neither caller already did — that the descriptor list is
- * non-empty with unique names and only the keys MCP defines, and that each
- * schema compiles through the same SDK adapter registration uses.
+ * module's: callers hand in values already proved by `canonicalJsonValue` or
+ * `JSON.parse`. This module proves what neither caller already did — that the
+ * descriptor list is non-empty with unique names and only the keys MCP defines,
+ * and that each schema compiles through the same SDK adapter registration uses.
  */
-import {
-  validateMcpJsonSchema,
-  type McpToolMetadata,
-} from '../../mcp/server.js';
+import { validateMcpJsonSchema, type McpToolMetadata } from './server.js';
 
 /**
  * A tool descriptor after validation. `inputSchema`/`outputSchema` stay opaque
@@ -65,7 +54,7 @@ const ALLOWED_ICON_KEYS = new Set(['src', 'mimeType', 'sizes', 'theme']);
 
 /**
  * Validate one catalog, or throw. `label` names the catalog in every message so
- * an operator reading a failed shim start knows which server produced it.
+ * an operator reading a failed launch or shim start knows which server produced it.
  *
  * An empty catalog is a failure, not an empty server: a delegate with nothing
  * to advertise is dropped before it is ever minted a token, so an empty list
@@ -109,6 +98,7 @@ export function validateMcpToolCatalog(
     const inputSchema = requireSchemaObject(
       obj['inputSchema'],
       `${name}.inputSchema`,
+      true,
     );
     const outputSchema =
       obj['outputSchema'] === undefined
@@ -136,14 +126,26 @@ export function validateMcpToolCatalog(
   });
 }
 
+const TOP_LEVEL_INPUT_SCHEMA_COMBINATORS = ['anyOf', 'oneOf', 'allOf'] as const;
+
 function requireSchemaObject(
   value: unknown,
   label: string,
+  forbidTopLevelCombinators = false,
 ): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label} must be a JSON Schema object`);
   }
   const schema = value as Record<string, unknown>;
+  if (forbidTopLevelCombinators) {
+    for (const combinator of TOP_LEVEL_INPUT_SCHEMA_COMBINATORS) {
+      if (combinator in schema) {
+        throw new Error(
+          `${label} must not have a top-level '${combinator}' (Anthropic-compatible clients reject such tools)`,
+        );
+      }
+    }
+  }
   validateMcpJsonSchema(schema, label);
   return schema;
 }

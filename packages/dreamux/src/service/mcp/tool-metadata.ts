@@ -88,7 +88,7 @@ export function toolMetadata(input: {
   description: string;
   properties: Record<string, JsonSchema>;
   required: string[];
-  /** Additional object-schema constraints such as `anyOf`. */
+  /** Additional non-combinator object-schema constraints such as `minProperties`. */
   inputConstraints?: Record<string, unknown> | undefined;
   outputSchema?: Record<string, unknown> | undefined;
   annotations: McpToolAnnotations;

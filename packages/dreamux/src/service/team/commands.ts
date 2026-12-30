@@ -48,7 +48,10 @@ import {
   enumOf,
   objectSchema,
 } from '../../command/schema.js';
-import type { CoreCommandDefinition } from '../../command/types.js';
+import type {
+  CoreCommandContext,
+  CoreCommandDefinition,
+} from '../../command/types.js';
 import {
   CHANNEL_SUBMISSION_PROPERTIES,
   channelSubmitInput,
@@ -72,6 +75,12 @@ import type {
   TeamHistoryResult,
   TeamListRow,
 } from './types.js';
+
+function leaderInputOrigin(
+  context: CoreCommandContext,
+): 'channel' | 'dispatcher' {
+  return context.source === 'channel' ? 'channel' : 'dispatcher';
+}
 
 interface TeamCreateInput {
   command: TeamCreateCommand;
@@ -170,6 +179,7 @@ export function teamCommands(
         requestId: input.command.request_id,
         payloadHash: input.payloadHash,
         command: input.command,
+        initialInputOrigin: leaderInputOrigin(context),
         // No external submission advances the Dispatcher Agent: `admin.sock`
         // and a Channel Command both leave the TeamLeader to answer on its own
         // Channel, exactly as `team.submit` already states for a follow-up turn.
@@ -209,6 +219,7 @@ export function teamCommands(
         .addressedDispatcher(context)
         .teams.submitToLeader(input.command.team_name, {
           ...channelSubmitInput(input.command),
+          origin: leaderInputOrigin(context),
           // `intent` is Team-Command-only: it updates the leader's durable
           // recovery subject, and `dispatcher.submit` has no such field, so
           // the shared projection in channel-submission.ts deliberately

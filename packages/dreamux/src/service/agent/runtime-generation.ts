@@ -5,6 +5,7 @@ import type {
   AgentRuntimeMcpServer,
   AgentRuntimeProvider,
   AgentRuntimeStartOutcome,
+  TeammateRole,
 } from '@excitedjs/dreamux-types';
 
 import { DISABLE_FEATURE_USER_INTERRUPT } from '../../agent-runtime/host-context.js';
@@ -25,8 +26,8 @@ import type {
 } from './runtime-state.js';
 import {
   agentRoleNoun,
+  type TeammateLaunchOptions,
   type TeammateServiceDeps,
-  type TeammateServiceOptions,
 } from './service-types.js';
 import type { RunningLaunch } from './types.js';
 
@@ -63,6 +64,8 @@ export class RuntimeGeneration {
    */
   private live: ({ runtime: AgentRuntime } & RunningLaunch) | null = null;
   private starting: Promise<void> | null = null;
+  /** The generation allowed to publish runtime events. */
+  private eventLease: AgentRuntimeGenerationLease | null = null;
   /**
    * Monotonically incremented synchronously whenever `stopRuntime()` begins so
    * an in-flight start or degraded-runtime recovery never spawns a replacement
@@ -94,7 +97,7 @@ export class RuntimeGeneration {
     private readonly deps: TeammateServiceDeps,
     private readonly dispatcherId: string,
     private readonly state: AgentRuntimeStateStore,
-    private readonly options: TeammateServiceOptions,
+    private options: TeammateLaunchOptions & { role: TeammateRole },
     private readonly owner: { observeRuntimeEvent: AgentRuntimeEventSink },
   ) {}
 
@@ -125,18 +128,30 @@ export class RuntimeGeneration {
 
   private async ensureLive(stopGen: number): Promise<void> {
     if (this.live !== null) {
-      await this.retireDegradedRuntime();
+      await this.retireRuntimeForReplacement(
+        'runtime degraded and required replacement',
+        'degraded runtime termination could not be proved',
+      );
       if (stopGen !== this.stopGeneration) return;
     }
     await this.startFromRecord(stopGen);
   }
 
   /**
-   * Discard the currently held degraded runtime before launching a fresh
-   * generation. Never calls `stopRuntime()` because `stopRuntime()` awaits
-   * `this.starting` (which is this recovery itself).
+   * Discard the currently held runtime before replacing it with a fresh
+   * generation (degraded recovery or launch refresh). Never calls
+   * `stopRuntime()` because `stopRuntime()` awaits `this.starting` (which is
+   * this operation itself). Throws {@link RuntimeTerminationUnproven} when the
+   * old runtime's stop fails so callers never reuse a runtime whose leases
+   * were already revoked.
    */
-  private async retireDegradedRuntime(): Promise<void> {
+  private async retireRuntimeForReplacement(
+    reason: string,
+    unprovenDetail: string,
+  ): Promise<void> {
+    // Replacement may follow an already projected input. Silence teardown
+    // events while stop can still publish its terminal state.
+    this.eventLease = null;
     const failures: unknown[] = [];
     const attempted = new Set<AgentRuntime>();
     try {
@@ -149,13 +164,42 @@ export class RuntimeGeneration {
     if (failures.length > 0) {
       const name = this.state.current().name;
       throw new RuntimeTerminationUnproven(
-        new Error(
-          `${agentRoleNoun(this.options.role, name)} runtime degraded and required replacement`,
-        ),
+        new Error(`${agentRoleNoun(this.options.role, name)} ${reason}`),
         failures[0],
-        `${agentRoleNoun(this.options.role, name)} degraded runtime termination could not be proved`,
+        `${agentRoleNoun(this.options.role, name)} ${unprovenDetail}`,
       );
     }
+  }
+
+  /**
+   * Replace this entity's launch options and stop any live runtime so the next
+   * `ensureStarted()` recreates it with the new MCP servers, skill sources,
+   * and prompt while preserving `identity.session_id`.
+   *
+   * Runs inside the `starting` slot so `stopRuntime()` and `ensureStarted()`
+   * naturally serialize with it without racing.
+   */
+  async recycleForLaunchRefresh(next: TeammateLaunchOptions): Promise<void> {
+    if (this.starting !== null) {
+      await this.starting.catch(() => undefined);
+    }
+    const promise = (async () => {
+      if (this.live !== null) {
+        await this.retireRuntimeForReplacement(
+          'runtime launch refresh required replacement',
+          'runtime termination during launch refresh could not be proved',
+        );
+      }
+      this.options = { ...next, role: this.options.role };
+    })().finally(() => {
+      if (this.starting === promise) this.starting = null;
+    });
+    this.starting = promise;
+    await promise;
+  }
+
+  isStarting(): boolean {
+    return this.starting !== null;
   }
 
   async existingRuntimeAfterStart(): Promise<AgentRuntime | null> {
@@ -288,6 +332,7 @@ export class RuntimeGeneration {
     // below revokes it, so a start that did not complete leaves no partial
     // write authority behind.
     const lease = this.state.leaseRuntimeGeneration();
+    this.eventLease = lease;
     let launch: RuntimeLaunchSpec;
     let runtime: AgentRuntime;
     try {
@@ -393,7 +438,9 @@ export class RuntimeGeneration {
       const workspace = await worktrees.prepare({
         dispatcherId: this.dispatcherId,
         teammateName: identity.name,
-        cwd: identity.source_cwd,
+        // The original linked checkout can be gone while its repository and
+        // the branch recorded for this member are still available.
+        cwd: identity.source_repo ?? identity.source_cwd,
         dispatcherWorkspace: await ensureDispatcherWorkspace(
           config.current(),
           this.dispatcherId,
@@ -410,8 +457,9 @@ export class RuntimeGeneration {
         creation.signal,
         (next) =>
           this.state.update({
-            ...workspace,
+            sourceRepo: workspace.sourceRepo,
             cwd: workspace.runtimeCwd,
+            runtimeCwd: workspace.runtimeCwd,
             worktree: next,
           }),
       );
@@ -420,12 +468,12 @@ export class RuntimeGeneration {
     }
   }
 
-  /** Admit observations synchronously while this runtime owns the generation. */
+  /** Fence event delivery at replacement or lease revocation. */
   private generationEventSink(
     lease: AgentRuntimeGenerationLease,
   ): AgentRuntimeEventSink {
     return (event) => {
-      if (!lease.isCurrent()) return;
+      if (this.eventLease !== lease || !lease.isCurrent()) return;
       this.owner.observeRuntimeEvent(event);
     };
   }

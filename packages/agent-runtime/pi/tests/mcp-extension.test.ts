@@ -103,6 +103,31 @@ describe('dreamuxPiMcpExtension', () => {
     ]);
   });
 
+  it('disambiguates colliding MCP server names after dreamux- prefixing while keeping unambiguous names clean', () => {
+    process.env[DREAMUX_PI_MCP_SERVERS_ENV] = JSON.stringify([
+      { name: 'cron', command: 'node', args: ['/cron-1.js'] },
+      { name: 'dreamux-cron', command: 'node', args: ['/cron-2.js'] },
+      { name: 'swarm', command: 'node', args: ['/swarm-1.js'] },
+      { name: 'dreamux-swarm_2', command: 'node', args: ['/swarm-pre.js'] },
+      { name: 'dreamux-swarm', command: 'node', args: ['/swarm-2.js'] },
+      { name: 'team', command: 'node', args: ['/team.js'] },
+    ]);
+    const registered: Array<{ name: string; args: string[] }> = [];
+    dreamuxPiMcpExtension({
+      registerMcpServer(name, config) {
+        registered.push({ name, args: config.args });
+      },
+    });
+    expect(registered).toEqual([
+      { name: 'dreamux-cron', args: ['/cron-1.js'] },
+      { name: 'dreamux-cron_2', args: ['/cron-2.js'] },
+      { name: 'dreamux-swarm', args: ['/swarm-1.js'] },
+      { name: 'dreamux-swarm_2', args: ['/swarm-pre.js'] },
+      { name: 'dreamux-swarm_3', args: ['/swarm-2.js'] },
+      { name: 'dreamux-team', args: ['/team.js'] },
+    ]);
+  });
+
   it('registers dreamux_structured_output directly for object schemas with terminate:true and constrainedSampling', async () => {
     delete process.env[DREAMUX_PI_MCP_SERVERS_ENV];
     const schema = {

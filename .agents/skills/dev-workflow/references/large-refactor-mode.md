@@ -4,10 +4,10 @@ Use the normal workflow and interactive-card gates for each approved implementat
 slice. Keep the current slice, its approved boundary, completed evidence, remaining
 work, and next decision in the task README.
 
-Record operator rulings with their actual words, time, and the object each applies
-to. Keep one rulings file when the requirement is too large to hold those decisions
-clearly. Label inferences and confirm them before implementation or review uses
-them as requirements.
+Record each operator ruling with the decision, time, and the exact object or
+scope it applies to (without broadening it). Keep one rulings file when the
+requirement is too large to hold those decisions clearly. Label inferences and
+confirm them before implementation or review uses them as requirements.
 
 At each stage boundary and after context recovery, read the current task artifacts
 and applicable routes in [the KB entry point](../../../root.md). Check that the

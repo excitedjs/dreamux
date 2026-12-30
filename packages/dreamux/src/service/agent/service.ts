@@ -6,9 +6,9 @@ import type {
   AgentRuntimeStatus,
   RuntimeAdmission,
   RuntimeCompletion,
-  TeammateInputNotice,
   TeammateRole,
 } from '@excitedjs/dreamux-types';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import type { ProjectedAgent } from '../dispatcher-core-events/conversation-projection.js';
@@ -27,19 +27,15 @@ import type {
   PreparedCompletionDelivery,
   PreparedCompletionFact,
 } from '../completion-router/index.js';
-import {
-  COMPLETION_REMINDER,
-  COMPLETION_SOURCE,
-  triggerForSource,
-} from '../submission-sources.js';
+import { triggerForSource } from '../submission-sources.js';
 import type { AgentEntityLedgerKey } from './admission.js';
 import {
   asCompletionDeliveryResult,
   failedAdmissionReason,
   toSubmissionResult,
+  unsupportedPreparedCompletion,
   type AdmissionLedger,
 } from './admission.js';
-import { buildCompletionTurnText } from './completion-renderer.js';
 import {
   hasWorktreeToReclaim,
   requireLifecycleText,
@@ -61,14 +57,20 @@ import {
   teammateClosedFact,
   type EntityPhase,
   type LockedTeammate,
+  type PrepareLaunchRefresh,
   type TeammateClosedFact,
   type TeammateServiceDeps,
   type TeammateServiceOptions,
   type WorkflowTeammateSubmitInput,
 } from './service-types.js';
-import { renderSubmission, type TeammateSubmitInput } from './submission.js';
+import {
+  prepareCompletionSubmission,
+  renderSubmission,
+  type TeammateSubmitInput,
+} from './submission.js';
 import {
   asError,
+  LaunchRefreshGate,
   TurnTracker,
   type TurnAdmission,
   type TurnOutcome,
@@ -104,6 +106,9 @@ export class AgentService {
   private reportFailure: Error | null = null;
   private readonly nativeResultRecipient: CompletionInitiator | undefined;
   private lockToken: object | null = null;
+  private readonly refreshGate = new LaunchRefreshGate();
+  /** Aborted synchronously when host stop or close begins so idle waits never strand shutdown. */
+  private stopAbort = new AbortController();
   /**
    * The host stop converging what this entity already accepted.
    *
@@ -133,7 +138,7 @@ export class AgentService {
     private readonly deps: TeammateServiceDeps,
     dispatcherId: string,
     identity: AgentEntityIdentity,
-    options: TeammateServiceOptions,
+    { nativeResultRecipient, ...runtimeOptions }: TeammateServiceOptions,
   ) {
     this.admissions = deps.admissions;
     this.ledgerKey = {
@@ -145,8 +150,8 @@ export class AgentService {
     deps.identities.committed.on('committed', (identity) =>
       this.events.emit('state', identity),
     );
-    this.role = options.role;
-    this.nativeResultRecipient = options.nativeResultRecipient;
+    this.role = runtimeOptions.role;
+    this.nativeResultRecipient = nativeResultRecipient;
     this.closed = new Promise<TeammateClosedFact>((resolve) => {
       this.resolveClosed = resolve;
     });
@@ -154,7 +159,7 @@ export class AgentService {
       deps,
       dispatcherId,
       this.state,
-      options,
+      runtimeOptions,
       this,
     );
   }
@@ -165,6 +170,11 @@ export class AgentService {
 
   current(): AgentEntityIdentity {
     return this.state.current();
+  }
+
+  /** Authoritative Core activity fact: active admitted turn or start in flight. */
+  isBusy(): boolean {
+    return this.turns.hasUnsettled() || this.runtimeGeneration.isStarting();
   }
 
   /**
@@ -219,14 +229,22 @@ export class AgentService {
   }
 
   /**
-   * Submit one turn and report the entity's status with the outcome.
+   * Submit one member-scoped turn and report the entity's status with the
+   * outcome.
    *
-   * This is not a second input path: it is `submitInput` plus the roster view
-   * its caller needs. The collection has already resolved the recipient after
-   * reopening, before this submission begins.
+   * This is not a second input path: it is `submitInput` plus the member's own
+   * `nativeResultRecipient` (absent when a plugin suppresses the default member
+   * channel) and the roster view its caller needs.
    */
-  async send(input: TeammateSubmitInput): Promise<AgentEntitySendResult> {
-    const turn = await this.submitInput(input);
+  async send(
+    input: Omit<TeammateSubmitInput, 'completionRecipient'>,
+  ): Promise<AgentEntitySendResult> {
+    const turn = await this.submitInput({
+      ...input,
+      ...(this.nativeResultRecipient !== undefined
+        ? { completionRecipient: this.nativeResultRecipient }
+        : {}),
+    });
     return {
       teammate: this.status(),
       ...toSubmissionResult(turn),
@@ -244,10 +262,15 @@ export class AgentService {
    * no caller-selected mode, because there is no per-source behavior left to
    * select.
    */
-  async submitInput(input: TeammateSubmitInput): Promise<TurnAdmission> {
+  async submitInput(
+    input: TeammateSubmitInput,
+    options?: {
+      prepareLaunch?: PrepareLaunchRefresh;
+    },
+  ): Promise<TurnAdmission> {
     const leave = this.enterOrdinaryMutation('submission');
     try {
-      return await this.submitAdmitted(input, { wake: true });
+      return await this.submitAdmitted(input, { wake: true, ...options });
     } finally {
       leave();
     }
@@ -271,7 +294,10 @@ export class AgentService {
    */
   private submitAdmitted(
     input: TeammateSubmitInput,
-    options: { wake: boolean },
+    options: {
+      wake: boolean;
+      prepareLaunch?: PrepareLaunchRefresh;
+    },
   ): Promise<TurnAdmission> {
     // Rendering is validated before the key is reserved: an unsafe source or
     // attribute name is a defect in the calling path, and it must not consume a
@@ -284,7 +310,13 @@ export class AgentService {
       // gets here, because the original already announced itself.
       this.projectInput(input);
       try {
-        const admission = await this.admitToRuntime(input, text, options.wake);
+        const { admission, interruptedByUser } = await this.admitToRuntime(
+          input,
+          text,
+          options.wake,
+          options.prepareLaunch,
+        );
+        if (interruptedByUser) return admission;
         // Only a `submitted` admission produces a turn, and only a turn's
         // runtime ever reports a native end. Every other outcome would leave
         // the surface this input just opened waiting forever, so Core ends it
@@ -303,24 +335,66 @@ export class AgentService {
     input: TeammateSubmitInput,
     text: string,
     wake: boolean,
-  ): Promise<TurnAdmission> {
-    let runtime = await this.ensureRuntimeStarted(wake);
-    if (runtime === null) return { status: 'stopped' };
-    // Inside the admission closure, so a deduplicated repeat neither
-    // rewrites the recovery subject nor submits a second turn. Every
-    // `TeammateSubmitInput` producer reads `intent` through a non-blank-string
-    // reader, so a defined value here is never empty.
-    if (input.intent !== undefined) {
-      await this.state.update({ intent: input.intent });
-      runtime = await this.ensureRuntimeStarted(wake);
-      if (runtime === null) return { status: 'stopped' };
+    prepareLaunch?: PrepareLaunchRefresh,
+  ): Promise<{ admission: TurnAdmission; interruptedByUser: boolean }> {
+    let leavePreSubmit: (() => void) | null;
+    if (prepareLaunch !== undefined) {
+      const acquired = await this.performLaunchRefresh(prepareLaunch);
+      if (acquired.leavePreSubmit === null) {
+        return {
+          admission: { status: 'stopped' },
+          interruptedByUser: acquired.interruptedByUser,
+        };
+      }
+      leavePreSubmit = acquired.leavePreSubmit;
+    } else {
+      leavePreSubmit = await this.refreshGate.acquirePreSubmit();
     }
-    return this.submitRuntimeTurn(
-      // The source says why this turn exists; the trigger says it in the
-      // runtime's vocabulary.
-      () => runtime.submit({ text, trigger: triggerForSource(input.source) }),
-      input.completionRecipient ?? null,
-    );
+    let submission: Promise<TurnAdmission>;
+    try {
+      let runtime = await this.ensureRuntimeStarted(wake);
+      if (runtime === null) {
+        return { admission: { status: 'stopped' }, interruptedByUser: false };
+      }
+      if (input.intent !== undefined) {
+        await this.state.update({ intent: input.intent });
+        runtime = await this.ensureRuntimeStarted(wake);
+        if (runtime === null) {
+          return { admission: { status: 'stopped' }, interruptedByUser: false };
+        }
+      }
+      submission = this.submitRuntimeTurn(
+        () => runtime.submit({ text, trigger: triggerForSource(input.source) }),
+        input.completionRecipient ?? null,
+      );
+    } finally {
+      leavePreSubmit();
+    }
+    return { admission: await submission, interruptedByUser: false };
+  }
+
+  private performLaunchRefresh(prepareLaunch: PrepareLaunchRefresh) {
+    const isActive = () => this.phase === 'active' && this.hostStop === null;
+    return this.refreshGate.runInterruptibleRefresh({
+      turns: this.turns,
+      stopSignal: this.stopAbort.signal,
+      isActive,
+      performSwap: async () => {
+        const nextOptions = await prepareLaunch();
+        if (nextOptions === null) return false;
+        // Launch hooks have accepted this configuration. Finish the swap
+        // even if the gate has canceled the turn that requested it.
+        try {
+          await this.runtimeGeneration.recycleForLaunchRefresh(nextOptions);
+        } catch (error) {
+          if (error instanceof RuntimeTerminationUnproven) {
+            this.phase = 'closing';
+          }
+          throw error;
+        }
+        return true;
+      },
+    });
   }
 
   private submitRuntimeTurn(
@@ -415,10 +489,15 @@ export class AgentService {
    * running.
    */
   async interrupt(): Promise<AgentRuntimeInterruptOutcome> {
-    const runtime = await this.runtimeGeneration
-      .existingRuntimeAfterStart()
-      .catch(() => null);
-    return runtime === null ? { status: 'idle' } : runtime.interrupt();
+    return this.refreshGate.interrupt(
+      async () => {
+        const runtime = await this.runtimeGeneration
+          .existingRuntimeAfterStart()
+          .catch(() => null);
+        return runtime === null ? { status: 'idle' } : runtime.interrupt();
+      },
+      () => this.projectInterruptedEnd(),
+    );
   }
 
   /**
@@ -459,6 +538,22 @@ export class AgentService {
     });
   }
 
+  private projectInterruptedEnd(): void {
+    const occurredAt = Date.now();
+    const agent = this.projectedAgent();
+    this.deps.conversationProjection.projectActivity(agent, {
+      kind: 'turn.interrupted',
+      id: randomUUID(),
+      occurredAt,
+    });
+    this.deps.conversationProjection.projectActivity(agent, {
+      kind: 'turn.ended',
+      occurredAt,
+      status: 'interrupted',
+      reason: null,
+    });
+  }
+
   private projectedAgent(): ProjectedAgent {
     return { identity: this.current(), role: this.role };
   }
@@ -479,21 +574,12 @@ export class AgentService {
       if (runtime === null) {
         return unsupportedPreparedCompletion('teammate runtime not running');
       }
-      const body = await buildCompletionTurnText(
+      const input = await prepareCompletionSubmission(
         completion,
         dispatcherCompletionSpillDir(this.current().dispatcher_id),
       );
-      // The body says whose work finished in prose the model reads; the notice
-      // says the same in facts, so a display can show one line without parsing
-      // that prose back apart.
       return Object.freeze({
-        submit: () =>
-          this.submitCompletionInput(
-            body,
-            completion.kind === 'teammate'
-              ? { kind: 'teammate_completion', producer: completion.source }
-              : { kind: 'workflow_completion' },
-          ),
+        submit: () => this.submitCompletionInput(input),
       });
     } finally {
       leave();
@@ -539,20 +625,16 @@ export class AgentService {
       .then(() => this.convergeRuntimeWork())
       .finally(() => {
         this.hostStop = null;
+        if (this.phase === 'active') this.stopAbort = new AbortController();
       });
     this.hostStop = task;
     return task;
   }
 
   private async convergeRuntimeWork(): Promise<void> {
-    // A lock is not consulted: an entity a Workflow still holds would
-    // otherwise keep a live native runtime past process exit, and the
-    // Workflow owner has already been stopped by the same sweep.
-    //
-    // A native stop that fails does not skip the convergence behind it: an
-    // admission that was in flight when the fence went up must still attach
-    // while `hostStop` is set, or its turn would settle later with the fence
-    // gone and report a stop nobody is left to read.
+    // Cancel any refresh waiting on idle turns immediately so a failed runtime
+    // stop cannot strand `ordinaryMutations.drain()` ahead of `convergeRetained()`.
+    this.stopAbort.abort();
     const failures: unknown[] = [];
     await collectShutdownFailure(failures, () =>
       this.runtimeGeneration.stopRuntime(),
@@ -725,8 +807,7 @@ export class AgentService {
    * is one stated mapping of the admission the entity already made.
    */
   private async submitCompletionInput(
-    body: string,
-    notice: TeammateInputNotice,
+    input: TeammateSubmitInput,
   ): Promise<CompletionDeliveryResult> {
     let leave: (() => void) | null = null;
     try {
@@ -736,15 +817,7 @@ export class AgentService {
     }
     try {
       return asCompletionDeliveryResult(
-        await this.submitAdmitted(
-          {
-            source: COMPLETION_SOURCE,
-            text: body,
-            reminder: COMPLETION_REMINDER,
-            notice,
-          },
-          { wake: false },
-        ),
+        await this.submitAdmitted(input, { wake: false }),
       );
     } finally {
       leave();
@@ -854,12 +927,4 @@ export class AgentService {
       throw new Error(`stale lock for ${agentRoleNoun(this.role, this.name)}`);
     }
   }
-}
-
-function unsupportedPreparedCompletion(
-  reason: string,
-): PreparedCompletionDelivery {
-  return Object.freeze({
-    submit: async () => ({ status: 'unsupported' as const, reason }),
-  });
 }

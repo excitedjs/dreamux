@@ -179,6 +179,7 @@ async function create(
     // otherwise turn a legitimate replay into a conflict.
     payloadHash: teamCreatePayloadHash(command),
     command,
+    initialInputOrigin: 'dispatcher',
     // The Dispatcher Agent is waiting for this Team's answer, so Core delivers
     // the leader's first-turn completion back to it, same as `send` below.
     deliverCompletionToDispatcher: true,
@@ -224,6 +225,7 @@ async function send(
   const prompt = mustNonEmptyString(args, 'prompt');
   const intent = optionalNonBlankString(args, 'intent');
   const admission = await teams.submitToLeader(teamName, {
+    origin: 'dispatcher',
     text: prompt,
     // Both `create` and `send` originate from the owning Dispatcher boundary,
     // preserving Dispatcher authority on idle and busy follow-ups alike.

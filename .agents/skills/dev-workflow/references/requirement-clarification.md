@@ -18,10 +18,11 @@ obtain operator confirmation for changes to that behavior.
 
 When a discovery leaves a product or scope decision unsettled, use
 `ask_user_question` or an equivalent interactive card in the originating
-conversation. State the operator's words, the evidence that creates uncertainty,
-and the consequences of the available choices. Ask one issue at a time; wait
-before dependent work and record the response verbatim or narrower. Do not treat
-an omission, design document, reviewer agreement, or passing tests as approval.
+conversation. State the current understanding, the evidence that creates
+uncertainty, and the consequences of the available choices. Ask one issue at a
+time; wait before dependent work and record the decision accurately without
+broadening its scope. Do not treat an omission, design document, reviewer
+agreement, or passing tests as approval.
 
 Routine choices within settled scope do not require repeated clarification.
 Continuously reconcile accepted decisions into the current requirement; keep

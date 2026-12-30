@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@excitedjs/dreamux-plugin-swarm",
+      "comment": "Initial release of the external Dreamux Swarm plugin (`npm:@excitedjs/dreamux-plugin-swarm`). Channel and Dispatcher user paths activate Team Swarm with `swarm it`. Workers require an explicit `agent_runtime` and use role-scoped MCP tools. Mention wakeups deliver contiguous unread board context, the coordinator can replace the Overview plan in one call, and the stall watchdog can escalate to the coordinator. Closing a worker reports the worktree cleanup outcome.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@excitedjs/dreamux-plugin-swarm"
+}

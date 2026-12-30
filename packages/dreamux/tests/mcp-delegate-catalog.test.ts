@@ -33,7 +33,7 @@ import type {
 } from '@excitedjs/dreamux-types';
 import { describe, expect, it } from 'vitest';
 
-import { validateMcpToolCatalog } from '../src/service/mcp/catalog.js';
+import { validateMcpToolCatalog } from '../src/mcp/catalog.js';
 import { createChannelMcpDelegate } from '../src/service/channel-service/mcp-delegate.js';
 import {
   DREAMUX_MCP_LEASE_ENV,
@@ -194,13 +194,29 @@ describe('service/mcp/tool-metadata.ts — shared catalog vocabulary', () => {
       description: 'x',
       properties: { a: { type: 'string' }, b: { type: 'string' } },
       required: [],
-      inputConstraints: { anyOf: [{ required: ['a'] }, { required: ['b'] }] },
+      inputConstraints: { minProperties: 1 },
       outputSchema: objectSchema({}, []),
       annotations: READ_ONLY_ANNOTATIONS,
     });
-    expect(descriptor.inputSchema['anyOf']).toBeDefined();
+    expect(descriptor.inputSchema['minProperties']).toBe(1);
     expect(descriptor.inputSchema['additionalProperties']).toBe(false);
     validateMcpToolCatalog([descriptor], 'x'); // must not throw
+
+    for (const combinator of ['anyOf', 'oneOf', 'allOf'] as const) {
+      const invalid = toolMetadata({
+        name: 'bad',
+        title: 'Bad',
+        description: 'bad',
+        properties: { a: { type: 'string' } },
+        required: [],
+        inputConstraints: { [combinator]: [{ required: ['a'] }] },
+        outputSchema: objectSchema({}, []),
+        annotations: READ_ONLY_ANNOTATIONS,
+      });
+      expect(() => validateMcpToolCatalog([invalid], 'bad')).toThrow(
+        new RegExp(`top-level '${combinator}'`),
+      );
+    }
   });
 
   it('repoInputSchema requires mode and enumerates the canonical mode/cleanup values', () => {

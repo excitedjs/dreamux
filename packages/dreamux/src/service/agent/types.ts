@@ -33,6 +33,11 @@ export interface SpawnTeamMateInput {
    * collection's owning scope.
    */
   reminder?: string;
+  /**
+   * Optional hook invoked after concrete name allocation and identity creation,
+   * and before `teammateLaunch` runs for this member's initial construction.
+   */
+  onCreated?: ((name: string) => void | Promise<void>) | undefined;
 }
 
 export interface SendTeamMateInput {
@@ -51,6 +56,10 @@ export interface SendTeamMateInput {
    * decided here — this method only knows that a message is being delivered.
    */
   reminder?: string;
+  /** Optional stable source id forwarded to Core's duplicate ledger. */
+  sourceId?: string;
+  /** When true, only delivers to a non-closed member (returns `stopped` for a closed record). */
+  activeOnly?: boolean;
 }
 
 export interface CloseTeamMateInput {
