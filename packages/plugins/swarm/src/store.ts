@@ -170,6 +170,7 @@ export class SwarmStore {
   private stateLoaded = false;
   private boardAndPlanLoaded = false;
   private state: SwarmStateFile = createInitialState();
+  private stateVersion = 0;
   private plan: SwarmPlanFile = loadPlan(null);
   private index: LoadedBoardIndex = createEmptyBoardIndex();
 
@@ -211,6 +212,7 @@ export class SwarmStore {
   private async ensureStateLoaded(): Promise<void> {
     if (this.stateLoaded) return;
     this.state = loadState(await readJsonFile(this.statePath));
+    this.stateVersion += 1;
     this.stateLoaded = true;
   }
 
@@ -258,6 +260,7 @@ export class SwarmStore {
     return {
       state: this.state,
       headSeq,
+      stateVersion: this.stateVersion,
       lastDoneSeq,
       lastRealPost,
       stallsAfterLastReal,
@@ -365,6 +368,7 @@ export class SwarmStore {
   async saveState(): Promise<void> {
     try {
       await atomicWriteJson(this.statePath, this.state);
+      this.stateVersion += 1;
     } catch (error) {
       this.stateLoaded = false;
       throw error;

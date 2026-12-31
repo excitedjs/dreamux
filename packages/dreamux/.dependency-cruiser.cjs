@@ -118,7 +118,7 @@ const LAYERS = [
     // this tier, not the other way around.
     name: 'service-agent-service',
     path: [
-      '^src/service/agent/(runtime-generation|turn|launch-refresh|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types)\\.ts$',
+      '^src/service/agent/(runtime-generation|turn|launch-refresh|display-stream|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types)\\.ts$',
     ],
   },
   {
@@ -244,20 +244,20 @@ const namedEdgeRules = [
       path: '^src/service/agent/(identity|store|runtime-state|activity|records|requests|runtime-id|types)\\.ts$',
     },
     to: {
-      path: '^src/service/agent/(runtime-generation|turn|launch-refresh|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types|index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',
+      path: '^src/service/agent/(runtime-generation|turn|launch-refresh|display-stream|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types|index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',
     },
   },
   {
     name: 'service-agent-service-not-to-collection',
     comment:
       'service/agent/ service-tier files (runtime-generation, turn, ' +
-      'launch-refresh, admission, submission, channel-submission, ' +
+      'launch-refresh, display-stream, admission, submission, channel-submission, ' +
       'completion-renderer, completion-reporter, factory, service, ' +
       'service-types) must not import the collection-tier files in the same ' +
       'directory.',
     severity: 'error',
     from: {
-      path: '^src/service/agent/(runtime-generation|turn|launch-refresh|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types)\\.ts$',
+      path: '^src/service/agent/(runtime-generation|turn|launch-refresh|display-stream|admission|submission|channel-submission|completion-renderer|completion-reporter|factory|service|service-types)\\.ts$',
     },
     to: {
       path: '^src/service/agent/(index|commands|launch-options|mcp|system-prompt|errors)\\.ts$',

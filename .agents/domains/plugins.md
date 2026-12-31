@@ -110,7 +110,7 @@ Semantics that follow from the sites:
   rejects with `TeamClosedError` before display projection or submission.
   A session-preserving refresh waits for idle without blocking ordinary inputs
   (#63), marks retiring Gen-1 `turn.ended` events with
-  `TeammateActivityEvent.continues = true` whenever `AgentService`'s
+  `TeammateActivityEvent.continues = true` whenever `AgentDisplayStream`'s
   `announcedQueuedWork` set has queued follow-up work
   so Channels render failure reasons without closing the open turn surface,
   coalesces queued refreshes via happens-before prepare counters, and hands off
@@ -410,15 +410,16 @@ deep-frozen `board.posted`, `member.updated`, and `plan.updated` snapshots:
   in-place `appendFile('\n')` / `truncate` EOF repair), early-stopping async
   `forEachBoardEntry` cold reads, `WatchdogEpochView` 5-step stall check
   (`O(1)` zero-disk pre-check → `listCoreMembers()` → single streaming
-  `evaluateStallCandidate` pass returning `{ headSeq, alert }` → refresh
-  `listCoreMembers()` outside `store.withLock` → synchronous `O(1)` `headSeq`,
-  busyness, liveness, and archive re-check + append inside `withLock`, with
-  zero new persisted `v1` schema fields), unified `publishBoardEntry`
-  guaranteeing post-append `board.posted` emission and doorbell delivery across
-  `post_message` and watchdog even if `saveState()` fails, prototype-safe
-  `Object.hasOwn` lookups, partial-success unexpected error logging in
-  `roster.ts`, and `SwarmDomainError` separation so unexpected IO/runtime
-  errors propagate to Core's MCP error log.
+  `evaluateStallCandidate` pass returning `{ headSeq, stateVersion, alert }` →
+  refresh `listCoreMembers()` outside `store.withLock` → synchronous `O(1)`
+  `headSeq` + in-memory `SwarmStore.stateVersion` (incremented on
+  `ensureStateLoaded()` and `saveState()`, zero new persisted `v1` fields),
+  busyness, and target-liveness re-check + append inside `withLock`), unified
+  `publishBoardEntry` guaranteeing post-append `board.posted` emission and
+  doorbell delivery across `post_message` and watchdog even if `saveState()`
+  fails, prototype-safe `Object.hasOwn` lookups, partial-success unexpected
+  error logging in `roster.ts`, and `SwarmDomainError` separation so unexpected
+  IO/runtime errors propagate to Core's MCP error log.
 
 ## Feishu As A Plugin
 

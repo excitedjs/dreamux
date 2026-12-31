@@ -48,14 +48,8 @@ export type RefreshAcquireResult =
 export class LaunchRefreshGate {
   private swap: Promise<LaunchSwapOutcome> | null = null;
   private readonly preSubmit = new InFlightWork();
-  /** Non-canceled refresh waits mapped to entry prepare id and abort hook. */
-  private readonly pendingTokens = new Map<
-    object,
-    {
-      readonly prepareId: number;
-      readonly onAbortWait?: (() => void) | undefined;
-    }
-  >();
+  /** Non-canceled refresh waits mapped to their interrupt cancel hook. */
+  private readonly pendingTokens = new Map<object, (() => void) | undefined>();
   private prepareCounter = 0;
   private lastCompletedPrepareId = 0;
   /** Aborted synchronously when host stop or close begins so idle waits never strand shutdown. */
@@ -80,7 +74,7 @@ export class LaunchRefreshGate {
 
   /** Abort queued idle waits synchronously when close or host stop begins. */
   abortForStop(): void {
-    this.clearPendingTokens();
+    this.pendingTokens.clear();
     this.stopAbort.abort();
   }
 
@@ -107,7 +101,7 @@ export class LaunchRefreshGate {
     readonly launchRefresh?: LaunchRefreshHook | undefined;
     readonly isActive: () => boolean;
     readonly beginStart: () => Promise<AgentRuntime | null>;
-    readonly onAbortWait?: (() => void) | undefined;
+    readonly onCancelByInterrupt?: (() => void) | undefined;
   }): Promise<RefreshAcquireResult> {
     if (input.launchRefresh === undefined) {
       while (this.swap !== null) {
@@ -123,7 +117,7 @@ export class LaunchRefreshGate {
     return this.runInterruptibleRefresh({
       isActive: input.isActive,
       beginStart: input.beginStart,
-      onAbortWait: input.onAbortWait,
+      onCancelByInterrupt: input.onCancelByInterrupt,
       performSwap: async (stopSignal) => {
         if (stopSignal.aborted || !input.isActive()) return false;
         const prepared = await launchRefresh.compose();
@@ -148,7 +142,13 @@ export class LaunchRefreshGate {
     onCanceledIdleRefresh: () => void,
   ): Promise<AgentRuntimeInterruptOutcome> {
     const canceledRefresh = this.pendingTokens.size > 0;
-    this.clearPendingTokens();
+    // Release pending refresh waiters' queued-work ownership synchronously
+    // before awaiting runtime interrupt so an active turn's `turn.ended` is
+    // not falsely tagged `continues: true`.
+    for (const onCancel of this.pendingTokens.values()) {
+      onCancel?.();
+    }
+    this.pendingTokens.clear();
     const abortedController = this.interruptAbort;
     this.interruptAbort = new AbortController();
     abortedController.abort();
@@ -172,33 +172,18 @@ export class LaunchRefreshGate {
     return run;
   }
 
-  /**
-   * Release pending refresh waiters' queued-work ownership synchronously
-   * before awaiting a runtime interrupt or stop so the ending turn's
-   * `turn.ended(interrupted)` is never tagged `continues: true`.
-   */
-  private clearPendingTokens(): void {
-    for (const entry of this.pendingTokens.values()) {
-      entry.onAbortWait?.();
-    }
-    this.pendingTokens.clear();
-  }
-
   private async runInterruptibleRefresh(deps: {
     readonly isActive: () => boolean;
     readonly performSwap: (stopSignal: AbortSignal) => Promise<boolean>;
     readonly beginStart: () => Promise<AgentRuntime | null>;
-    readonly onAbortWait?: (() => void) | undefined;
+    readonly onCancelByInterrupt?: (() => void) | undefined;
   }): Promise<RefreshAcquireResult> {
     const stopSignal = this.stopAbort.signal;
     const interruptSignal = this.interruptAbort.signal;
     const signal = AbortSignal.any([stopSignal, interruptSignal]);
     const observedPrepareId = this.prepareCounter;
     const token = {};
-    this.pendingTokens.set(token, {
-      prepareId: observedPrepareId,
-      onAbortWait: deps.onAbortWait,
-    });
+    this.pendingTokens.set(token, deps.onCancelByInterrupt);
     let acquired: {
       readonly leavePreSubmit: () => void;
       readonly startPromise: Promise<AgentRuntime | null> | null;
@@ -207,7 +192,6 @@ export class LaunchRefreshGate {
       acquired = await this.runRefresh({
         signal,
         stopSignal,
-        token,
         observedPrepareId,
         isActive: deps.isActive,
         performSwap: deps.performSwap,
@@ -245,7 +229,6 @@ export class LaunchRefreshGate {
   private async runRefresh(deps: {
     readonly signal: AbortSignal;
     readonly stopSignal: AbortSignal;
-    readonly token: object;
     readonly observedPrepareId: number;
     readonly isActive: () => boolean;
     readonly performSwap: (stopSignal: AbortSignal) => Promise<boolean>;
@@ -265,7 +248,6 @@ export class LaunchRefreshGate {
           );
           if (!canRefresh()) return null;
         }
-        this.pendingTokens.delete(deps.token);
         return {
           leavePreSubmit: this.preSubmit.enter(),
           startPromise: null,
@@ -293,14 +275,6 @@ export class LaunchRefreshGate {
         if (!swapped) return { kind: 'stopped' };
         this.lastCompletedPrepareId = myPrepareId;
         if (!canRefresh()) return { kind: 'stopped' };
-        // Evict this refresh and every coalesced waiter from pendingTokens
-        // (their queued-work tokens remain active until each submits to Gen 2).
-        this.pendingTokens.delete(deps.token);
-        for (const [otherToken, entry] of this.pendingTokens) {
-          if (entry.prepareId < myPrepareId) {
-            this.pendingTokens.delete(otherToken);
-          }
-        }
         // Start the replacement runtime and reserve pre-submit ownership
         // synchronously BEFORE clearing `swap`, so concurrent completions join
         // the new start and no other refresh can race ahead of this submission.

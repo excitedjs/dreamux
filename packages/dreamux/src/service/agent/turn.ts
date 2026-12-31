@@ -86,6 +86,11 @@ export class TurnTracker {
     return this.inFlightAdmissions > 0 || this.retainedTurns.size > 0;
   }
 
+  /** True while at least one provider `runtime.submit()` call is still awaiting its admission ACK. */
+  hasInFlightAdmissions(): boolean {
+    return this.inFlightAdmissions > 0;
+  }
+
   submit(
     operation: () => Promise<RuntimeAdmission>,
     onSettled: (

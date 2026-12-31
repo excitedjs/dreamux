@@ -369,8 +369,10 @@ export function describeSubmitOutcome(
  *
  * Both `team.submit` and `dispatcher.submit` return the same receipt, so one
  * mapping serves both. The mapping is the whole of what a submission result
- * means here: some outcomes prove the optimistic Channel anchor must be
- * retired, while an ambiguous result proves nothing and leaves it unchanged.
+ * means here: outcomes proven unadmitted (`submissionProvesNoAdmission`) abort
+ * `/cot off` `Get` reactions and let stale Team routes fall back to the
+ * Dispatcher (COT itself opens only on Core's `teammate.input`), while an
+ * ambiguous result proves nothing and leaves receipt state unchanged.
  */
 export function submitOutcome(
   result: TeamSubmitResult,

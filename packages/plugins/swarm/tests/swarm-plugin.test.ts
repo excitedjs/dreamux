@@ -87,6 +87,7 @@ function boardEpoch(
   return {
     state,
     headSeq: board.at(-1)?.seq ?? 0,
+    stateVersion: 0,
     lastDoneSeq,
     lastRealPost,
     stallsAfterLastReal,
@@ -3407,6 +3408,163 @@ describe('Swarm refactor regression suite', () => {
       streamSpy.mockRestore();
       lockSpy.mockRestore();
       swarm.stop();
+    }
+  });
+
+  it('aborts watchdog stall commit via stateVersion when channel archive or read_board mutates swarm.json during Step 4 refresh without changing headSeq', async () => {
+    const setupWatchdogSwarm = async (stateDir: string) => {
+      const emit = vi.fn();
+      let listCallCount = 0;
+      let onSecondListCall: (() => Promise<void>) | null = null;
+      const swarm = new TeamSwarm({
+        dispatcherId: 'd1',
+        team: {
+          id: 'team-wd-state-version',
+          name: 'team-wd-state-version',
+          workspace: '/repo',
+          closed: new Promise(() => {}),
+          leaderBusy: () => false,
+          submitLeader: async () => ({ status: 'submitted' }),
+          hooks: {} as Team['hooks'],
+          members: {
+            list: async () => {
+              listCallCount += 1;
+              if (listCallCount === 2 && onSecondListCall !== null) {
+                await onSecondListCall();
+              }
+              return [
+                {
+                  name: 'swarm-alice-c',
+                  status: 'running',
+                  runtimeStatus: 'ready',
+                  busy: false,
+                  agentRuntime: 'm1',
+                  intent: 'Worker',
+                  workspacePath: '/repo',
+                  branch: null,
+                },
+              ];
+            },
+            runtimes: async () => [{ id: 'm1' }],
+            spawn: async (input) => {
+              const concrete = 'swarm-alice-c';
+              await input.onCreated?.(concrete);
+              const draft: TeammateLaunchDraft = {
+                instructions: [],
+                skillSources: [],
+                mcpServers: [],
+                suppressDefaultMemberChannel: false,
+              };
+              await swarm.handleTeammateTools(draft, concrete);
+              draft.onAccepted?.();
+              return {
+                status: 'submitted',
+                member: {
+                  name: concrete,
+                  status: 'running',
+                  runtimeStatus: 'ready',
+                  busy: false,
+                  agentRuntime: 'm1',
+                  intent: input.intent,
+                  workspacePath: '/repo',
+                  branch: null,
+                },
+              };
+            },
+            send: async () => ({ status: 'submitted' }),
+            close: async () => ({
+              worktree: {
+                path: '/repo',
+                branch: null,
+                cleanupState: 'not-managed',
+              },
+            }),
+          },
+        },
+        stateDir,
+        skillsDir: stateDir,
+        config: {
+          stallCheckIntervalMs: 1_000,
+          stallIdleThresholdMs: 5_000,
+          stallCooldownMs: 10_000,
+        },
+        logger: silentLog,
+        emit,
+      });
+      await swarm.handleLeaderInput({
+        origin: 'channel',
+        text: 'swarm it',
+        refreshLaunch: false,
+      });
+      await swarm.manageChannel(coordinator, {
+        op: 'create',
+        channel: 'topic',
+      });
+      await swarm.addWorkers(coordinator, {
+        name: 'alice',
+        brief: 'Watch #topic',
+        channels: ['topic'],
+        agentRuntime: 'm1',
+      });
+      await swarm.postMessage(coordinator, {
+        channel: 'topic',
+        text: 'Plain topic update for alice',
+      });
+      emit.mockClear();
+      listCallCount = 0;
+      return {
+        swarm,
+        emit,
+        setOnSecondListCall(fn: () => Promise<void>) {
+          onSecondListCall = fn;
+        },
+      };
+    };
+
+    // (a) Coordinator archives #topic while Step 4 awaits listCoreMembers() ->
+    // headSeq is unchanged, stateVersion bumped -> Step 5 aborts (zero stall in #topic or #main).
+    const archiveDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-sv1-'));
+    try {
+      const { swarm, emit, setOnSecondListCall } =
+        await setupWatchdogSwarm(archiveDir);
+      const seqBefore = swarm.store.latestSeq();
+      setOnSecondListCall(async () => {
+        await swarm.manageChannel(coordinator, {
+          op: 'archive',
+          channel: 'topic',
+        });
+      });
+
+      expect(await swarm.watchdog.tick(Date.now() + 20_000)).toBe(false);
+      expect(swarm.store.latestSeq()).toBe(seqBefore);
+      expect(emit).not.toHaveBeenCalled();
+      swarm.stop();
+    } finally {
+      await rm(archiveDir, { recursive: true, force: true });
+    }
+
+    // (b) Worker @alice calls read_board (advancing readSeq without bumping headSeq) while Step 4 awaits ->
+    // stateVersion bumped -> Step 5 aborts (zero stale unread-post alert).
+    const readDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-sv2-'));
+    try {
+      const { swarm, emit, setOnSecondListCall } =
+        await setupWatchdogSwarm(readDir);
+      const seqBefore = swarm.store.latestSeq();
+      const aliceCaller = {
+        role: 'worker' as const,
+        alias: 'alice',
+        concreteName: swarm.store.currentState().members['alice']!.concreteName,
+      };
+      setOnSecondListCall(async () => {
+        await swarm.readBoard(aliceCaller, { channel: 'topic' });
+      });
+
+      expect(await swarm.watchdog.tick(Date.now() + 20_000)).toBe(false);
+      expect(swarm.store.latestSeq()).toBe(seqBefore);
+      expect(emit).not.toHaveBeenCalled();
+      swarm.stop();
+    } finally {
+      await rm(readDir, { recursive: true, force: true });
     }
   });
 });

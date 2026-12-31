@@ -202,6 +202,7 @@ export function canAccessChannel(
 export interface WatchdogEpochView {
   readonly state: SwarmStateFile;
   readonly headSeq: number;
+  readonly stateVersion: number;
   readonly lastDoneSeq: number;
   readonly lastRealPost: SwarmBoardEntry | null;
   readonly stallsAfterLastReal: readonly SwarmBoardEntry[];

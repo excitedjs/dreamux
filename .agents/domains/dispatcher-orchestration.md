@@ -458,25 +458,31 @@ failures retain their input-scoped notices without a fabricated fold token.
 
 Native subscription eligibility is read at publication; requested/input-only
 eligibility is read when the accepted input settles. AgentService checks active
-phase and host release at the relevant boundary. `AgentService` maintains a
-COT-unaware `announcedQueuedWork` set to keep its own `teammate.input ->
-turn.ended` event stream self-consistent: each admitted submission enters
-`announcedQueuedWork` immediately after `projectInput(input)` and leaves
-synchronously right before `submitRuntimeTurn(...)` (or synchronously via
-`LaunchRefreshGate`'s `onAbortWait` callback in both `interrupt()` and
-`abortForStop()`, so host stop / close releases queued tokens before runtime
-teardown emits `turn.ended('interrupted')`, or on settlement/failure). Native
-`turn.ended` events (including failure reasons) and `projectInterruptedEnd`
-carry neutral `TeammateActivityEvent.continues = true` while
-`hasAnnouncedQueuedWork()` is true, and `projectFailedEnd` carries
-`continues = true` while `hasAnnouncedQueuedWork() || turns.hasUnsettled()` is
-true so overlapping post-handoff/pre-ACK admission failures preserve open
-display surfaces for sibling in-flight admissions. Conversely, when a
-submission settles as `appended` with no unsettled turn and no queued announced
-work (`!turns.hasUnsettled() && !hasAnnouncedQueuedWork()`, for example a
-runtime returning `disposition: 'handled'` after a launch refresh or on an idle
-runtime), `AgentService` projects a `completed` `turn.ended` so an opened or
-continued display surface never hangs without a terminal. Its close/host stop publishes the
+phase and host release at the relevant boundary. `AgentDisplayStream`
+(`/packages/dreamux/src/service/agent/display-stream.ts`) owns an Agent's
+COT-unaware `announcedQueuedWork` set, `terminalEndSeq` counter, and display
+projection to keep Core's `teammate.input -> turn.ended` stream
+self-consistent: `announceInput(input)` registers a token immediately after
+`projectInput(input)` and returns an idempotent `leaveQueued()` disposer called
+synchronously right before `submitRuntimeTurn(...)`, on `/stop` refresh
+cancellation via `LaunchRefreshGate.interrupt()`'s `onCancelByInterrupt`, or on
+settlement/failure; `convergeRuntimeWork()` calls `display.clearQueuedWork()`
+synchronously alongside `refreshGate.abortForStop()` before `stopRuntime()` so
+all waiters (refresh, `state.update({ intent })`, `ensureRuntimeStarted`) clear
+before teardown emits `turn.ended('interrupted')`; and `AgentService.interrupt()`
+gates `onCanceledIdleRefresh` on `display.currentTerminalEndSeq() === endSeqBefore`
+so an active turn completing naturally during `/stop` never opens a phantom
+`turn.interrupted` card. `projectRuntimeActivity` and `projectInterruptedEnd`
+carry neutral `TeammateActivityEvent.continues = true` while `hasQueuedWork()`
+is true, while `projectFailedEnd` checks
+`hasQueuedWork() || turns.hasInFlightAdmissions()` so an earlier running
+`retainedTurns` never suppresses a failed follow-up's error while sibling
+pre-ACK admissions keep the display surface open. Conversely, when a submission
+settles as `appended` with `!turns.hasUnsettled() && !display.hasQueuedWork()`
+(for example a runtime returning `disposition: 'handled'` after a launch
+refresh or on an idle runtime), `AgentService` calls
+`display.projectCompletedEnd()` so an opened or continued display surface never
+hangs without a terminal. Its close/host stop publishes the
 fence before runtime teardown. A suppressed observation is never revived and a
 started delivery is not retracted. Closing stops the runtime, drains admissions
 and accepted mutations, proves accepted inputs settled, then drains started reports;

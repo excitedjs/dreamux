@@ -123,6 +123,7 @@ export class StallWatchdog {
         }
         return {
           headSeq: epoch.headSeq,
+          stateVersion: epoch.stateVersion,
           alert: formatStallAlert(epoch.state, verified),
         };
       });
@@ -143,6 +144,7 @@ export class StallWatchdog {
           this.host.isLeaderBusy() ||
           !epoch.state.active ||
           epoch.headSeq !== planned.headSeq ||
+          epoch.stateVersion !== planned.stateVersion ||
           hasBusyActiveMember(epoch.state, freshByConcrete)
         ) {
           return null;
@@ -156,14 +158,7 @@ export class StallWatchdog {
             return null;
           }
         }
-        const channel =
-          getOwn(epoch.state.channels, planned.alert.channel)?.archived ===
-          false
-            ? planned.alert.channel
-            : DEFAULT_CHANNEL;
-        return channel === planned.alert.channel
-          ? planned.alert
-          : { ...planned.alert, channel };
+        return planned.alert;
       });
     } catch (error) {
       this.log.warn({ err: String(error) }, 'swarm stall watchdog tick failed');

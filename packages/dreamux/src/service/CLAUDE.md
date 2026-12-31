@@ -287,13 +287,14 @@ the Team.
   alongside `worktree/`/`mcp/`/`dispatcher-core-events/` — it is the same
   neutral kernel those directories read, not a tier ranked ahead of or behind
   them. The service tier (`runtime-generation.ts`, `launch-refresh.ts`,
-  `turn.ts`, `admission.ts`, `submission.ts`, `channel-submission.ts`,
-  `completion-renderer.ts`, `completion-reporter.ts`, `factory.ts`,
-  `service.ts`, `service-types.ts`) is `AgentService` — named
+  `display-stream.ts`, `turn.ts`, `admission.ts`, `submission.ts`,
+  `channel-submission.ts`, `completion-renderer.ts`, `completion-reporter.ts`,
+  `factory.ts`, `service.ts`, `service-types.ts`) is `AgentService` — named
   for the entity rather than for `TeammateCollection`, because the same class
   also serves as the dispatcher agent and a Team's leader. It owns one
   identity, its process-local Workflow lock, its runtime, session-preserving
-  launch refresh (`LaunchRefreshGate`), its canonical Turn objects, outgoing
+  launch refresh (`LaunchRefreshGate`), its display stream
+  (`AgentDisplayStream`), its canonical Turn objects, outgoing
   report tracking (`AgentCompletionReporter`), terminal outcome/delivery
   convergence, and idempotent logical
   close; its retirement broadcast is `readonly closed: Promise<TeammateClosedFact>`,
