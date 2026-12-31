@@ -664,7 +664,9 @@ pass ephemerally on `session.create` and `session.resume` without mutating
 [unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3); older
 daemons fail loudly). Private reasoning is never forwarded as progress or final
 response text; only COMPLETED `model/message` assistant messages become
-`assistant.message` activities with monotonic `unagent-msg-*` ids, while
+`assistant.message` activities with per-instance `unagent-<instance>-msg-*` ids
+(and fallback `unagent-<instance>-compact-*` ids for compactions without a
+native `turnId`), while
 cumulative `session.delta` chunks are intentionally ignored to avoid card
 flooding.
 Turns settle strictly on `turn/completed`; a `user`/unlabeled trigger is sent

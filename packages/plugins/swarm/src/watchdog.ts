@@ -28,22 +28,17 @@ export type WatchdogCoreMember = Pick<
 export interface StallWatchdogHost {
   isLeaderBusy(): boolean;
   /**
-   * Inspect the current epoch under the store lock without copying state or
-   * board arrays. Quiet/already-alerted ticks short-circuit in O(1) with zero
-   * disk reads before querying Core member status.
+   * Run a read-only epoch inspection under the store lock without copying
+   * state or board arrays. Never invokes Core APIs while holding the lock.
    */
-  hasCandidate(
-    now: number,
-    evaluate: (epoch: WatchdogEpochView) => Promise<boolean>,
-  ): Promise<boolean>;
+  readEpoch<T>(fn: (epoch: WatchdogEpochView) => Promise<T> | T): Promise<T>;
   listCoreMembers(): Promise<readonly WatchdogCoreMember[]>;
   /**
-   * Evaluate against authoritative store state and atomically append the
-   * `[stall]` board entry inside a single store lock; emit and deliver
-   * doorbells outside the lock.
+   * Synchronous O(1) re-check and atomic `[stall]` append inside a single
+   * store lock; emits `board.posted` and delivers doorbells outside the lock.
    */
   commitStallAlert(
-    evaluate: (epoch: WatchdogEpochView) => Promise<StallWatchdogAlert | null>,
+    evaluate: (epoch: WatchdogEpochView) => StallWatchdogAlert | null,
   ): Promise<boolean>;
 }
 
@@ -93,25 +88,27 @@ export class StallWatchdog {
     this.running = true;
     try {
       if (this.host.isLeaderBusy()) return false;
-      const mayStall = await this.host.hasCandidate(
-        now,
-        async (epoch) =>
-          (await evaluateStallCandidate(
-            epoch,
-            now,
-            this.config.stallIdleThresholdMs,
-            this.config.stallCooldownMs,
-            null,
-          )) !== null,
+
+      // 1. O(1) zero-disk pre-check under store lock: short-circuits quiet,
+      // dormant, cooldown, and exhausted rounds before touching Core or disk.
+      const mayStall = await this.host.readEpoch((epoch) =>
+        mayHaveStallCandidate(
+          epoch,
+          now,
+          this.config.stallIdleThresholdMs,
+          this.config.stallCooldownMs,
+        ),
       );
       if (!mayStall || this.stopped || this.host.isLeaderBusy()) return false;
 
+      // 2. Snapshot Core member liveness/busyness strictly outside store lock.
       const coreMembers = await this.host.listCoreMembers();
       if (this.stopped || this.host.isLeaderBusy()) return false;
-
       const coreByConcrete = new Map(coreMembers.map((m) => [m.name, m]));
 
-      return await this.host.commitStallAlert(async (epoch) => {
+      // 3. Plan candidate under store lock (single streaming pass on pre-alert
+      // tick; O(1) zero-disk on escalation) and capture `headSeq`.
+      const planned = await this.host.readEpoch(async (epoch) => {
         if (this.stopped || this.host.isLeaderBusy()) return null;
         if (hasBusyActiveMember(epoch.state, coreByConcrete)) return null;
         const verified = await evaluateStallCandidate(
@@ -124,15 +121,49 @@ export class StallWatchdog {
         if (verified === null || this.stopped || this.host.isLeaderBusy()) {
           return null;
         }
-        const { seq, channel } = verified.trigger;
         return {
-          targetAlias: verified.targetAlias,
-          channel:
-            getOwn(epoch.state.channels, channel)?.archived === false
-              ? channel
-              : DEFAULT_CHANNEL,
-          text: `[stall] @${verified.targetAlias} ${verified.reason} (#${seq} in #${channel}) while all members are idle. Call read_board(since=${seq - 1}, channel="${channel}") to review the context, assign the next step, or post [done] in #main.`,
+          headSeq: epoch.headSeq,
+          alert: formatStallAlert(epoch.state, verified),
         };
+      });
+      if (planned === null || this.stopped || this.host.isLeaderBusy()) {
+        return false;
+      }
+
+      // 4. Refresh Core worker busyness/liveness strictly outside store lock
+      // so a worker woken while async streaming ran aborts the stale alert.
+      const freshMembers = await this.host.listCoreMembers();
+      if (this.stopped || this.host.isLeaderBusy()) return false;
+      const freshByConcrete = new Map(freshMembers.map((m) => [m.name, m]));
+
+      // 5. Synchronous O(1) guard + append inside store lock.
+      return await this.host.commitStallAlert((epoch) => {
+        if (
+          this.stopped ||
+          this.host.isLeaderBusy() ||
+          !epoch.state.active ||
+          epoch.headSeq !== planned.headSeq ||
+          hasBusyActiveMember(epoch.state, freshByConcrete)
+        ) {
+          return null;
+        }
+        if (planned.alert.targetAlias !== COORDINATOR_ALIAS) {
+          const member = getOwn(epoch.state.members, planned.alert.targetAlias);
+          if (
+            member === undefined ||
+            !isActiveWatchdogMember(member, freshByConcrete)
+          ) {
+            return null;
+          }
+        }
+        const channel =
+          getOwn(epoch.state.channels, planned.alert.channel)?.archived ===
+          false
+            ? planned.alert.channel
+            : DEFAULT_CHANNEL;
+        return channel === planned.alert.channel
+          ? planned.alert
+          : { ...planned.alert, channel };
       });
     } catch (error) {
       this.log.warn({ err: String(error) }, 'swarm stall watchdog tick failed');
@@ -147,6 +178,39 @@ interface StallCandidate {
   readonly targetAlias: string;
   readonly trigger: SwarmBoardEntry;
   readonly reason: string;
+}
+
+function formatStallAlert(
+  state: SwarmStateFile,
+  verified: StallCandidate,
+): StallWatchdogAlert {
+  const { seq, channel } = verified.trigger;
+  return {
+    targetAlias: verified.targetAlias,
+    channel:
+      getOwn(state.channels, channel)?.archived === false
+        ? channel
+        : DEFAULT_CHANNEL,
+    text: `[stall] @${verified.targetAlias} ${verified.reason} (#${seq} in #${channel}) while all members are idle. Call read_board(since=${seq - 1}, channel="${channel}") to review the context, assign the next step, or post [done] in #main.`,
+  };
+}
+
+function mayHaveStallCandidate(
+  epoch: WatchdogEpochView,
+  now: number,
+  idleThresholdMs: number,
+  cooldownMs: number,
+): boolean {
+  const { state, lastRealPost, stallsAfterLastReal } = epoch;
+  if (!state.active || lastRealPost === null) return false;
+  if (now - lastRealPost.ts < idleThresholdMs) return false;
+  const firstStall = stallsAfterLastReal[0];
+  if (firstStall === undefined) return true;
+  return (
+    stallsAfterLastReal.length === 1 &&
+    !firstStall.mentions.includes(COORDINATOR_ALIAS) &&
+    now - firstStall.ts >= cooldownMs
+  );
 }
 
 function isActiveWatchdogMember(

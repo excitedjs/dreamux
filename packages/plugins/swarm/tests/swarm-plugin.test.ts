@@ -86,6 +86,7 @@ function boardEpoch(
   }
   return {
     state,
+    headSeq: board.at(-1)?.seq ?? 0,
     lastDoneSeq,
     lastRealPost,
     stallsAfterLastReal,
@@ -439,8 +440,7 @@ describe('StallWatchdog', () => {
           stallCooldownMs: 20_000,
         },
         {
-          hasCandidate: async (_now, evaluate) =>
-            evaluate(boardEpoch(state, board)),
+          readEpoch: async (fn) => fn(boardEpoch(state, board)),
           isLeaderBusy: () => leaderBusy,
           listCoreMembers: async (): Promise<WatchdogCoreMember[]> =>
             ['swarm-w1', 'swarm-w2'].map((name) => ({
@@ -643,8 +643,7 @@ describe('StallWatchdog', () => {
         stallCooldownMs: 10_000,
       },
       {
-        hasCandidate: async (_now, evaluate) =>
-          evaluate(boardEpoch(state, board)),
+        readEpoch: async (fn) => fn(boardEpoch(state, board)),
         isLeaderBusy: () => false,
         listCoreMembers: async () => [
           { name: 'swarm-retired-1', busy: false, status: 'running' },
@@ -694,8 +693,7 @@ describe('StallWatchdog', () => {
     let now = 100;
     let busy = false;
     const host: StallWatchdogHost = {
-      hasCandidate: async (_now, evaluate) =>
-        evaluate(boardEpoch(state, board)),
+      readEpoch: async (fn) => fn(boardEpoch(state, board)),
       isLeaderBusy: () => false,
       listCoreMembers: async () => [
         { name: 'swarm-worker1', busy, status: 'running' },
@@ -770,8 +768,7 @@ describe('StallWatchdog', () => {
       const watchdog = new StallWatchdog(
         DEFAULT_SWARM_CONFIG,
         {
-          hasCandidate: async (_now, evaluate) =>
-            evaluate(boardEpoch(state, board)),
+          readEpoch: async (fn) => fn(boardEpoch(state, board)),
           isLeaderBusy: () => false,
           listCoreMembers: async () => [],
           commitStallAlert,
@@ -846,8 +843,7 @@ describe('StallWatchdog', () => {
       const watchdog = new StallWatchdog(
         { ...DEFAULT_SWARM_CONFIG, stallIdleThresholdMs: 5_000 },
         {
-          hasCandidate: async (_now, evaluate) =>
-            evaluate(boardEpoch(state, board)),
+          readEpoch: async (fn) => fn(boardEpoch(state, board)),
           isLeaderBusy: () => false,
           listCoreMembers: async () => [
             { name: 'swarm-engineer-1', busy: false, status: 'running' },
@@ -917,8 +913,7 @@ describe('StallWatchdog', () => {
         stallCooldownMs: 10_000,
       },
       {
-        hasCandidate: async (_now, evaluate) =>
-          evaluate(boardEpoch(state, board)),
+        readEpoch: async (fn) => fn(boardEpoch(state, board)),
         isLeaderBusy: () => false,
         listCoreMembers: async () => coreMembers,
         commitStallAlert: async (evaluate) => {
@@ -2103,8 +2098,7 @@ describe('Swarm refactor regression suite', () => {
       { ...DEFAULT_SWARM_CONFIG, stallIdleThresholdMs: 1_000 },
       {
         isLeaderBusy: () => false,
-        hasCandidate: async (_now, evaluate) =>
-          evaluate(boardEpoch(state, board)),
+        readEpoch: async (fn) => fn(boardEpoch(state, board)),
         listCoreMembers: async () => [],
         commitStallAlert: async (evaluate) => {
           const alert = await evaluate(boardEpoch(state, board));
@@ -3163,18 +3157,24 @@ describe('Swarm refactor regression suite', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('aborts commitWatchdogStallAlert without appending or emitting when stopped during async evaluate', async () => {
-    // 1. Direct commitWatchdogStallAlert gate: stop flips while evaluate() is suspended.
+  it('aborts commitWatchdogStallAlert without appending or emitting when stopped while queued or during async planning', async () => {
+    // 1. Direct commitWatchdogStallAlert gate: stop flips while commit waits for store lock.
     const { swarm, emit } = await createSwarm();
     const lifecycle = { stopped: false };
-    let enteredEvaluate!: () => void;
-    const evaluateStarted = new Promise<void>((resolve) => {
-      enteredEvaluate = resolve;
+    let holdEntered!: () => void;
+    const lockHeld = new Promise<void>((resolve) => {
+      holdEntered = resolve;
     });
-    let releaseEvaluate!: () => void;
-    const evaluateGate = new Promise<void>((resolve) => {
-      releaseEvaluate = resolve;
+    let releaseLock!: () => void;
+    const lockGate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
     });
+
+    const holder = swarm.store.withLock(async () => {
+      holdEntered();
+      await lockGate;
+    });
+    await lockHeld;
 
     const directCommit = commitWatchdogStallAlert(
       {
@@ -3209,48 +3209,44 @@ describe('Swarm refactor regression suite', () => {
         lifecycle,
         emit,
       },
-      async () => {
-        enteredEvaluate();
-        await evaluateGate;
-        return {
-          targetAlias: 'coordinator',
-          channel: 'main',
-          text: '[stall] @coordinator should not commit after stop',
-        };
-      },
+      () => ({
+        targetAlias: 'coordinator',
+        channel: 'main',
+        text: '[stall] @coordinator should not commit after stop',
+      }),
     );
 
-    await evaluateStarted;
     lifecycle.stopped = true;
-    releaseEvaluate();
+    releaseLock();
+    await holder;
 
     expect(await directCommit).toBe(false);
     expect(swarm.store.latestSeq()).toBe(0);
     expect(emit).not.toHaveBeenCalled();
 
-    // 2. End-to-end TeamSwarm.watchdog.tick: swarm.stop() fires while commitStallAlert streams board entries.
+    // 2. End-to-end TeamSwarm.watchdog.tick: swarm.stop() fires while planning streams board entries.
     await swarm.postMessage(coordinator, { text: 'Initial quiet post' });
     emit.mockClear();
     const seqBefore = swarm.store.latestSeq();
     const realForEach = swarm.store.forEachEntryAfter.bind(swarm.store);
     let streamCalls = 0;
-    let enteredCommitStream!: () => void;
-    const commitStreamStarted = new Promise<void>((resolve) => {
-      enteredCommitStream = resolve;
+    let enteredPlanStream!: () => void;
+    const planStreamStarted = new Promise<void>((resolve) => {
+      enteredPlanStream = resolve;
     });
-    let releaseCommitStream!: () => void;
-    const commitStreamGate = new Promise<void>((resolve) => {
-      releaseCommitStream = resolve;
+    let releasePlanStream!: () => void;
+    const planStreamGate = new Promise<void>((resolve) => {
+      releasePlanStream = resolve;
     });
 
     const spy = vi
       .spyOn(swarm.store, 'forEachEntryAfter')
       .mockImplementation(async (afterSeq, visitor) => {
         streamCalls += 1;
-        // Call 1 is hasCandidate; call 2 is commitStallAlert's evaluate.
-        if (streamCalls === 2) {
-          enteredCommitStream();
-          await commitStreamGate;
+        // Single planning stream pass (O(1) pre-check does not stream).
+        if (streamCalls === 1) {
+          enteredPlanStream();
+          await planStreamGate;
         }
         return realForEach(afterSeq, visitor);
       });
@@ -3259,15 +3255,158 @@ describe('Swarm refactor regression suite', () => {
       const tickPromise = swarm.watchdog.tick(
         Date.now() + DEFAULT_SWARM_CONFIG.stallIdleThresholdMs + 1_000,
       );
-      await commitStreamStarted;
+      await planStreamStarted;
       swarm.stop();
-      releaseCommitStream();
+      releasePlanStream();
 
       expect(await tickPromise).toBe(false);
+      expect(streamCalls).toBe(1);
       expect(swarm.store.latestSeq()).toBe(seqBefore);
       expect(emit).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it('refreshes worker busyness outside store lock after async evaluation and aborts stall alert when a worker wakes mid-scan', async () => {
+    let workerBusy = false;
+    let insideStoreLock = false;
+    const listCallsInsideLock: boolean[] = [];
+    const emit = vi.fn();
+    const swarm = new TeamSwarm({
+      dispatcherId: 'd1',
+      team: {
+        id: 'team-wd-busy-race',
+        name: 'team-wd-busy-race',
+        workspace: '/repo',
+        closed: new Promise(() => {}),
+        leaderBusy: () => false,
+        submitLeader: async () => ({ status: 'submitted' }),
+        hooks: {} as Team['hooks'],
+        members: {
+          list: async () => {
+            listCallsInsideLock.push(insideStoreLock);
+            return [
+              {
+                name: 'swarm-worker-c',
+                status: 'running',
+                runtimeStatus: 'ready',
+                busy: workerBusy,
+                agentRuntime: 'm1',
+                intent: 'Worker',
+                workspacePath: '/repo',
+                branch: null,
+              },
+            ];
+          },
+          runtimes: async () => [{ id: 'm1' }],
+          spawn: async (input) => {
+            const concrete = 'swarm-worker-c';
+            await input.onCreated?.(concrete);
+            const draft: TeammateLaunchDraft = {
+              instructions: [],
+              skillSources: [],
+              mcpServers: [],
+              suppressDefaultMemberChannel: false,
+            };
+            await swarm.handleTeammateTools(draft, concrete);
+            draft.onAccepted?.();
+            return {
+              status: 'submitted',
+              member: {
+                name: concrete,
+                status: 'running',
+                runtimeStatus: 'ready',
+                busy: false,
+                agentRuntime: 'm1',
+                intent: input.intent,
+                workspacePath: '/repo',
+                branch: null,
+              },
+            };
+          },
+          send: async () => ({ status: 'submitted' }),
+          close: async () => ({
+            worktree: {
+              path: '/repo',
+              branch: null,
+              cleanupState: 'not-managed',
+            },
+          }),
+        },
+      },
+      stateDir: dir,
+      skillsDir: dir,
+      config: {
+        stallCheckIntervalMs: 1_000,
+        stallIdleThresholdMs: 5_000,
+        stallCooldownMs: 10_000,
+      },
+      logger: silentLog,
+      emit,
+    });
+    await swarm.handleLeaderInput({
+      origin: 'channel',
+      text: 'swarm it',
+      refreshLaunch: false,
+    });
+    await swarm.addWorkers(coordinator, {
+      name: 'worker',
+      brief: 'Handle task',
+      agentRuntime: 'm1',
+    });
+    await swarm.postMessage(coordinator, { text: '@worker follow up' });
+    emit.mockClear();
+    listCallsInsideLock.length = 0;
+    const seqBefore = swarm.store.latestSeq();
+
+    const realWithLock = swarm.store.withLock.bind(swarm.store);
+    const lockSpy = vi
+      .spyOn(swarm.store, 'withLock')
+      .mockImplementation(async (fn) =>
+        realWithLock(async () => {
+          insideStoreLock = true;
+          try {
+            return await fn();
+          } finally {
+            insideStoreLock = false;
+          }
+        }),
+      );
+
+    const realForEach = swarm.store.forEachEntryAfter.bind(swarm.store);
+    let enteredStream!: () => void;
+    const streamStarted = new Promise<void>((resolve) => {
+      enteredStream = resolve;
+    });
+    let releaseStream!: () => void;
+    const streamGate = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+    const streamSpy = vi
+      .spyOn(swarm.store, 'forEachEntryAfter')
+      .mockImplementation(async (afterSeq, visitor) => {
+        enteredStream();
+        await streamGate;
+        return realForEach(afterSeq, visitor);
+      });
+
+    try {
+      const tickPromise = swarm.watchdog.tick(Date.now() + 20_000);
+      await streamStarted;
+      // Ordinary worker wakes up and starts working while async planning is paused.
+      workerBusy = true;
+      releaseStream();
+
+      expect(await tickPromise).toBe(false);
+      expect(swarm.store.latestSeq()).toBe(seqBefore);
+      expect(emit).not.toHaveBeenCalled();
+      // Both initial snapshot and post-plan refresh ran strictly OUTSIDE store.withLock.
+      expect(listCallsInsideLock).toEqual([false, false]);
+    } finally {
+      streamSpy.mockRestore();
+      lockSpy.mockRestore();
+      swarm.stop();
     }
   });
 });

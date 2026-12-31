@@ -248,10 +248,16 @@ export class SwarmStore {
 
   /** Zero-copy O(1) watchdog epoch snapshot backed by streaming cold iteration. */
   currentWatchdogEpoch(): WatchdogEpochView {
-    const { lastDoneSeq, lastRealPost, stallsAfterLastReal, lastPostByAuthor } =
-      this.index;
+    const {
+      headSeq,
+      lastDoneSeq,
+      lastRealPost,
+      stallsAfterLastReal,
+      lastPostByAuthor,
+    } = this.index;
     return {
       state: this.state,
+      headSeq,
       lastDoneSeq,
       lastRealPost,
       stallsAfterLastReal,

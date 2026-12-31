@@ -377,7 +377,7 @@ export class AgentService {
         launchRefresh,
         isActive: () => this.owesCompletion(),
         beginStart: () => this.ensureRuntimeStarted(true),
-        onCancelByInterrupt: onHandedOff,
+        onAbortWait: onHandedOff,
       });
     } catch (error) {
       if (
@@ -519,19 +519,23 @@ export class AgentService {
 
   private projectFailedEnd(reason: string): void {
     // Every card is this entity's, one at a time, and this end closes the one
-    // that is open unless more announced work is already queued behind it.
-    // `unsettled_turn` says which shape follows: a non-`submitted` admission
-    // never retains a turn of its own, so `true` means work was already running
-    // and will open a further card for the rest of itself.
+    // that is open unless more announced work or another unsettled turn /
+    // admission is already in flight behind it.
+    const unsettledTurn = this.turns.hasUnsettled();
     this.deps.log.warn(
       {
         teammate: this.name,
-        unsettled_turn: this.turns.hasUnsettled(),
+        unsettled_turn: unsettledTurn,
         reason,
       },
       'ending the agent display as failed for an input no runtime accepted',
     );
-    this.projectTurnEnd('failed', reason);
+    this.projectTurnEnd(
+      'failed',
+      reason,
+      Date.now(),
+      this.hasAnnouncedQueuedWork() || unsettledTurn,
+    );
   }
 
   private projectInterruptedEnd(): void {
@@ -548,11 +552,12 @@ export class AgentService {
     status: 'completed' | 'failed' | 'interrupted',
     reason: string | null,
     occurredAt = Date.now(),
+    continues = this.hasAnnouncedQueuedWork(),
   ): void {
     this.deps.conversationProjection.projectActivity(
       this.projectedAgent(),
       { kind: 'turn.ended', occurredAt, status, reason },
-      this.hasAnnouncedQueuedWork() ? { continues: true } : undefined,
+      continues ? { continues: true } : undefined,
     );
   }
 

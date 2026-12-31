@@ -1228,7 +1228,10 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
       (gen1ReasoningStart!.content as Record<string, unknown>)['messageId'],
     );
 
-    // Generation 2 emits its own process-local unique native ids on the same continued card.
+    // Generation 2 emits its own process-local unique native ids on the same
+    // continued card: synthetic live ids (`pi-*`, `unagent-*`, `acp-*`) are
+    // instance-scoped per `NativeActivity.id`, while native `toolCallId`
+    // cross-generation uniqueness is guaranteed by upstream runtime/model protocols.
     seam.handle(
       reasoning(LEADER, 'pi-gen2-msg-1', 0, 'gen2 thought', 'completed'),
     );

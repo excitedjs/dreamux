@@ -408,16 +408,17 @@ deep-frozen `board.posted`, `member.updated`, and `plan.updated` snapshots:
   `index`) with bounded in-memory board caching (512 entries), streaming cold
   `board.jsonl` load (`FileHandle.read` chunked `0x0a` scanning with `O(1)`
   in-place `appendFile('\n')` / `truncate` EOF repair), early-stopping async
-  `forEachBoardEntry` cold reads, `WatchdogEpochView` `O(1)`
-  `stallsAfterLastReal` short-circuit plus single-pass streaming pre-alert
-  evaluation (with zero new persisted `v1` schema fields), unified
-  `publishBoardEntry` guaranteeing post-append `board.posted` emission and
-  doorbell delivery across `post_message` and watchdog even if `saveState()`
-  fails (with `commitWatchdogStallAlert` and `StallWatchdog.tick` re-checking
-  `stopped` / `isLeaderBusy()` after `await evaluate(...)` before
-  `appendBoard(...)`), prototype-safe `Object.hasOwn` lookups, partial-success unexpected
-  error logging in `roster.ts`, and `SwarmDomainError` separation so unexpected
-  IO/runtime errors propagate to Core's MCP error log.
+  `forEachBoardEntry` cold reads, `WatchdogEpochView` 5-step stall check
+  (`O(1)` zero-disk pre-check → `listCoreMembers()` → single streaming
+  `evaluateStallCandidate` pass returning `{ headSeq, alert }` → refresh
+  `listCoreMembers()` outside `store.withLock` → synchronous `O(1)` `headSeq`,
+  busyness, liveness, and archive re-check + append inside `withLock`, with
+  zero new persisted `v1` schema fields), unified `publishBoardEntry`
+  guaranteeing post-append `board.posted` emission and doorbell delivery across
+  `post_message` and watchdog even if `saveState()` fails, prototype-safe
+  `Object.hasOwn` lookups, partial-success unexpected error logging in
+  `roster.ts`, and `SwarmDomainError` separation so unexpected IO/runtime
+  errors propagate to Core's MCP error log.
 
 ## Feishu As A Plugin
 

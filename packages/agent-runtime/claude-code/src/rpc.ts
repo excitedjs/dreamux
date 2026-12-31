@@ -74,12 +74,20 @@ export class ClaudeCodeStreamRpc {
    * ended the work is read from the result itself.
    */
   private interruptRequested = false;
+  /** Monotonic counter incremented whenever a native interrupted `result` arrives. */
+  private interruptedResultSeq = 0;
 
   constructor(
     private readonly stdin: Writable,
     private readonly options: ClaudeCodeStreamRpcOptions,
   ) {
     this.control = new ClaudeCodeControlRpc(stdin, options);
+  }
+
+  private hasActiveWork(): boolean {
+    return (
+      this.requests.size > 0 || this.consumed.size > 0 || this.nativeTurnActive
+    );
   }
 
   submit(
@@ -190,14 +198,26 @@ export class ClaudeCodeStreamRpc {
    *
    * Whatever it is doing, not only what this host asked for: a resident session
    * runs turns of its own, and a `/stop` that skipped those would leave the
-   * conversation watching work it cannot stop. Answers false only when there is
-   * no session left to ask.
+   * conversation watching work it cannot stop. Claude Code answers an interrupt
+   * control request with `success` even on an empty pipeline (emitting no
+   * `result` or `turn.ended`), so a no-op ACK when no host request, consumed
+   * turn, or main-session native turn activity existed before or during the ask
+   * resolves `false` (`idle`) instead of claiming a turn was interrupted.
    */
   async interrupt(reason: string): Promise<boolean> {
     if (this.closed) return false;
+    const hadWorkBefore = this.hasActiveWork();
+    const beforeInterruptedSeq = this.interruptedResultSeq;
     this.interruptRequested = true;
     try {
-      return await this.control.requestInterrupt(reason);
+      const acked = await this.control.requestInterrupt(reason);
+      if (!acked) return false;
+      const interrupted =
+        hadWorkBefore ||
+        this.hasActiveWork() ||
+        this.interruptedResultSeq !== beforeInterruptedSeq;
+      if (!interrupted) this.interruptRequested = false;
+      return interrupted;
     } catch (error) {
       this.interruptRequested = false;
       throw error;
@@ -255,11 +275,7 @@ export class ClaudeCodeStreamRpc {
             // any native turn and no other request, consumed turn, or active
             // native background turn remains to produce a `result`, end the
             // open display card as failed.
-            if (
-              this.requests.size === 0 &&
-              this.consumed.size === 0 &&
-              !this.nativeTurnActive
-            ) {
+            if (!this.hasActiveWork()) {
               this.options.onProtocolEvent?.({
                 kind: 'command_failed',
                 reason: error.message,
@@ -296,6 +312,7 @@ export class ClaudeCodeStreamRpc {
         const interrupted = INTERRUPT_TERMINAL_REASONS.has(
           line.outcome.terminalReason ?? '',
         );
+        if (interrupted) this.interruptedResultSeq += 1;
         // Our own ask is answered by the first result after it, whatever that
         // result turned out to be. The receipt normally comes back on the
         // control channel first; this covers a session that never answers it.

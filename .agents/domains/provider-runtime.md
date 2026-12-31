@@ -717,8 +717,15 @@ Each provider maps the neutral call to its own protocol:
   The `control_response` is a receipt, not an outcome. It reports that the
   request was accepted and, under `interrupt_receipt_v1`, snapshots what was
   pending; it arrives before the interrupted turn's result and says nothing
-  about whether anything stopped. The outcome the caller is told comes from that
-  receipt, so a turn that finishes in the gap is still reported `interrupted`.
+  about whether anything stopped. When the resident session has active work
+  (a host request, a consumed turn, main-session `nativeTurnActive` background
+  activity, or an interrupted `result` observed during the ask), the receipt
+  still reports `interrupted`, so a turn that finishes in the gap is reported
+  `interrupted`. When the resident pipeline is completely idle (`!hasActiveWork()`
+  before and during the ask and no interrupted `result` arrives), a no-op
+  `control_response(success)` clears `interruptRequested` and maps to
+  `{ status: 'idle' }` so Core's idle launch-refresh cancellation fallback can
+  close an open turn surface cleanly.
 
   The CLI also writes `[Request interrupted by user]` itself, as a text block
   on a `user` envelope. Those blocks are not displayed, so the provider reports

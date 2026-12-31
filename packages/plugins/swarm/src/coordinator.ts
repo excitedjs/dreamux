@@ -103,9 +103,9 @@ export class TeamSwarm {
       deps.config,
       {
         isLeaderBusy: () => this.deps.team.leaderBusy(),
-        hasCandidate: (_now, evaluate) =>
-          this.store.withLock(() =>
-            evaluate(this.store.currentWatchdogEpoch()),
+        readEpoch: (fn) =>
+          this.store.withLock(async () =>
+            fn(this.store.currentWatchdogEpoch()),
           ),
         listCoreMembers: () => this.deps.team.members.list(),
         commitStallAlert: (evaluate) =>

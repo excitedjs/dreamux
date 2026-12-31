@@ -462,12 +462,16 @@ phase and host release at the relevant boundary. `AgentService` maintains a
 COT-unaware `announcedQueuedWork` set to keep its own `teammate.input ->
 turn.ended` event stream self-consistent: each admitted submission enters
 `announcedQueuedWork` immediately after `projectInput(input)` and leaves
-synchronously right before `submitRuntimeTurn(...)` (or synchronously on `/stop`
-via `LaunchRefreshGate.interrupt()`'s `onCancelByInterrupt` callback, or on
-settlement/failure). While `hasAnnouncedQueuedWork()` is true, both native
-`turn.ended` events (including failure reasons) and `projectFailedEnd` carry
-neutral `TeammateActivityEvent.continues = true` so display layers keep the
-open turn surface alive for the queued follow-up work. Conversely, when a
+synchronously right before `submitRuntimeTurn(...)` (or synchronously via
+`LaunchRefreshGate`'s `onAbortWait` callback in both `interrupt()` and
+`abortForStop()`, so host stop / close releases queued tokens before runtime
+teardown emits `turn.ended('interrupted')`, or on settlement/failure). Native
+`turn.ended` events (including failure reasons) and `projectInterruptedEnd`
+carry neutral `TeammateActivityEvent.continues = true` while
+`hasAnnouncedQueuedWork()` is true, and `projectFailedEnd` carries
+`continues = true` while `hasAnnouncedQueuedWork() || turns.hasUnsettled()` is
+true so overlapping post-handoff/pre-ACK admission failures preserve open
+display surfaces for sibling in-flight admissions. Conversely, when a
 submission settles as `appended` with no unsettled turn and no queued announced
 work (`!turns.hasUnsettled() && !hasAnnouncedQueuedWork()`, for example a
 runtime returning `disposition: 'handled'` after a launch refresh or on an idle

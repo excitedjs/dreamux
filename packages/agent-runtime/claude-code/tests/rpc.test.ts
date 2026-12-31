@@ -450,20 +450,29 @@ describe('supported compatibility inputs', () => {
 });
 
 describe('interrupting outstanding work', () => {
-  it('asks claude even with no request outstanding, and stops asking once closed', async () => {
+  it('asks claude even with no request outstanding, maps an idle no-op ACK to false, and stops asking once closed', async () => {
     const h = harness();
     h.init();
 
-    // A resident session runs turns this host never submitted. `/stop` reaches
-    // those too, so the ask goes out on the strength of the session alone.
-    const asked = h.rpc.interrupt('Stopped from Feishu.');
+    // Even with no host request outstanding, `/stop` still sends the control
+    // ask on a live resident session; on an empty idle pipeline, a no-op
+    // `control_response(success)` resolves false (`idle`).
+    const idleAsk = h.rpc.interrupt('Stopped from Feishu.');
     expect(h.controls).toHaveLength(1);
     h.controlOk(h.controls[0]!.request_id);
-    await expect(asked).resolves.toBe(true);
+    await expect(idleAsk).resolves.toBe(false);
+
+    // When the resident session IS running a native turn of its own (zero host
+    // submissions), the ask resolves true (`interrupted`).
+    h.assistant('working in background');
+    const backgroundAsk = h.rpc.interrupt('Stopped from Feishu.');
+    expect(h.controls).toHaveLength(2);
+    h.controlOk(h.controls[1]!.request_id);
+    await expect(backgroundAsk).resolves.toBe(true);
 
     h.rpc.stop();
     await expect(h.rpc.interrupt('Stopped from Feishu.')).resolves.toBe(false);
-    expect(h.controls).toHaveLength(1);
+    expect(h.controls).toHaveLength(2);
   });
 
   it('settles an accepted interrupt as stopped, on the artifact and not as a result', async () => {
@@ -573,6 +582,37 @@ describe('interrupting outstanding work', () => {
     h.emit(interruptArtifact('B'));
     await expect(b.settled).resolves.toEqual({ kind: 'stopped' });
     expect(h.events.map((event) => event.kind)).toContain('interrupted');
+  });
+
+  it('ignores stray subagent stream lines when deciding whether an idle control ACK interrupted a turn', async () => {
+    const h = harness();
+    h.init();
+
+    // A stray subagent stream line does not mark a main-session turn active.
+    h.emit({
+      type: 'assistant',
+      parent_tool_use_id: 'toolu_subagent',
+      message: {
+        id: 'sub-1',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'subagent tail' }],
+      },
+    });
+
+    const interrupted = h.rpc.interrupt('Stopped from Feishu.');
+    expect(h.controls).toHaveLength(1);
+    h.controlOk(h.controls[0]!.request_id);
+    await expect(interrupted).resolves.toBe(false);
+  });
+
+  it('answers true when a resident background turn starts and emits an interrupted result during the ask', async () => {
+    const h = harness();
+    h.init();
+
+    const interrupted = h.rpc.interrupt('Stopped from Feishu.');
+    expect(h.controls).toHaveLength(1);
+    h.emit(interruptArtifact('native-bg'));
+    await expect(interrupted).resolves.toBe(true);
   });
 });
 

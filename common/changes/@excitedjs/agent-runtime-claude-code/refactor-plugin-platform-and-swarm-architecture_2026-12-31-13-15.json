@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Map a no-op `interrupt` control ACK on an empty idle resident Claude Code session (`!hasActiveWork()` before/during the ask and no interrupted `result` observed) to `{ status: 'idle' }` while clearing `interruptRequested` and preserving `{ status: 'interrupted' }` for active host turns and active main-session background turns.",
+      "type": "patch",
+      "packageName": "@excitedjs/agent-runtime-claude-code"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-claude-code"
+}

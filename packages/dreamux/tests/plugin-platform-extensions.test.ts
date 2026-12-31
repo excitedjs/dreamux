@@ -1658,6 +1658,158 @@ describe('Core plugin platform extensions', () => {
     }
   });
 
+  it('releases pending refresh queued-work tokens synchronously on host stop so the runtime stop turn.ended(interrupted) is not tagged continues', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'sess-stop-continues', publishReady: true });
+    const fixture = await dispatcherFixture({ provider, channel: true });
+    fixture.host.hooks.team.tap('stop-continues', (team) => {
+      team.hooks.leaderInput.tap('arm-c', (ctx) => {
+        if (ctx.text === 'input C refresh') ctx.refreshLaunch = true;
+      });
+    });
+    await fixture.host.start();
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('stop-continues-team', 'Turn B active'),
+    );
+    const gen1 = provider.runtimes[0]!;
+    const { receivedEvents } = fixture.channel.sessions.get('fixture-channel')!;
+    const eventsBefore = receivedEvents.length;
+
+    // Queue C past projectInput into LaunchRefreshGate while B is still running.
+    const cPromise = fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'input C refresh',
+      deliverCompletionToDispatcher: false,
+    });
+    await vi.waitFor(() =>
+      expect(
+        receivedEvents
+          .slice(eventsBefore)
+          .some(
+            (e) =>
+              e.kind === 'teammate.input' && e.content === 'input C refresh',
+          ),
+      ).toBe(true),
+    );
+
+    // Model Pi's `closeForStop`: runtime.stop() synchronously emits
+    // `turn.ended(interrupted, 'runtime stopped')` before stopping submissions.
+    const originalStop = gen1.runtime.stop.bind(gen1.runtime);
+    vi.spyOn(gen1.runtime, 'stop').mockImplementationOnce(async () => {
+      gen1.context.events({
+        kind: 'turn.ended',
+        occurredAt: Date.now(),
+        status: 'interrupted',
+        reason: 'runtime stopped',
+      });
+      await originalStop();
+    });
+
+    await fixture.host.close();
+    await expect(cPromise).resolves.toEqual({ status: 'stopped' });
+
+    const ends = receivedEvents.slice(eventsBefore).flatMap((e) =>
+      e.kind === 'teammate.activity' &&
+      e.teammateName === created.leader_name &&
+      e.activity.kind === 'turn.ended'
+        ? [
+            {
+              status: e.activity.status,
+              reason: e.activity.reason,
+              continues: e.continues,
+            },
+          ]
+        : [],
+    );
+    // First terminal is the runtime's own `interrupted` WITHOUT `continues: true`,
+    // so an open card closes as interrupted rather than remaining open for C's
+    // aborted `stopped` failure to turn host shutdown into a RUN_ERROR.
+    expect(ends[0]).toEqual({
+      status: 'interrupted',
+      reason: 'runtime stopped',
+      continues: undefined,
+    });
+  });
+
+  it('tags a failed pre-ACK admission with continues: true while another overlapping admission is still in flight, then closes cleanly when the last admission fails', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ publishReady: true });
+    const fixture = await dispatcherFixture({ provider, channel: true });
+    const bEntered = deferred<void>();
+    const bRelease = deferred<void>();
+    const cEntered = deferred<void>();
+    const cRelease = deferred<void>();
+    fixture.releases.push(
+      () => bRelease.resolve(),
+      () => cRelease.resolve(),
+    );
+    await fixture.host.start();
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('overlap-fail-team', 'Initial'),
+    );
+    const gen1 = provider.runtimes[0]!;
+    gen1.submissions[0]!.complete('ready');
+
+    const { receivedEvents } = fixture.channel.sessions.get('fixture-channel')!;
+    const eventsBefore = receivedEvents.length;
+    const turnEnds = () =>
+      receivedEvents.slice(eventsBefore).flatMap((e) =>
+        e.kind === 'teammate.activity' &&
+        e.teammateName === created.leader_name &&
+        e.activity.kind === 'turn.ended'
+          ? [
+              {
+                status: e.activity.status,
+                reason: e.activity.reason,
+                continues: e.continues,
+              },
+            ]
+          : [],
+      );
+
+    let call = 0;
+    vi.spyOn(gen1.runtime, 'submit').mockImplementation(async () => {
+      call += 1;
+      if (call === 1) {
+        bEntered.resolve();
+        await bRelease.promise;
+        return { status: 'failed', error: new Error('B rejected') };
+      }
+      cEntered.resolve();
+      await cRelease.promise;
+      return { status: 'failed', error: new Error('C rejected') };
+    });
+
+    // Both B and C pass projectInput and enter runtime.submit() before either ACKs.
+    const bPromise = fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'input B',
+      deliverCompletionToDispatcher: false,
+    });
+    await bEntered.promise;
+    const cPromise = fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'input C',
+      deliverCompletionToDispatcher: false,
+    });
+    await cEntered.promise;
+
+    // B fails while C is still in flight -> continues: true keeps the card alive.
+    bRelease.resolve();
+    await expect(bPromise).resolves.toMatchObject({ status: 'failed' });
+    expect(turnEnds()).toEqual([
+      { status: 'failed', reason: 'B rejected', continues: true },
+    ]);
+
+    // C then fails with nothing else queued or unsettled -> closes without continues.
+    cRelease.resolve();
+    await expect(cPromise).resolves.toMatchObject({ status: 'failed' });
+    expect(turnEnds()).toEqual([
+      { status: 'failed', reason: 'B rejected', continues: true },
+      { status: 'failed', reason: 'C rejected', continues: undefined },
+    ]);
+  });
+
   it('delivers a concurrent member completion to Gen 2 instead of dropping it during launch refresh', async () => {
     const provider = new ControlledRuntimeProvider();
     const stopBarrier = deferred<void>();

@@ -152,9 +152,10 @@ export class FeishuCotAdapter {
    * One subscription, demultiplexed here.
    *
    * Two facts carry the whole conversation, split by producer: Core says what
-   * it admitted, and the runtime says what it did. The input echoes the
-   * caller-owned id, so a body this session itself submitted is recognized and
-   * hidden once rather than shown twice; it does not move the anchor.
+   * it admitted, and the runtime says what it did. When an input echoes a
+   * pending inbound `(sourceId, recipient)` registered by this session,
+   * claiming it moves the recipient onto that inbound anchor, opens its
+   * receipt card, and suppresses echoing the already-visible user body.
    */
   handle(event: ChannelCoreEvent): void {
     this.guardLive(

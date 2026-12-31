@@ -173,17 +173,17 @@ export async function postSwarmMessage(
  */
 export async function commitWatchdogStallAlert(
   deps: SwarmBoardDeps,
-  evaluate: (epoch: WatchdogEpochView) => Promise<{
+  evaluate: (epoch: WatchdogEpochView) => {
     readonly targetAlias: string;
     readonly channel: string;
     readonly text: string;
-  } | null>,
+  } | null,
 ): Promise<boolean> {
   if (deps.lifecycle.stopped) return false;
   const committed = await deps.store.withLock(async () => {
     if (deps.lifecycle.stopped) return null;
-    const alert = await evaluate(deps.store.currentWatchdogEpoch());
-    if (deps.lifecycle.stopped || alert === null) return null;
+    const alert = evaluate(deps.store.currentWatchdogEpoch());
+    if (alert === null) return null;
     return deps.store.appendBoard({
       from: 'watchdog',
       channel: alert.channel,

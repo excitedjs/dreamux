@@ -37,14 +37,19 @@ interface NativeActivity<K extends string> {
    * native object, not a unique activity: a tool's start and result share its
    * call id; usage and interruption share a turn id. A consumer derives row
    * identity from kind and this id, plus a tool's status or a reasoning part's
-   * native position where applicable.
+   * native position where applicable. Native protocol ids (including
+   * `tool.call` ids from upstream model/runtime APIs) are expected to remain
+   * unique across runtime generations within the same live session.
    *
-   * When a runtime's live protocol structurally omits native message ids on
-   * streamed `assistant.message` or `assistant.reasoning` chunks (as opposed to
-   * an individual envelope missing a field that protocol normally supplies),
-   * the provider may allocate a monotonic process-local live display block id
-   * solely to group increments on the live surface; such display ids are never
-   * persisted and never used by {@link AgentRuntimeProvider.readRecentActivity}.
+   * When a runtime's live protocol structurally omits native ids on streamed
+   * `assistant.message`, `assistant.reasoning`, `token.usage`,
+   * `turn.interrupted`, or `context.compacted` events (as opposed to an
+   * individual envelope missing a field that protocol normally supplies), the
+   * provider may allocate a monotonic live display id solely to group
+   * increments on the live surface. Such synthetic ids must be process-local
+   * unique across runtime instances (so runtime recycling never collides on a
+   * continuing display), are never persisted, and are never used by
+   * {@link AgentRuntimeProvider.readRecentActivity}.
    */
   readonly id: string;
 }
