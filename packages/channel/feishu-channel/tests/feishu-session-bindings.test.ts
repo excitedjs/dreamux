@@ -167,6 +167,22 @@ async function harness(
       if (command === 'team.create' && createTeam !== undefined)
         return asPortResult(await createTeam());
       if (command === 'team.submit' || command === 'dispatcher.submit') {
+        const obj = (payload ?? {}) as Record<string, unknown>;
+        const teamName =
+          command === 'team.submit' ? String(obj['team_name']) : null;
+        cot.handle({
+          schemaVersion: 1,
+          kind: 'teammate.input',
+          occurredAt: Date.now(),
+          teammateName: teamName === null ? 'dispatcher' : `${teamName}-leader`,
+          role: teamName === null ? 'dispatcher' : 'team_leader',
+          teamName,
+          source: 'feishu',
+          sourceId:
+            typeof obj['source_id'] === 'string' ? obj['source_id'] : null,
+          content: String(obj['text'] ?? ''),
+          notice: null,
+        });
         return { status: 'submitted', turn_id: 'turn-1' };
       }
       if (command !== 'team.status')

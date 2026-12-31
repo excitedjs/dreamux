@@ -750,4 +750,47 @@ describe('AcpActivity', () => {
       reason: 'rpc rejected',
     });
   });
+
+  it('allocates strictly disjoint fallback reasoning and message IDs across separate AcpActivity instances', () => {
+    const runInstance = () => {
+      const events: AgentRuntimeEvent[] = [];
+      const activity = new AcpActivity((event) => events.push(event));
+      activity.update(
+        notify({
+          sessionUpdate: 'agent_thought_chunk',
+          content: { type: 'text', text: 'thinking' },
+        }),
+      );
+      activity.update(
+        notify({
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'answer' },
+        }),
+      );
+      activity.finishMessages();
+      return events;
+    };
+
+    const first = runInstance();
+    const second = runInstance();
+    const reasoningId = (events: readonly AgentRuntimeEvent[]): string => {
+      const found = events.find((e) => e.kind === 'assistant.reasoning');
+      if (found?.kind !== 'assistant.reasoning')
+        throw new Error('missing reasoning');
+      return found.id;
+    };
+    const messageId = (events: readonly AgentRuntimeEvent[]): string => {
+      const found = events.find((e) => e.kind === 'assistant.message');
+      if (found?.kind !== 'assistant.message')
+        throw new Error('missing message');
+      return found.id;
+    };
+
+    expect(reasoningId(first)).toMatch(/^acp-[0-9a-f]{8}-reasoning-1$/);
+    expect(messageId(first)).toMatch(/^acp-[0-9a-f]{8}-message-2$/);
+    expect(reasoningId(second)).toMatch(/^acp-[0-9a-f]{8}-reasoning-1$/);
+    expect(messageId(second)).toMatch(/^acp-[0-9a-f]{8}-message-2$/);
+    expect(reasoningId(first)).not.toBe(reasoningId(second));
+    expect(messageId(first)).not.toBe(messageId(second));
+  });
 });

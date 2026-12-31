@@ -183,7 +183,7 @@ export async function commitWatchdogStallAlert(
   const committed = await deps.store.withLock(async () => {
     if (deps.lifecycle.stopped) return null;
     const alert = await evaluate(deps.store.currentWatchdogEpoch());
-    if (alert === null) return null;
+    if (deps.lifecycle.stopped || alert === null) return null;
     return deps.store.appendBoard({
       from: 'watchdog',
       channel: alert.channel,

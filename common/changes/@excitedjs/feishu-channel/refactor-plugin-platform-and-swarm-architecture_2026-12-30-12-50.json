@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Honor `TeammateActivityEvent.continues` in `FeishuCotAdapter.finishCard`: close any open reasoning parts, render any verbose failure reason, clear `openCalls`, and advance `CotPresentation.segmentSeq` (threading `scopedSegmentId` through text, reasoning, tool-call, and usage display IDs) without detaching or closing the active COT card when Core already has queued follow-up work across runtime generations.",
+      "comment": "Move Feishu COT inbound anchor switching and receipt card opening onto the single `teammate.input(sourceId)` timeline (registering pending `{ recipientKey, anchor }` correlations before Core admission with route-release cleanup via `dropForTarget` and removing `inbound.retire()`, so refused, closed, or duplicate submissions never open ghost cards or disturb open cards), and honor `TeammateActivityEvent.continues` in `FeishuCotAdapter.finishCard` by closing open reasoning parts, rendering verbose failure reasons, and clearing `openCalls` without detaching or closing the active card while keeping stateless `opaqueDisplayId(kind, nativeId)` derivation.",
       "type": "patch",
       "packageName": "@excitedjs/feishu-channel"
     }

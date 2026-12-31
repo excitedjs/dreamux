@@ -194,15 +194,34 @@ async function createHarness(opts?: {
             );
             if (custom !== undefined) return custom;
           }
+          const teamName =
+            command === 'team.submit' ? String(obj['team_name']) : null;
+          const sourceId = String(obj['source_id'] ?? '');
+          const text = String(obj['text'] ?? '');
           submits.push({
             command,
-            teamName:
-              command === 'team.submit' ? String(obj['team_name']) : null,
-            text: String(obj['text'] ?? ''),
+            teamName,
+            text,
             reminder: String(obj['reminder'] ?? ''),
             attrs: (obj['attrs'] ?? {}) as Record<string, string>,
-            sourceId: String(obj['source_id'] ?? ''),
+            sourceId,
           });
+          const inputEvent: ChannelCoreEvent = {
+            schemaVersion: 1,
+            kind: 'teammate.input',
+            occurredAt: Date.now(),
+            teammateName:
+              teamName === null ? 'dispatcher' : `${teamName}-leader`,
+            role: teamName === null ? 'dispatcher' : 'team_leader',
+            teamName,
+            source: 'feishu',
+            sourceId: sourceId === '' ? null : sourceId,
+            content: text,
+            notice: null,
+          };
+          for (const listener of listeners) {
+            await listener(inputEvent);
+          }
           return { status: 'submitted', turn_id: `turn-${submits.length}` };
         }
         throw new Error(`unexpected command ${command}`);

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type {
   PromptResponse,
   SessionNotification,
@@ -32,10 +34,13 @@ interface MessageBlock {
  * Uses native identifiers whenever ACP supplies them (`toolCallId`,
  * `compactionId`, `messageId`). When `agy` omits `messageId` on streamed
  * `agent_thought_chunk` or `agent_message_chunk` updates, allocates one
- * monotonic in-memory display block ID per contiguous block so live COT cards
- * still render reasoning and assistant messages without touching cold reads.
+ * monotonic process-local unique display block ID per contiguous block
+ * (`acp-<instance>-reasoning-*` / `acp-<instance>-message-*`) so live COT
+ * cards still render reasoning and assistant messages without touching cold
+ * reads or colliding across runtime generations.
  */
 export class AcpActivity {
+  private readonly instancePrefix = randomUUID().slice(0, 8);
   private readonly tools = new Map<string, NativeTool>();
   private readonly startedTools = new Set<string>();
   private readonly seenTools = new Set<string>();
@@ -194,7 +199,7 @@ export class AcpActivity {
       this.closeReasoning();
     }
     this.currentReasoning ??= {
-      id: key ?? `acp-reasoning-${++this.nextBlockId}`,
+      id: key ?? `acp-${this.instancePrefix}-reasoning-${++this.nextBlockId}`,
       nativeId: key,
     };
     this.events({
@@ -228,7 +233,7 @@ export class AcpActivity {
       this.flushCurrentMessage();
     }
     this.currentMessage ??= {
-      id: key ?? `acp-message-${++this.nextBlockId}`,
+      id: key ?? `acp-${this.instancePrefix}-message-${++this.nextBlockId}`,
       nativeId: key,
       text: '',
     };

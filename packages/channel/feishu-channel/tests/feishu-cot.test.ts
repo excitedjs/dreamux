@@ -552,8 +552,8 @@ describe.each([LEADER, DISPATCHER])(
         );
       }
 
-      // 4. Switching on -> verbose while a submission is pending must still
-      //    let `retire()` clear the rejected anchor so later activity opens nothing.
+      // 4. Switching on -> verbose while a submission is pending (never
+      //    announced by Core) must leave no ghost card or anchor once released.
       mode = 'on';
       adapter.onCotModeChanged(recipient.teamName);
       const pending = adapter.beginInboundSubmission({
@@ -564,11 +564,16 @@ describe.each([LEADER, DISPATCHER])(
       expect(pending).not.toBeNull();
       mode = 'verbose';
       adapter.onCotModeChanged(recipient.teamName);
-      pending!.retire();
+      pending!.release();
       const cardsBeforeLateActivity = cot.cards.length;
-      adapter.handle(message(recipient, 'SYNTH_AFTER_RETIRED_ANCHOR'));
+      adapter.handle(
+        input(recipient, 'late non-matching', 'feishu', 'turn-rejected'),
+      );
       await settle();
-      expect(cot.cards).toHaveLength(cardsBeforeLateActivity);
+      expect(
+        cot.cards.some((card) => card.originMessageId === 'om_rejected'),
+      ).toBe(false);
+      expect(cot.cards.length).toBeGreaterThanOrEqual(cardsBeforeLateActivity);
 
       await closeWithin(adapter);
     });
@@ -1171,21 +1176,23 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
     await closeWithin(seam);
   });
 
-  it('scopes display ids per continuation segment so two runtime generations with reset native ids never collide on one open card', async () => {
+  it('closes open reasoning blocks across continues: true and keeps two runtime generations distinct on one open card', async () => {
     const { seam, cot } = adapterHarness(true);
     submitInbound(seam, LEADER, 'turn-1', anchorAt('oc_team', 'om_1'));
     await settle();
 
-    // Generation 1 emits native ids `pi-msg-1`, `pi-turn-1`, `call-1`, and
-    // leaves a reasoning block (`pi-msg-1`, part 0) open when its turn ends.
-    seam.handle(reasoning(LEADER, 'pi-msg-1', 0, 'gen1 thought', 'streaming'));
-    seam.handle(toolCall(LEADER, 'call-1', 'started'));
-    seam.handle(toolCall(LEADER, 'call-1', 'completed'));
+    // Generation 1 emits process-local unique native ids and leaves a
+    // reasoning block open when its turn ends with `continues: true`.
+    seam.handle(
+      reasoning(LEADER, 'pi-gen1-msg-1', 0, 'gen1 thought', 'streaming'),
+    );
+    seam.handle(toolCall(LEADER, 'call-gen1-1', 'started'));
+    seam.handle(toolCall(LEADER, 'call-gen1-1', 'completed'));
     seam.handle(
       activity(LEADER, {
         kind: 'assistant.message',
         occurredAt: 1,
-        id: 'pi-msg-1',
+        id: 'pi-gen1-msg-1',
         text: 'gen1 answer',
       }),
     );
@@ -1193,14 +1200,14 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
       activity(LEADER, {
         kind: 'token.usage',
         occurredAt: 1,
-        id: 'pi-turn-1',
+        id: 'pi-gen1-turn-1',
         inputTokens: 100,
         outputTokens: 20,
         context: null,
       }),
     );
     // Gen 1 finishes with continues: true — must close Gen 1's unfinished
-    // reasoning block and advance the card's segment counter without closing the card.
+    // reasoning block without closing the card.
     seam.handle(nativeEnd(LEADER, 'completed', null, true));
     await settle();
 
@@ -1221,16 +1228,17 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
       (gen1ReasoningStart!.content as Record<string, unknown>)['messageId'],
     );
 
-    // Generation 2 resets its process-local counters and reuses the EXACT same
-    // native ids (`pi-msg-1`, `pi-turn-1`, `call-1`).
-    seam.handle(reasoning(LEADER, 'pi-msg-1', 0, 'gen2 thought', 'completed'));
-    seam.handle(toolCall(LEADER, 'call-1', 'started'));
-    seam.handle(toolCall(LEADER, 'call-1', 'completed'));
+    // Generation 2 emits its own process-local unique native ids on the same continued card.
+    seam.handle(
+      reasoning(LEADER, 'pi-gen2-msg-1', 0, 'gen2 thought', 'completed'),
+    );
+    seam.handle(toolCall(LEADER, 'call-gen2-1', 'started'));
+    seam.handle(toolCall(LEADER, 'call-gen2-1', 'completed'));
     seam.handle(
       activity(LEADER, {
         kind: 'assistant.message',
         occurredAt: 2,
-        id: 'pi-msg-1',
+        id: 'pi-gen2-msg-1',
         text: 'gen2 answer',
       }),
     );
@@ -1238,7 +1246,7 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
       activity(LEADER, {
         kind: 'token.usage',
         occurredAt: 2,
-        id: 'pi-turn-1',
+        id: 'pi-gen2-turn-1',
         inputTokens: 200,
         outputTokens: 40,
         context: null,
@@ -1251,7 +1259,6 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
     const card = cot.cards[0]!;
     expect(cotTerminal(card)).toBe('done');
 
-    // Every TEXT_MESSAGE_START id (receipt + gen1 msg/usage + gen2 msg/usage) is unique.
     const textStartIds = card.events
       .filter((event) => event.eventType === 'TEXT_MESSAGE_START')
       .map(
@@ -1261,7 +1268,6 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
     expect(textStartIds).toHaveLength(5);
     expect(new Set(textStartIds).size).toBe(textStartIds.length);
 
-    // Gen 1 text and usage are retained alongside Gen 2 (never overwritten).
     expectOpeningTexts(card, [
       'gen1 answer',
       'ctx n/a | total=120 in=100 out=20',
@@ -1269,7 +1275,6 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
       'ctx n/a | total=240 in=200 out=40',
     ]);
 
-    // Both reasoning blocks have distinct display ids and both appear cleanly.
     const reasoningStartIds = card.events
       .filter((event) => event.eventType === 'REASONING_START')
       .map(
@@ -1283,7 +1288,6 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
       'Thinking...\n\ngen2 thought',
     ]);
 
-    // Both tool calls have distinct toolCallIds and matching distinct result ids.
     const toolStartIds = card.events
       .filter((event) => event.eventType === 'TOOL_CALL_START')
       .map(
@@ -1310,11 +1314,59 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
     await closeWithin(seam);
   });
 
+  it('does not disturb an open card when a concurrent inbound registers before Core announces teammate.input', async () => {
+    const { seam, cot } = adapterHarness();
+
+    // Turn B is open on Card B (`om_B`).
+    submitInbound(seam, LEADER, 'turn-B', anchorAt('oc_team', 'om_B'));
+    seam.handle(message(LEADER, 'B answer'));
+    await settle();
+    expect(cot.cards).toHaveLength(1);
+    expect(cot.cards[0]!.originMessageId).toBe('om_B');
+    expect(cotTerminal(cot.cards[0]!)).toBeNull();
+
+    // Concurrent inbound C registers its pending anchor (e.g. while Core is
+    // still in async transport or `leaderInput` hook). Card B stays active and
+    // Card C has NOT opened yet!
+    const leaseC = seam.beginInboundSubmission({
+      teamName: 'alpha',
+      anchor: anchorAt('oc_team', 'om_C'),
+      sourceId: 'message-turn-C',
+    });
+    expect(leaseC).not.toBeNull();
+    await settle();
+    expect(cot.cards).toHaveLength(1);
+    expect(cotTerminal(cot.cards[0]!)).toBeNull();
+
+    // Turn B finishes BEFORE Core announces C -> closes Card B cleanly as done.
+    seam.handle(nativeEnd(LEADER, 'completed'));
+    await settle();
+    expect(cot.cards).toHaveLength(1);
+    expect(cotTerminal(cot.cards[0]!)).toBe('done');
+    expectOpeningTexts(cot.cards[0]!, ['B answer']);
+
+    // Now Core announces `teammate.input` for C -> Card C opens cleanly under
+    // `om_C`, runs C's activity, and finishes cleanly without cross-talk.
+    seam.handle(input(LEADER, 'user message C', 'feishu', 'message-turn-C'));
+    leaseC!.release();
+    seam.handle(message(LEADER, 'C answer'));
+    seam.handle(nativeEnd(LEADER, 'completed'));
+    await settle();
+
+    expect(cot.cards).toHaveLength(2);
+    expect(cot.cards[1]!.originMessageId).toBe('om_C');
+    expectOpeningTexts(cot.cards[1]!, ['C answer']);
+    expect(cotTerminal(cot.cards[1]!)).toBe('done');
+
+    await closeWithin(seam);
+  });
+
   it('shows an input body whose sourceId this session did not send', async () => {
     const { seam, cot } = adapterHarness();
+    submitInbound(seam, LEADER, 'turn-anchor', anchorAt('oc_team', 'om_1'));
     const lease = seam.beginInboundSubmission({
       teamName: 'alpha',
-      anchor: anchorAt('oc_team', 'om_1'),
+      anchor: anchorAt('oc_team', 'om_2'),
       sourceId: 'message-own',
     });
     seam.handle(
@@ -1395,9 +1447,18 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
       );
       await session.initialize({
         invoke: {
-          invoke: async (command) => {
+          invoke: async (command, payload) => {
             if (command !== 'team.submit')
               throw new Error(`unexpected ${command}`);
+            const obj = (payload ?? {}) as Record<string, unknown>;
+            await publish(
+              input(
+                LEADER,
+                String(obj['text'] ?? ''),
+                'feishu',
+                typeof obj['source_id'] === 'string' ? obj['source_id'] : null,
+              ),
+            );
             return { status: 'submitted', turn_id: 'turn-live' };
           },
         },

@@ -1269,8 +1269,9 @@ describe('delivery claims no anchor and hides no input', () => {
       }),
     ).resolves.toEqual({ toast: { type: 'info', content: '已转发' } });
 
-    // The forward reaches the bound Team through the ordinary path, and opens
-    // its pre-admission receipt there — unlike the constrained operation above.
+    // The forward reaches the bound Team through the ordinary path, registering
+    // its pending anchor under `s-fwd` without opening a card until Core
+    // publishes `teammate.input` for that source id.
     await vi.waitFor(() => {
       expect(core.submissions).toHaveLength(1);
     });
@@ -1278,19 +1279,20 @@ describe('delivery claims no anchor and hides no input', () => {
       team_name: 'alpha',
       source_id: 's-fwd',
     });
-    await vi.waitFor(() => {
-      expect(cotClient.cards.length).toBeGreaterThan(0);
-    });
-    const opened = cotClient.cards.length;
+    expect(cotClient.cards).toHaveLength(0);
 
     // Core publishes the input fact while the submission it admitted is still
-    // outstanding. The forward registered a correlation for the id it handed
-    // Core, so that echo is recognized as this session's own body and hidden.
+    // outstanding. The forward registered a pending anchor for the id it handed
+    // Core, so that echo opens the receipt card on `om_fwd_card` and hides the
+    // already-visible body.
     core.publish(leaderInput('s-fwd', 'forwarded from the card'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.waitFor(() => {
+      expect(cotClient.cards).toHaveLength(1);
+    });
+    expect(cotClient.cards[0]!.originMessageId).toBe('om_fwd_card');
     expect(cotDeltas(cotClient.cards)).not.toContain('forwarded from the card');
     held.resolve({ status: 'submitted', turn_id: 'turn-fwd' });
-    expect(cotClient.cards).toHaveLength(opened);
+    expect(cotClient.cards).toHaveLength(1);
 
     await instance.session.close();
   });

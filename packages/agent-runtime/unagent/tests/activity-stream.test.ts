@@ -22,7 +22,7 @@ describe('UnagentLiveActivity completed-message projection', () => {
     expect(events).toEqual([
       expect.objectContaining({
         kind: 'assistant.message',
-        id: 'unagent-msg-1',
+        id: expect.stringMatching(/^unagent-[0-9a-f]{8}-msg-1$/),
         text: 'hello',
       }),
     ]);
@@ -40,10 +40,12 @@ describe('UnagentLiveActivity completed-message projection', () => {
       });
     }
     const messages = events.filter((e) => e['kind'] === 'assistant.message');
-    expect(messages.map((m) => m['id'])).toEqual([
-      'unagent-msg-1',
-      'unagent-msg-2',
+    const ids = messages.map((m) => m['id']);
+    expect(ids).toEqual([
+      expect.stringMatching(/^unagent-[0-9a-f]{8}-msg-1$/),
+      expect.stringMatching(/^unagent-[0-9a-f]{8}-msg-2$/),
     ]);
+    expect(ids[0]).not.toBe(ids[1]);
     expect(messages.map((m) => m['text'])).toEqual([
       'first answer',
       'second answer',
@@ -89,5 +91,56 @@ describe('UnagentLiveActivity completed-message projection', () => {
     activity.handleCompact({ turnId: 't9' });
     activity.handleCompact(null);
     expect(events).toHaveLength(0);
+  });
+
+  it('allocates distinct fallback compaction IDs within an instance and disjoint message/compaction IDs across instances', () => {
+    const first = sink();
+    const second = sink();
+
+    first.activity.onSessionEvent({
+      type: 'model/message',
+      turnId: 't1',
+      at: 1,
+      partial: false,
+      message: { text: 'first' },
+    });
+    first.activity.handleCompact({ progress: { phase: 'done', text: '' } });
+    first.activity.handleCompact({
+      turnId: '',
+      progress: { phase: 'done', text: '' },
+    });
+
+    second.activity.onSessionEvent({
+      type: 'model/message',
+      turnId: 't1',
+      at: 1,
+      partial: false,
+      message: { text: 'second' },
+    });
+    second.activity.handleCompact({ progress: { phase: 'done', text: '' } });
+
+    const firstMsgId = first.events.find(
+      (e) => e['kind'] === 'assistant.message',
+    )?.['id'];
+    const secondMsgId = second.events.find(
+      (e) => e['kind'] === 'assistant.message',
+    )?.['id'];
+    const firstCompactIds = first.events
+      .filter((e) => e['kind'] === 'context.compacted')
+      .map((e) => e['id']);
+    const secondCompactId = second.events.find(
+      (e) => e['kind'] === 'context.compacted',
+    )?.['id'];
+
+    expect(firstMsgId).toMatch(/^unagent-[0-9a-f]{8}-msg-1$/);
+    expect(secondMsgId).toMatch(/^unagent-[0-9a-f]{8}-msg-1$/);
+    expect(firstMsgId).not.toBe(secondMsgId);
+
+    expect(firstCompactIds).toEqual([
+      expect.stringMatching(/^unagent-[0-9a-f]{8}-compact-1$/),
+      expect.stringMatching(/^unagent-[0-9a-f]{8}-compact-2$/),
+    ]);
+    expect(secondCompactId).toMatch(/^unagent-[0-9a-f]{8}-compact-1$/);
+    expect(new Set([...firstCompactIds, secondCompactId]).size).toBe(3);
   });
 });

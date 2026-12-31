@@ -4,16 +4,21 @@
  * One recipient owns one standing anchor and at most one open card. Three
  * facts move it, and nothing else does:
  *
- * - A Channel user message becomes that recipient's anchor before Core is
- *   invoked. If Core later proves there was no admission, that optimistic
- *   anchor is retired; an ambiguous outcome keeps it because it proves nothing.
- * - Everything Core projects for that recipient is shown once it has an
- *   anchor, except the one input body this Channel already displayed as the
- *   visible inbound message that established that anchor.
- * - A `turn.ended` activity closes the card. It is the only terminal a card
- *   has, and it names no submission on purpose: a provider folds any number of
- *   submissions into one native turn, so nothing per-submission could say
- *   whether the card the operator is watching has finished.
+ * - A Channel user message registers its visible anchor under its caller-owned
+ *   `sourceId` before Core is invoked. When Core publishes `teammate.input`
+ *   for that `(sourceId, recipient)`, the adapter claims that anchor, moves
+ *   the recipient onto it, opens the receipt card, and hides the already
+ *   visible user body; refused or deduplicated submissions never open a card
+ *   or disturb an open one.
+ * - Everything else Core projects for that recipient is shown once it has an
+ *   anchor.
+ * - A `turn.ended` activity closes the card unless tagged `continues: true`
+ *   (Core already has queued follow-up work for the recipient, so open
+ *   reasoning blocks close and any failure reason is rendered while the card
+ *   stays open). It is the only terminal a card has, and it names no
+ *   submission on purpose: a provider folds any number of submissions into one
+ *   native turn, so nothing per-submission could say whether the card the
+ *   operator is watching has finished.
  *
  * The standing anchor outlives every card. A create or append that fails
  * abandons that one presentation and nothing else: the anchor stays, and the
@@ -86,7 +91,6 @@ import {
   inboundRecipient,
   matchesReleasedTarget,
   prepareVisibleAnchor,
-  scopedSegmentId,
   type CotAdjacentMerge,
   type CotPresentation,
   type CotPresentationMode,
@@ -117,12 +121,10 @@ function recipientTeamName(identity: CotRecipientIdentity): string | null {
   return identity.kind === 'leader' ? identity.teamName : null;
 }
 
-/** One optimistic anchor transition, scoped to the generation it created. */
+/** One pending inbound anchor registration, released once Core invoke settles. */
 export interface FeishuCotInboundSubmission {
-  /** Release the caller-owned id if no submitted fact consumed it. */
+  /** Release the caller-owned pending anchor if no `teammate.input` consumed it. */
   release(): void;
-  /** Retire this anchor only if no newer inbound has replaced it. */
-  retire(): void;
 }
 
 export class FeishuCotAdapter {
@@ -177,14 +179,14 @@ export class FeishuCotAdapter {
   }
 
   /**
-   * Take the Channel's own anchor before invoking Core.
+   * Register the Channel's visible message anchor under its caller-owned
+   * `sourceId` before invoking Core.
    *
-   * The selected recipient is already a Channel routing decision. Moving now
-   * means the input fact, its body, and any early activity Core publishes
-   * synchronously cannot land on the predecessor. The caller's source id is
-   * registered here and consumed by the `teammate.input` fact that carries it,
-   * which is how the already-visible user body is recognized as this
-   * session's own and not shown a second time.
+   * Nothing on screen moves yet: the recipient switches to this anchor and
+   * opens its receipt card only when Core publishes `teammate.input` for this
+   * `(sourceId, recipient)`, hiding the already-visible user body. Refused or
+   * deduplicated submissions never emit `teammate.input` and simply release
+   * this pending entry without opening a card or disturbing an open one.
    */
   beginInboundSubmission(input: {
     readonly teamName: string | null;
@@ -376,8 +378,7 @@ export class FeishuCotAdapter {
     if (this.closed) return null;
     const anchor = prepareVisibleAnchor(input.anchor);
     if (anchor === null) return null;
-    const mode = this.cotMode(input.teamName);
-    if (mode === 'off') return null;
+    if (this.cotMode(input.teamName) === 'off') return null;
     const identity = inboundRecipient(input.teamName);
     if (identity === null) return null;
     const key = cotRecipientKey(identity);
@@ -387,45 +388,50 @@ export class FeishuCotAdapter {
     ) {
       return null;
     }
-    const state = ensureCotState(this.states, identity);
-    this.advanceAnchor(key, state, anchor);
-    const release = this.inboundCorrelations.begin(input.sourceId);
-    this.acceptOpeningActivityForState(
-      key,
-      state,
-      openingReceiptEvents(),
-      mode,
-    );
-    return {
-      release,
-      retire: () => {
-        release();
-        if (
-          this.closed ||
-          this.states.get(key) !== state ||
-          state.anchor !== anchor
-        ) {
-          return;
-        }
-        this.advanceAnchor(key, state, null);
-      },
-    };
+    const release = this.inboundCorrelations.begin(input.sourceId, {
+      recipientKey: key,
+      anchor,
+    });
+    return { release };
   }
 
   /**
-   * Core admitted one input for this recipient.
+   * Core announced one admitted input for this recipient.
    *
-   * The body is shown unless it is the one this session just submitted, which
-   * the operator can already see as their own Feishu message. Recognition is a
-   * comparison against the ids this session issued: a `sourceId` is present on
-   * cron fires, task push-backs, and restart notices too, so its mere presence
-   * proves nothing. What is shown for an automated push-back is the label the
-   * presentation layer picks, not the notification the model reads.
+   * When `(event.sourceId, recipientKey)` matches a pending inbound submission
+   * from this session, claim its visible anchor, switch the recipient to that
+   * anchor, open the receipt card, and suppress echoing the user body that is
+   * already visible in Feishu. Every other input (cron, teammate callback,
+   * workflow, restart notice, or non-Channel producer) displays on the
+   * recipient's standing anchor as before.
    */
   private onInput(event: TeammateInputEvent): void {
+    if (this.closed) return;
+    const identity = cotRecipientOf(event);
+    if (identity === null) return;
+    const key = cotRecipientKey(identity);
+    const claimedAnchor = this.inboundCorrelations.consume(event.sourceId, key);
+    if (claimedAnchor !== null) {
+      const liveMode = this.cotMode(recipientTeamName(identity));
+      if (liveMode === 'off') return;
+      if (
+        identity.kind === 'leader' &&
+        this.leaderFence.blocksAnchor(key, claimedAnchor)
+      ) {
+        return;
+      }
+      const state = ensureCotState(this.states, identity);
+      this.advanceAnchor(key, state, claimedAnchor);
+      this.acceptOpeningActivityForState(
+        key,
+        state,
+        openingReceiptEvents(),
+        liveMode,
+      );
+      return;
+    }
     const found = this.stateFor(event);
     if (found === null) return;
-    if (this.inboundCorrelations.consume(event.sourceId)) return;
     const content = inputDisplayContent(event, found.mode);
     if (content === null) return;
     this.acceptDisplayText(
@@ -527,9 +533,8 @@ export class FeishuCotAdapter {
     mode: CotPresentationMode,
   ): void {
     if (state.anchor === null) return;
-    const segmentSeq = state.active?.segmentSeq ?? 0;
     if (event.status === 'started') {
-      const events = projectToolCallStart(event, mode, segmentSeq);
+      const events = projectToolCallStart(event, mode);
       if (events.length === 0) return;
       const accepted = this.acceptOpeningActivityForState(
         key,
@@ -557,7 +562,7 @@ export class FeishuCotAdapter {
       state.openCalls.delete(event.id);
       return;
     }
-    const events = projectToolCallResult(event, mode, presentation.segmentSeq);
+    const events = projectToolCallResult(event, mode);
     state.openCalls.delete(event.id);
     if (events.length === 0) return;
     if (
@@ -581,7 +586,7 @@ export class FeishuCotAdapter {
     if (state.anchor === null) return;
     const events = textMessageEvents({
       namespace,
-      sourceId: scopedSegmentId(displayId, state.active?.segmentSeq ?? 0),
+      sourceId: displayId,
       role,
       content,
     });
@@ -617,7 +622,6 @@ export class FeishuCotAdapter {
     const projection = planReasoningActivity(
       activity,
       state.active?.reasoningParts,
-      state.active?.segmentSeq ?? 0,
     );
     if (projection === null) return;
     const accepted = this.acceptOpeningActivityForState(
@@ -650,9 +654,8 @@ export class FeishuCotAdapter {
    *
    * When `continues` is `true`, Core has already queued follow-up work on this
    * open card (such as a pending launch refresh or session handoff): close any
-   * open reasoning blocks, print any terminal reason, clear open tool calls,
-   * and advance `segmentSeq` so the replacement runtime's display ids never
-   * collide on this open card.
+   * open reasoning blocks, print any terminal reason, and clear open tool
+   * calls while keeping the card open for the continuation.
    */
   private finishCard(
     key: string,
@@ -682,10 +685,7 @@ export class FeishuCotAdapter {
       );
     }
     state.openCalls.clear();
-    if (continues) {
-      presentation.segmentSeq += 1;
-      return;
-    }
+    if (continues) return;
     this.detach(key, state, end.status);
     this.reapState(key, state);
   }
@@ -706,6 +706,7 @@ export class FeishuCotAdapter {
       kind: 'leader',
       teamName: input.teamName,
     });
+    this.inboundCorrelations.dropForTarget(leaderKey, input.target);
     const leaderState = this.states.get(leaderKey);
     if (leaderState !== undefined) {
       for (const presentation of leaderState.detached) {

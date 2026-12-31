@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Scope synthetic live `UnagentLiveActivity` display IDs (`unagent-<instance>-msg-<n>` and fallback `unagent-<instance>-compact-<n>` when `turnId` is absent) with a per-instance unique prefix so multiple unAgent runtime generations and repeated fallback compactions in the same process never reuse live activity IDs.",
+      "type": "patch",
+      "packageName": "@excitedjs/agent-runtime-unagent"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-unagent"
+}

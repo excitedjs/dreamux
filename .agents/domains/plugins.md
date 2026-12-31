@@ -110,7 +110,8 @@ Semantics that follow from the sites:
   rejects with `TeamClosedError` before display projection or submission.
   A session-preserving refresh waits for idle without blocking ordinary inputs
   (#63), marks retiring Gen-1 `turn.ended` events with
-  `TeammateActivityEvent.continues = true` while `hasPendingRefresh()` is true
+  `TeammateActivityEvent.continues = true` whenever `AgentService`'s
+  `announcedQueuedWork` set has queued follow-up work
   so Channels render failure reasons without closing the open turn surface,
   coalesces queued refreshes via happens-before prepare counters, and hands off
   Gen-2 start before releasing the swap gate so concurrent member completions
@@ -412,7 +413,9 @@ deep-frozen `board.posted`, `member.updated`, and `plan.updated` snapshots:
   evaluation (with zero new persisted `v1` schema fields), unified
   `publishBoardEntry` guaranteeing post-append `board.posted` emission and
   doorbell delivery across `post_message` and watchdog even if `saveState()`
-  fails, prototype-safe `Object.hasOwn` lookups, partial-success unexpected
+  fails (with `commitWatchdogStallAlert` and `StallWatchdog.tick` re-checking
+  `stopped` / `isLeaderBusy()` after `await evaluate(...)` before
+  `appendBoard(...)`), prototype-safe `Object.hasOwn` lookups, partial-success unexpected
   error logging in `roster.ts`, and `SwarmDomainError` separation so unexpected
   IO/runtime errors propagate to Core's MCP error log.
 

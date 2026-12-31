@@ -1425,6 +1425,239 @@ describe('Core plugin platform extensions', () => {
     ]);
   });
 
+  it('keeps Core event stream self-consistent across concurrent appended admissions, pre-projection hooks, and synchronous turn completion', async () => {
+    // Case 1: C already passed projectInput (waiting in launchRefresh) while B
+    // settles as idle `{ status: 'appended' }` -> B emits NO synthetic completed
+    // end; C's final turn.ended closes the stream.
+    {
+      const provider = new ControlledRuntimeProvider();
+      provider.planNext({ sessionId: 'sess-case1', publishReady: true });
+      provider.planNext({ continuity: 'resumed', publishReady: true });
+      const fixture = await dispatcherFixture({ provider, channel: true });
+      const bSubmitStarted = deferred<void>();
+      const bSubmitRelease = deferred<void>();
+      fixture.releases.push(() => bSubmitRelease.resolve());
+
+      fixture.host.hooks.team.tap('case1-refresh', (team) => {
+        team.hooks.leaderInput.tap('trigger-c', (ctx) => {
+          if (ctx.text === 'input C refresh') ctx.refreshLaunch = true;
+        });
+      });
+      await fixture.host.start();
+      const created = await fixture.teams.createFromRequest(
+        teamRequest('case1-queued', 'Initial'),
+      );
+      const gen1 = provider.runtimes[0]!;
+      gen1.submissions[0]!.complete('init done');
+
+      const { receivedEvents } =
+        fixture.channel.sessions.get('fixture-channel')!;
+      const eventsBefore = receivedEvents.length;
+      const leaderEvents = () =>
+        receivedEvents
+          .slice(eventsBefore)
+          .filter(
+            (e) =>
+              (e.kind === 'teammate.input' || e.kind === 'teammate.activity') &&
+              e.teammateName === created.leader_name,
+          );
+
+      // Hold B's runtime.submit so C enters projectInput + LaunchRefreshGate
+      // while B is still in flight (then B resolves as `{ status: 'appended' }`).
+      vi.spyOn(gen1.runtime, 'submit').mockImplementationOnce(async () => {
+        bSubmitStarted.resolve();
+        await bSubmitRelease.promise;
+        return { status: 'appended' };
+      });
+      const bPromise = fixture.teams.submitToLeader(created.team_name, {
+        source: 'channel',
+        text: 'input B appended',
+        deliverCompletionToDispatcher: false,
+      });
+      await bSubmitStarted.promise;
+
+      const cPromise = fixture.teams.submitToLeader(created.team_name, {
+        source: 'channel',
+        text: 'input C refresh',
+        deliverCompletionToDispatcher: false,
+      });
+      await vi.waitFor(() =>
+        expect(
+          leaderEvents().some(
+            (e) =>
+              e.kind === 'teammate.input' && e.content === 'input C refresh',
+          ),
+        ).toBe(true),
+      );
+
+      // Release B as idle `appended` while C is already announced and queued.
+      bSubmitRelease.resolve();
+      await expect(bPromise).resolves.toEqual({ status: 'appended' });
+
+      // C proceeds onto Gen 2 and finishes.
+      const cAdmission = await cPromise;
+      expect(cAdmission.status).toBe('submitted');
+      const turnEndsBeforeCFinishes = leaderEvents().filter(
+        (e) =>
+          e.kind === 'teammate.activity' && e.activity.kind === 'turn.ended',
+      );
+      expect(turnEndsBeforeCFinishes).toEqual([]);
+
+      const gen2 = provider.runtimes[1]!;
+      gen2.context.events({
+        kind: 'turn.ended',
+        occurredAt: Date.now(),
+        status: 'completed',
+        reason: null,
+      });
+      gen2.submissions[0]!.complete('C done');
+
+      const turnEnds = leaderEvents().flatMap((e) =>
+        e.kind === 'teammate.activity' && e.activity.kind === 'turn.ended'
+          ? [{ status: e.activity.status, continues: e.continues }]
+          : [],
+      );
+      expect(turnEnds).toEqual([{ status: 'completed', continues: undefined }]);
+    }
+
+    // Case 2: C is still suspended inside leaderInput (BEFORE projectInput(C))
+    // while B settles as idle `{ status: 'appended' }`. Core closes B cleanly
+    // BEFORE C is announced — and even if C is refused (TeamClosedError), B is
+    // already closed with zero stream leak.
+    {
+      const provider = new ControlledRuntimeProvider();
+      provider.planNext({ publishReady: true });
+      const fixture = await dispatcherFixture({ provider, channel: true });
+      const cHookEntered = deferred<void>();
+      const cHookRelease = deferred<void>();
+      fixture.releases.push(() => cHookRelease.resolve());
+
+      fixture.host.hooks.team.tap('case2-pre-project', (team) => {
+        team.hooks.leaderInput.tapPromise('hold-c', async (ctx) => {
+          if (ctx.text === 'input C blocked') {
+            cHookEntered.resolve();
+            await cHookRelease.promise;
+          }
+        });
+      });
+      await fixture.host.start();
+      const created = await fixture.teams.createFromRequest(
+        teamRequest('case2-pre-project', 'Initial'),
+      );
+      const gen1 = provider.runtimes[0]!;
+      gen1.submissions[0]!.complete('init done');
+
+      const { receivedEvents } =
+        fixture.channel.sessions.get('fixture-channel')!;
+      const eventsBefore = receivedEvents.length;
+      const leaderTimeline = () =>
+        receivedEvents.slice(eventsBefore).flatMap((e) => {
+          if (
+            e.kind === 'teammate.input' &&
+            e.teammateName === created.leader_name
+          ) {
+            return [`input:${e.content}`];
+          }
+          if (
+            e.kind === 'teammate.activity' &&
+            e.teammateName === created.leader_name &&
+            e.activity.kind === 'turn.ended'
+          ) {
+            return [`end:${e.activity.status}:${String(e.continues ?? false)}`];
+          }
+          return [];
+        });
+
+      // Start C so it pauses inside leaderInput (before projectInput(C)).
+      const cPromise = fixture.teams.submitToLeader(created.team_name, {
+        source: 'channel',
+        text: 'input C blocked',
+        deliverCompletionToDispatcher: false,
+      });
+      await cHookEntered.promise;
+
+      // B runs and settles as idle `{ status: 'appended' }` while C has NOT
+      // entered projectInput yet -> B closes cleanly right away.
+      vi.spyOn(gen1.runtime, 'submit').mockImplementationOnce(async () => ({
+        status: 'appended',
+      }));
+      await expect(
+        fixture.teams.submitToLeader(created.team_name, {
+          source: 'channel',
+          text: 'input B idle',
+          deliverCompletionToDispatcher: false,
+        }),
+      ).resolves.toEqual({ status: 'appended' });
+      expect(leaderTimeline()).toEqual([
+        'input:input B idle',
+        'end:completed:false',
+      ]);
+
+      // Dissolve Team before releasing C -> C throws TeamClosedError without
+      // ever announcing input C; B's stream is already cleanly closed.
+      await fixture.teams.dissolve(created.team_name, {
+        note: 'closing before C',
+        force: true,
+      });
+      cHookRelease.resolve();
+      await expect(cPromise).rejects.toBeInstanceOf(TeamClosedError);
+      expect(leaderTimeline()).toEqual([
+        'input:input B idle',
+        'end:completed:false',
+      ]);
+    }
+
+    // Case 3: A fast synchronous turn completing inside `runtime.submit()` MUST
+    // NOT see its own queued work token or emit a spurious `continues: true`.
+    {
+      const provider = new ControlledRuntimeProvider();
+      provider.planNext({ publishReady: true });
+      const fixture = await dispatcherFixture({ provider, channel: true });
+      await fixture.host.start();
+      const created = await fixture.teams.createFromRequest(
+        teamRequest('case3-sync-turn', 'Initial'),
+      );
+      const gen1 = provider.runtimes[0]!;
+      gen1.submissions[0]!.complete('init done');
+
+      const { receivedEvents } =
+        fixture.channel.sessions.get('fixture-channel')!;
+      const eventsBefore = receivedEvents.length;
+
+      const originalSubmit = gen1.runtime.submit.bind(gen1.runtime);
+      vi.spyOn(gen1.runtime, 'submit').mockImplementationOnce(async (input) => {
+        // Emit turn.ended synchronously inside runtime.submit() before returning.
+        gen1.context.events({
+          kind: 'turn.ended',
+          occurredAt: Date.now(),
+          status: 'completed',
+          reason: null,
+        });
+        const admitted = await originalSubmit(input);
+        gen1.submissions.at(-1)!.complete('instant');
+        return admitted;
+      });
+
+      const admitted = await fixture.teams.submitToLeader(created.team_name, {
+        source: 'channel',
+        text: 'instant turn',
+        deliverCompletionToDispatcher: false,
+      });
+      expect(admitted.status).toBe('submitted');
+
+      const ends = receivedEvents
+        .slice(eventsBefore)
+        .flatMap((e) =>
+          e.kind === 'teammate.activity' &&
+          e.teammateName === created.leader_name &&
+          e.activity.kind === 'turn.ended'
+            ? [{ status: e.activity.status, continues: e.continues }]
+            : [],
+        );
+      expect(ends).toEqual([{ status: 'completed', continues: undefined }]);
+    }
+  });
+
   it('delivers a concurrent member completion to Gen 2 instead of dropping it during launch refresh', async () => {
     const provider = new ControlledRuntimeProvider();
     const stopBarrier = deferred<void>();

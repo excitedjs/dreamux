@@ -54,11 +54,10 @@ export interface ReasoningProjection {
 export function planReasoningActivity(
   activity: CotReasoningActivity,
   openParts: ReadonlyMap<string, string> | undefined,
-  segmentSeq = 0,
 ): ReasoningProjection | null {
   const partKey = reasoningPartKey(activity);
   const known = openParts?.get(partKey);
-  const displayId = known ?? reasoningDisplayId(activity, segmentSeq);
+  const displayId = known ?? reasoningDisplayId(activity);
   const opening = known === undefined;
 
   if (activity.text === '') {

@@ -121,7 +121,9 @@ export class StallWatchdog {
           this.config.stallCooldownMs,
           coreByConcrete,
         );
-        if (verified === null) return null;
+        if (verified === null || this.stopped || this.host.isLeaderBusy()) {
+          return null;
+        }
         const { seq, channel } = verified.trigger;
         return {
           targetAlias: verified.targetAlias,

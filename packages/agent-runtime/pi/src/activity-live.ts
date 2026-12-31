@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type {
   AgentRuntimeEventSink,
   JsonValue,
@@ -156,16 +158,18 @@ function extractToolErrorText(result: unknown): string | null {
  * and `session.title.changed` event stream.
  *
  * Pi's streaming protocol omits stable message UUIDs on `message_update`, so
- * this projector allocates monotonic process-local live display ids (`pi-msg-*`)
- * per assistant message solely for live grouping (never persisted or used by
+ * this projector allocates monotonic process-local unique live display ids
+ * (`pi-<instance>-msg-*`, `pi-<instance>-turn-*`, `pi-<instance>-compact-*`)
+ * per instance solely for live grouping (never persisted or used by
  * `readRecentActivity`). Tool calls always carry Pi's native `toolCallId`.
  */
 export class PiLiveActivity {
+  private readonly instancePrefix = randomUUID().slice(0, 8);
   private msgSeq = 0;
   private compactSeq = 0;
   private turnSeq = 0;
   private currentMsgId: string | null = null;
-  private currentTurnId = 'pi-turn-0';
+  private currentTurnId = `pi-${this.instancePrefix}-turn-0`;
   private readonly openReasoning = new Map<string, ActiveReasoningPart>();
   private readonly closedReasoningKeys = new Set<string>();
   private readonly pendingTools = new Map<string, PendingTool>();
@@ -215,7 +219,7 @@ export class PiLiveActivity {
 
   onRunStart(): void {
     this.turnSeq += 1;
-    this.currentTurnId = `pi-turn-${this.turnSeq}`;
+    this.currentTurnId = `pi-${this.instancePrefix}-turn-${this.turnSeq}`;
     this.sawUsageInRun = false;
   }
 
@@ -345,7 +349,7 @@ export class PiLiveActivity {
   private ensureMsgId(): string {
     if (this.currentMsgId === null) {
       this.msgSeq += 1;
-      this.currentMsgId = `pi-msg-${this.msgSeq}`;
+      this.currentMsgId = `pi-${this.instancePrefix}-msg-${this.msgSeq}`;
     }
     return this.currentMsgId;
   }
@@ -354,7 +358,7 @@ export class PiLiveActivity {
     if (!isRecord(message) || message['role'] !== 'assistant') return;
     this.closeAllReasoning();
     this.msgSeq += 1;
-    this.currentMsgId = `pi-msg-${this.msgSeq}`;
+    this.currentMsgId = `pi-${this.instancePrefix}-msg-${this.msgSeq}`;
     this.closedReasoningKeys.clear();
   }
 
@@ -536,7 +540,7 @@ export class PiLiveActivity {
     this.emit({
       kind: 'context.compacted',
       occurredAt: Date.now(),
-      id: `pi-compact-${this.compactSeq}`,
+      id: `pi-${this.instancePrefix}-compact-${this.compactSeq}`,
     });
   }
 

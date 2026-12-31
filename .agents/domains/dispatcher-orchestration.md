@@ -458,17 +458,20 @@ failures retain their input-scoped notices without a fabricated fold token.
 
 Native subscription eligibility is read at publication; requested/input-only
 eligibility is read when the accepted input settles. AgentService checks active
-phase and host release at the relevant boundary. When an Agent already has
-queued follow-up work (for example a pending session-preserving launch refresh
-checked via `LaunchRefreshGate.hasPendingRefresh()`, or future `/new` / `/clear`
-session resets), `AgentService.observeRuntimeEvent` still projects the retiring
-turn's `turn.ended` activity (including failure reasons) with neutral
-`TeammateActivityEvent.continues = true` so display layers keep the open turn
-surface alive for the continuation turn. Conversely, when a submission settles
-as `appended` with no unsettled turn (`!turns.hasUnsettled()`, for example a
+phase and host release at the relevant boundary. `AgentService` maintains a
+COT-unaware `announcedQueuedWork` set to keep its own `teammate.input ->
+turn.ended` event stream self-consistent: each admitted submission enters
+`announcedQueuedWork` immediately after `projectInput(input)` and leaves
+synchronously right before `submitRuntimeTurn(...)` (or synchronously on `/stop`
+via `LaunchRefreshGate.interrupt()`'s `onCancelByInterrupt` callback, or on
+settlement/failure). While `hasAnnouncedQueuedWork()` is true, both native
+`turn.ended` events (including failure reasons) and `projectFailedEnd` carry
+neutral `TeammateActivityEvent.continues = true` so display layers keep the
+open turn surface alive for the queued follow-up work. Conversely, when a
+submission settles as `appended` with no unsettled turn and no queued announced
+work (`!turns.hasUnsettled() && !hasAnnouncedQueuedWork()`, for example a
 runtime returning `disposition: 'handled'` after a launch refresh or on an idle
-runtime), `AgentService` projects a `completed` `turn.ended` (preserving
-`continues: true` only if another refresh is already queued) so an opened or
+runtime), `AgentService` projects a `completed` `turn.ended` so an opened or
 continued display surface never hangs without a terminal. Its close/host stop publishes the
 fence before runtime teardown. A suppressed observation is never revived and a
 started delivery is not retracted. Closing stops the runtime, drains admissions

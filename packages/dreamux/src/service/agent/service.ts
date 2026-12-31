@@ -98,6 +98,12 @@ export class AgentService {
   private lockToken: object | null = null;
   private readonly refreshGate: LaunchRefreshGate;
   /**
+   * Inputs already announced via `projectInput` that have not yet been handed
+   * off to `TurnTracker.submit` or settled directly. While non-empty, any
+   * `turn.ended` carries `continues: true` and idle `appended` defers closing.
+   */
+  private readonly announcedQueuedWork = new Set<object>();
+  /**
    * The host stop converging what this entity already accepted.
    *
    * Separate from {@link EntityPhase} on purpose: a host stop says nothing
@@ -318,31 +324,42 @@ export class AgentService {
       // — which is the whole point of showing it. A deduplicated repeat never
       // gets here, because the original already announced itself.
       this.projectInput(input);
+      const workToken = {};
+      this.announcedQueuedWork.add(workToken);
+      const leaveQueued = (): void => {
+        this.announcedQueuedWork.delete(workToken);
+      };
       try {
         const { admission, interruptedByUser } = await this.admitToRuntime(
           input,
           text,
           options.wake,
+          leaveQueued,
           needsRefresh ? options.launchRefresh : undefined,
         );
+        leaveQueued();
         if (interruptedByUser) return admission;
         // Only a `submitted` admission produces a turn, and only a turn's
         // runtime ever reports a native end. Every other outcome would leave
-        // the surface this input just opened waiting forever unless an
-        // `appended` input joined an active turn that will end it natively.
+        // the stream waiting forever unless an `appended` input joined an
+        // active turn or another announced input is already queued behind it.
         const failure = failedAdmissionReason(admission);
         if (failure !== null) {
           this.projectFailedEnd(failure);
         } else if (
           admission.status === 'appended' &&
-          !this.turns.hasUnsettled()
+          !this.turns.hasUnsettled() &&
+          !this.hasAnnouncedQueuedWork()
         ) {
-          this.projectCompletedEnd();
+          this.projectTurnEnd('completed', null);
         }
         return admission;
       } catch (error) {
+        leaveQueued();
         this.projectFailedEnd(errorMessage(error));
         throw error;
+      } finally {
+        leaveQueued();
       }
     });
   }
@@ -351,6 +368,7 @@ export class AgentService {
     input: TeammateSubmitInput,
     text: string,
     wake: boolean,
+    onHandedOff: () => void,
     launchRefresh?: LaunchRefreshHook,
   ): Promise<{ admission: TurnAdmission; interruptedByUser: boolean }> {
     let acquired;
@@ -359,6 +377,7 @@ export class AgentService {
         launchRefresh,
         isActive: () => this.owesCompletion(),
         beginStart: () => this.ensureRuntimeStarted(true),
+        onCancelByInterrupt: onHandedOff,
       });
     } catch (error) {
       if (
@@ -395,6 +414,11 @@ export class AgentService {
           return { admission: { status: 'stopped' }, interruptedByUser: false };
         }
       }
+      // Atomically transfer ownership from `announcedQueuedWork` to
+      // `TurnTracker.inFlightAdmissions` in the same synchronous turn (zero
+      // await between them), so even a synchronous `turn.ended` emitted inside
+      // `runtime.submit()` never sees its own queued token or self-continues.
+      onHandedOff();
       submission = this.submitRuntimeTurn(
         // The source says why this turn exists; the trigger says it in the
         // runtime's vocabulary.
@@ -405,6 +429,10 @@ export class AgentService {
       acquired.leavePreSubmit();
     }
     return { admission: await submission, interruptedByUser: false };
+  }
+
+  private hasAnnouncedQueuedWork(): boolean {
+    return this.announcedQueuedWork.size > 0;
   }
 
   private submitRuntimeTurn(
@@ -440,14 +468,13 @@ export class AgentService {
         this.events.emit('session.title.changed', event.title);
         return;
       }
-      // A retiring turn finishing while a projected refresh awaits idle still
-      // projects its terminal (preserving any failure reason), tagged with
-      // `continues: true` so displays keep their open turn surface alive for
-      // the queued replacement turn.
+      // Any `turn.ended` while additional announced inputs are already queued
+      // carries `continues: true` so subscribers keep their turn surface alive
+      // while still observing the ending turn's status and failure reason.
       this.deps.conversationProjection.projectActivity(
         this.projectedAgent(),
         event,
-        event.kind === 'turn.ended' && this.refreshGate.hasPendingRefresh()
+        event.kind === 'turn.ended' && this.hasAnnouncedQueuedWork()
           ? { continues: true }
           : undefined,
       );
@@ -492,9 +519,10 @@ export class AgentService {
 
   private projectFailedEnd(reason: string): void {
     // Every card is this entity's, one at a time, and this end closes the one
-    // that is open. `unsettled_turn` says which shape follows: a non-`submitted`
-    // admission never retains a turn of its own, so `true` means work was
-    // already running and will open a further card for the rest of itself.
+    // that is open unless more announced work is already queued behind it.
+    // `unsettled_turn` says which shape follows: a non-`submitted` admission
+    // never retains a turn of its own, so `true` means work was already running
+    // and will open a further card for the rest of itself.
     this.deps.log.warn(
       {
         teammate: this.name,
@@ -503,41 +531,29 @@ export class AgentService {
       },
       'ending the agent display as failed for an input no runtime accepted',
     );
-    this.deps.conversationProjection.projectActivity(this.projectedAgent(), {
-      kind: 'turn.ended',
-      occurredAt: Date.now(),
-      status: 'failed',
-      reason,
-    });
-  }
-
-  private projectCompletedEnd(): void {
-    this.deps.conversationProjection.projectActivity(
-      this.projectedAgent(),
-      {
-        kind: 'turn.ended',
-        occurredAt: Date.now(),
-        status: 'completed',
-        reason: null,
-      },
-      this.refreshGate.hasPendingRefresh() ? { continues: true } : undefined,
-    );
+    this.projectTurnEnd('failed', reason);
   }
 
   private projectInterruptedEnd(): void {
     const occurredAt = Date.now();
-    const agent = this.projectedAgent();
-    this.deps.conversationProjection.projectActivity(agent, {
+    this.deps.conversationProjection.projectActivity(this.projectedAgent(), {
       kind: 'turn.interrupted',
       id: randomUUID(),
       occurredAt,
     });
-    this.deps.conversationProjection.projectActivity(agent, {
-      kind: 'turn.ended',
-      occurredAt,
-      status: 'interrupted',
-      reason: null,
-    });
+    this.projectTurnEnd('interrupted', null, occurredAt);
+  }
+
+  private projectTurnEnd(
+    status: 'completed' | 'failed' | 'interrupted',
+    reason: string | null,
+    occurredAt = Date.now(),
+  ): void {
+    this.deps.conversationProjection.projectActivity(
+      this.projectedAgent(),
+      { kind: 'turn.ended', occurredAt, status, reason },
+      this.hasAnnouncedQueuedWork() ? { continues: true } : undefined,
+    );
   }
 
   private projectedAgent(): ProjectedAgent {

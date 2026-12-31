@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type {
   AgentRuntimeEventSink,
   JsonValue,
@@ -158,6 +160,7 @@ export function extractUnagentAssistantText(message: unknown): string | null {
  * is never emitted as progress or result text.
  */
 export class UnagentLiveActivity {
+  private readonly instancePrefix = randomUUID().slice(0, 8);
   private readonly openTools = new Map<string, TrackedToolCall>();
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
@@ -169,6 +172,7 @@ export class UnagentLiveActivity {
   private lastContextUsedTokens: number | null = null;
   private sawTurnUsage = false;
   private messageSeq = 0;
+  private compactSeq = 0;
 
   constructor(private readonly events: AgentRuntimeEventSink) {}
 
@@ -184,11 +188,16 @@ export class UnagentLiveActivity {
     // progress runs start -> summarizing -> done|skipped|failed; only done
     // means the context was actually compacted.
     if (!isRecord(progress) || progress['phase'] !== 'done') return;
-    const turnId =
-      typeof params['turnId'] === 'string' ? params['turnId'] : 'compact';
+    const nativeTurnId =
+      typeof params['turnId'] === 'string' && params['turnId'] !== ''
+        ? params['turnId']
+        : null;
+    const id =
+      nativeTurnId ??
+      `unagent-${this.instancePrefix}-compact-${(this.compactSeq += 1)}`;
     this.events({
       kind: 'context.compacted',
-      id: turnId,
+      id,
       occurredAt: Date.now(),
     });
   }
@@ -285,7 +294,7 @@ export class UnagentLiveActivity {
         this.messageSeq += 1;
         this.events({
           kind: 'assistant.message',
-          id: 'unagent-msg-' + this.messageSeq,
+          id: `unagent-${this.instancePrefix}-msg-${this.messageSeq}`,
           occurredAt,
           text,
         });

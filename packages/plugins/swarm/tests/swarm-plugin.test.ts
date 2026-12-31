@@ -18,6 +18,7 @@ import type {
 } from '@excitedjs/dreamux-types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { commitWatchdogStallAlert } from '../src/board.js';
 import { TeamSwarm } from '../src/coordinator.js';
 import createSwarmPlugin from '../src/index.js';
 import { buildSwarmMcpServer } from '../src/mcp.js';
@@ -3160,5 +3161,113 @@ describe('Swarm refactor regression suite', () => {
       failed: [{ alias: 'helper-2', error: 'expected domain refusal' }],
     });
     expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('aborts commitWatchdogStallAlert without appending or emitting when stopped during async evaluate', async () => {
+    // 1. Direct commitWatchdogStallAlert gate: stop flips while evaluate() is suspended.
+    const { swarm, emit } = await createSwarm();
+    const lifecycle = { stopped: false };
+    let enteredEvaluate!: () => void;
+    const evaluateStarted = new Promise<void>((resolve) => {
+      enteredEvaluate = resolve;
+    });
+    let releaseEvaluate!: () => void;
+    const evaluateGate = new Promise<void>((resolve) => {
+      releaseEvaluate = resolve;
+    });
+
+    const directCommit = commitWatchdogStallAlert(
+      {
+        dispatcherId: 'd1',
+        team: {
+          id: 'team-test',
+          name: 'team-test',
+          workspace: '/repo',
+          closed: new Promise(() => {}),
+          leaderBusy: () => false,
+          submitLeader: async () => ({ status: 'submitted' }),
+          hooks: {} as Team['hooks'],
+          members: {
+            list: async () => [],
+            runtimes: async () => [{ id: 'm1' }],
+            spawn: async () => {
+              throw new Error('unused');
+            },
+            send: async () => ({ status: 'submitted' }),
+            close: async () => ({
+              worktree: {
+                path: '/repo',
+                branch: null,
+                cleanupState: 'not-managed',
+              },
+            }),
+          },
+        },
+        store: swarm.store,
+        roster: swarm.roster,
+        logger: silentLog,
+        lifecycle,
+        emit,
+      },
+      async () => {
+        enteredEvaluate();
+        await evaluateGate;
+        return {
+          targetAlias: 'coordinator',
+          channel: 'main',
+          text: '[stall] @coordinator should not commit after stop',
+        };
+      },
+    );
+
+    await evaluateStarted;
+    lifecycle.stopped = true;
+    releaseEvaluate();
+
+    expect(await directCommit).toBe(false);
+    expect(swarm.store.latestSeq()).toBe(0);
+    expect(emit).not.toHaveBeenCalled();
+
+    // 2. End-to-end TeamSwarm.watchdog.tick: swarm.stop() fires while commitStallAlert streams board entries.
+    await swarm.postMessage(coordinator, { text: 'Initial quiet post' });
+    emit.mockClear();
+    const seqBefore = swarm.store.latestSeq();
+    const realForEach = swarm.store.forEachEntryAfter.bind(swarm.store);
+    let streamCalls = 0;
+    let enteredCommitStream!: () => void;
+    const commitStreamStarted = new Promise<void>((resolve) => {
+      enteredCommitStream = resolve;
+    });
+    let releaseCommitStream!: () => void;
+    const commitStreamGate = new Promise<void>((resolve) => {
+      releaseCommitStream = resolve;
+    });
+
+    const spy = vi
+      .spyOn(swarm.store, 'forEachEntryAfter')
+      .mockImplementation(async (afterSeq, visitor) => {
+        streamCalls += 1;
+        // Call 1 is hasCandidate; call 2 is commitStallAlert's evaluate.
+        if (streamCalls === 2) {
+          enteredCommitStream();
+          await commitStreamGate;
+        }
+        return realForEach(afterSeq, visitor);
+      });
+
+    try {
+      const tickPromise = swarm.watchdog.tick(
+        Date.now() + DEFAULT_SWARM_CONFIG.stallIdleThresholdMs + 1_000,
+      );
+      await commitStreamStarted;
+      swarm.stop();
+      releaseCommitStream();
+
+      expect(await tickPromise).toBe(false);
+      expect(swarm.store.latestSeq()).toBe(seqBefore);
+      expect(emit).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

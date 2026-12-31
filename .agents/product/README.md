@@ -975,9 +975,14 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   [split-streaming-display-from-pushback](/.agents/tasks/architecture/split-streaming-display-from-pushback/requirement.md);
   error-termination and provider parity in
   [fix-feishu-cot-error-termination](/.agents/tasks/channel/fix-feishu-cot-error-termination/README.md).)
-  When a newer inbound anchor supersedes an open card, that old presentation
+  An inbound message moves the recipient's COT anchor and opens its receipt card
+  when Core publishes `teammate.input` for that message, so refused, closed, or
+  duplicate submissions never open a ghost card or disturb an open card. When a
+  newer admitted inbound anchor supersedes an open card, that old presentation
   closes successfully and activity continues on the new anchor; route release,
   Team or session close, and runtime interruption remain interrupted.
+  (Decision: 2026-12-31 single-timeline COT ruling in
+  [refactor plugin platform and Swarm](/.agents/tasks/architecture/refactor-plugin-platform-and-swarm/requirement.md).)
 
 ## Failures the model sees
 

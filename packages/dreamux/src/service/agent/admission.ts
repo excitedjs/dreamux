@@ -194,13 +194,13 @@ export function asCompletionDeliveryResult(
  *
  * `submitted` produces a turn whose runtime will report a native `turn.ended`.
  * `duplicate` never opened a new surface. `appended` is not a failure — when a
- * turn is already unsettled, that active turn's native `turn.ended` closes the
- * surface; when no turn is unsettled (for example an extension command handled
- * on an idle runtime), `AgentService` settles the surface as `completed`
- * itself. Every remaining outcome is `failed`: nothing answered the input, so
- * only the reason differs. Another stated mapping of the one decision, for the
- * same reason as {@link toSubmissionResult} and
- * {@link asCompletionDeliveryResult}.
+ * turn is already unsettled or another announced input is queued behind it,
+ * that work's terminal closes the stream; when no other work remains (for
+ * example an extension command handled on an idle runtime), `AgentService`
+ * settles the stream as `completed` itself. Every remaining outcome is `failed`:
+ * nothing answered the input, so only the reason differs. Another stated
+ * mapping of the one decision, for the same reason as
+ * {@link toSubmissionResult} and {@link asCompletionDeliveryResult}.
  */
 export function failedAdmissionReason(result: TurnAdmission): string | null {
   switch (result.status) {

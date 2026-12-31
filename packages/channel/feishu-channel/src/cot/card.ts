@@ -31,10 +31,9 @@ import {
   TRUNCATION_MARKER,
   truncateEscaped,
 } from './bytes.js';
-import {
-  scopedSegmentId,
-  type CotAdjacentMergeResult,
-  type CotPresentationMode,
+import type {
+  CotAdjacentMergeResult,
+  CotPresentationMode,
 } from './recipients.js';
 
 /** The one activity member this display layer renders as a tool row. */
@@ -304,12 +303,8 @@ export function reasoningPartKey(
  */
 export function reasoningDisplayId(
   activity: Pick<CotReasoningActivity, 'id' | 'partIndex'>,
-  segmentSeq = 0,
 ): string {
-  return opaqueDisplayId(
-    'reasoning',
-    scopedSegmentId(reasoningPartKey(activity), segmentSeq),
-  );
+  return opaqueDisplayId('reasoning', reasoningPartKey(activity));
 }
 
 /**
@@ -644,12 +639,8 @@ function preserveSpacing(text: string): string {
  */
 function publicToolCallStartEvents(
   event: CotToolCallActivity,
-  segmentSeq = 0,
 ): FeishuCotEventInput[] {
-  const toolCallId = opaqueDisplayId(
-    'call',
-    scopedSegmentId(event.id, segmentSeq),
-  );
+  const toolCallId = opaqueDisplayId('call', event.id);
   const toolCallName =
     event.action === null ? event.toolName : ACTION_TOOL_NAMES[event.action];
   const icon: CotToolIcon =
@@ -669,15 +660,13 @@ function publicToolCallStartEvents(
 /** Allowlisted public-progress tool-result projection: status word only. */
 function publicToolCallResultEvents(
   event: CotToolCallActivity,
-  segmentSeq = 0,
 ): FeishuCotEventInput[] {
-  const scoped = scopedSegmentId(event.id, segmentSeq);
   return [
     checkedEvent({
       eventType: 'TOOL_CALL_RESULT',
       content: {
-        messageId: opaqueDisplayId('result', scoped),
-        toolCallId: opaqueDisplayId('call', scoped),
+        messageId: opaqueDisplayId('result', event.id),
+        toolCallId: opaqueDisplayId('call', event.id),
         content: {
           type: 'text',
           text: event.status === 'failed' ? 'Failed' : 'Completed',
@@ -690,12 +679,8 @@ function publicToolCallResultEvents(
 
 export function toolCallStartEvents(
   event: CotToolCallActivity,
-  segmentSeq = 0,
 ): FeishuCotEventInput[] {
-  const toolCallId = opaqueDisplayId(
-    'call',
-    scopedSegmentId(event.id, segmentSeq),
-  );
+  const toolCallId = opaqueDisplayId('call', event.id);
   const presentation = toolPresentation(event);
   return [
     checkedEvent({
@@ -722,21 +707,19 @@ export function toolCallStartEvents(
 export function projectToolCallStart(
   event: CotToolCallActivity,
   mode: CotPresentationMode,
-  segmentSeq = 0,
 ): FeishuCotEventInput[] {
   return mode === 'on'
-    ? publicToolCallStartEvents(event, segmentSeq)
-    : toolCallStartEvents(event, segmentSeq);
+    ? publicToolCallStartEvents(event)
+    : toolCallStartEvents(event);
 }
 
 export function projectToolCallResult(
   event: CotToolCallActivity,
   mode: CotPresentationMode,
-  segmentSeq = 0,
 ): FeishuCotEventInput[] {
   return mode === 'on'
-    ? publicToolCallResultEvents(event, segmentSeq)
-    : toolCallResultEvents(event, segmentSeq);
+    ? publicToolCallResultEvents(event)
+    : toolCallResultEvents(event);
 }
 
 /**
@@ -853,11 +836,9 @@ function jsonBytes(value: unknown): number {
 
 export function toolCallResultEvents(
   event: CotToolCallActivity,
-  segmentSeq = 0,
 ): FeishuCotEventInput[] {
-  const scoped = scopedSegmentId(event.id, segmentSeq);
-  const messageId = opaqueDisplayId('result', scoped);
-  const toolCallId = opaqueDisplayId('call', scoped);
+  const messageId = opaqueDisplayId('result', event.id);
+  const toolCallId = opaqueDisplayId('call', event.id);
   const presentation = toolPresentation(event);
   const failed = event.status === 'failed';
   const statusText = failed ? 'Failed' : 'Completed';

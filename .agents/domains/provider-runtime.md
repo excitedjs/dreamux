@@ -1480,9 +1480,13 @@ result text. A daemon without the capability fails loudly with
 reasoning (`session.reasoning`
 and `model/message.message.reasoning`) is never forwarded as progress or final
 response text. The provider emits only COMPLETED `model/message` assistant
-messages as `assistant.message` activities, with monotonic process-local
-display block ids (`unagent-msg-*`) because upstream `AssistantMessage`
-carries no native message id; `session.delta` is intentionally ignored to
+messages as `assistant.message` activities, with per-instance process-local
+display block ids (`unagent-<instance>-msg-*`, and fallback
+`unagent-<instance>-compact-*` when `turnId` is absent) because upstream
+`AssistantMessage` carries no native message id (matching `PiLiveActivity`'s
+`pi-<instance>-{msg,turn,compact}-*` and Antigravity `AcpActivity`'s fallback
+`acp-<instance>-{reasoning,message}-*` so multiple runtime generations in one
+process never reuse live display ids); `session.delta` is intentionally ignored to
 avoid emitting a snapshot per cumulative delta and flooding card consumers
 until Dreamux defines a neutral streaming-text contract. Submissions settle
 strictly on `turn/completed`, never on `turn.submit` admission or tool calls.

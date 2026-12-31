@@ -30,9 +30,11 @@ export class FeishuTeamSubmitter {
    * Collaboration Space claims. Core decides nothing about which: naming a Team
    * or naming none is the Channel's decision, stated in the Command.
    *
-   * The Channel takes its own anchor before invoking Core. The caller-owned
-   * source id is retained only to recognize the submitted turn whose body is
-   * already visible at that anchor; placement never waits on projection.
+   * The Channel registers the visible message's anchor under its caller-owned
+   * `sourceId` before invoking Core. The COT adapter switches to that anchor
+   * and opens the receipt card only when Core publishes `teammate.input` for
+   * that `sourceId`, so refused or deduplicated submissions never open a ghost
+   * card or disturb an open one.
    */
   async submit(
     teamName: string | null,
@@ -109,12 +111,11 @@ export class FeishuTeamSubmitter {
           this.opts.reactions!.abortMessage(submission.anchor.messageId);
         } else {
           // `ambiguous` and non-shutdown `error` do not prove Core declined
-          // admission; keep `Get` (same policy as COT's optimistic anchor) so a
-          // reply, `/cot on`, Team close, or session close clears it.
+          // admission; keep `Get` so a reply, `/cot on`, Team close, or
+          // session close clears it.
           this.opts.reactions!.markUncertain(submission.anchor.messageId);
         }
       }
-      if (submissionProvesNoAdmission(outcome)) inbound?.retire();
       return outcome;
     } catch (error) {
       if (reactionClaimed) {

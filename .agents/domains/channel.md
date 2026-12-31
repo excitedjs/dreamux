@@ -77,8 +77,8 @@ the Channel-owned mutation tail. That split is what makes
 subscribe-before-admission provable.
 
 For Feishu, the session composes and closes the bot, access, routing, outbound,
-display, and tool owners. `FeishuTeamSubmitter` owns liveness, the COT anchor,
-Core submission, and anchor retirement/release. `FeishuInboundRouter` owns
+display, and tool owners. `FeishuTeamSubmitter` owns liveness, pending inbound
+COT correlation registration/release, and Core submission. `FeishuInboundRouter` owns
 delivery/fallback and slash routing. Provisioning holds the submitter and keeps
 the first submission inside its `inFlight` and `guarded` operation: waiters
 must not proceed after route publication but before that submission settles.
@@ -1671,20 +1671,23 @@ between chats moves its one card rather than growing a second. None of it is
 durable — closing or restarting the session loses every anchor and open-card
 reference by design, with no restore, replay, or backfill.
 
-Only a Channel user message moves an anchor, and the Channel moves it at the
-moment it submits rather than after Core answers: the anchor is the Channel's
-own state, which Core neither carries nor validates, and waiting for Core to
-confirm admission was what pushed the user's own body and any early activity
-onto the predecessor card. Taking it closes the recipient's open card as
-interrupted — a card still open at that moment is showing work the runtime never
-reported an end for, so the newer message cut it off rather than finishing it —
-replaces the standing anchor, and opens the successor under the new message with
-an opening label that claims nothing about admission, without waiting for a
-settlement or a native turn end; a submission Core proves it did not admit
-retires that anchor again, closing the spent card and leaving the recipient
-anchorless rather than restoring its predecessor, while an ambiguous outcome
-proves nothing and leaves the new anchor standing. A Reply is outbound only: its
-receipt never
+Only a Channel user message moves an anchor, and the Channel advances it on the
+single Core event timeline when Core publishes `teammate.input` for that
+message's `sourceId` (2026-12-31 operator ruling in
+[refactor-plugin-platform-and-swarm](/.agents/tasks/architecture/refactor-plugin-platform-and-swarm/requirement.md)).
+Before calling Core, `FeishuTeamSubmitter` registers `{ recipientKey, anchor }`
+in `FeishuInboundCorrelations` keyed by `sourceId` without creating state,
+moving the anchor, or opening a card (and route release drops pending anchors
+for that target via `dropForTarget`). When Core admits the input and publishes
+`teammate.input(sourceId)`, `FeishuCotAdapter.onInput` claims that pending
+anchor (matching both `sourceId` and `recipientKey`), re-checks live COT mode
+and the leader fence, closes any still-open predecessor card as done, replaces
+the standing anchor, opens the successor receipt card under the new message,
+and suppresses echoing the already-visible user body. Because the anchor moves
+only when Core publishes `teammate.input`, refused, closed, or duplicate
+submissions never open a ghost card or disturb an open card, and no
+pre-admission anchor rollback path exists; `finally` simply releases any
+unclaimed correlation entry. A Reply is outbound only: its receipt never
 creates, replaces, defers, or retires an anchor and never opens, moves, or closes
 a card. A bind card that was sent may initialize a TeamLeader that has no standing
 anchor and never replaces one (see *Routing notification cards*), while the
@@ -1828,12 +1831,12 @@ an operator is watching has finished. When `event.continues === true` (Core
 already has queued follow-up work for the Agent, such as a pending launch
 refresh or a future `/new` / `/clear` session reset), `FeishuCotAdapter.finishCard`
 closes any open reasoning parts, renders a verbose failure `reason` onto the
-card, clears `openCalls`, and increments `CotPresentation.segmentSeq` before
-returning without detaching or closing the active card. Threading `segmentSeq`
-through `scopedSegmentId` on all native display IDs (`TEXT_MESSAGE_START`,
-`REASONING_START`, `TOOL_CALL_START`/`TOOL_CALL_RESULT`, and usage) ensures
-subsequent runtime generations sharing that continued card never collide on
-reset provider sequence IDs while completing or failing on that same card. The end's three statuses are the
+card, and clears `openCalls` before returning without detaching or closing the
+active card. Feishu COT retains stateless `opaqueDisplayId(kind, nativeId)`
+derivation without a cross-generation display-ID wrapper or mapping table;
+runtimes whose streaming protocols lack native message/turn/compaction IDs
+(`pi`, `unagent`, `antigravity` ACP) emit per-instance process-local unique IDs
+so multi-generation turns on the same continued card never collide. The end's three statuses are the
 card's three terminals, and they are spelled across two AG-UI events, not one:
 `completed` and `interrupted` are `RUN_FINISHED` statuses (`done` and
 `interrupted`), while `failed` is the separate `RUN_ERROR` event. `RUN_FINISHED`
@@ -1882,16 +1885,15 @@ therefore harmless. A create or append the platform refuses abandons only that
 presentation: the standing anchor survives it, and the next opening activity may
 open a card there again.
 
-Facts Core publishes synchronously inside the admitting call land on the
-successor card, not the predecessor, because the Channel takes its anchor and
-writes its receipt before it calls Core. What remains is the window that opens
-between that receipt and Core's answer: a submission Core disproves leaves a
-spent card on the message that produced no turn, because retiring the anchor
-closes that card as interrupted rather than erasing it. That window,
-the exceptionally early native end, and a tool result crossing an anchor
-replacement are operator-adjudicated accepted losses, recorded with their
-reasoning in the
-[task verification record](/.agents/tasks/channel/feishu-cot-conversation-cards/verification.md).
+Because the Channel advances the anchor and opens the successor receipt card
+inside `onInput` when Core synchronously publishes `teammate.input(sourceId)`,
+all subsequent activity Core emits for that turn lands on the successor card,
+while refused, closed, or duplicate submissions never open a spent card or
+disturb a predecessor card (superseding the earlier pre-admission receipt
+window recorded in the
+[historical task verification record](/.agents/tasks/channel/feishu-cot-conversation-cards/verification.md)).
+An exceptionally early native end or a tool result crossing an anchor
+replacement remain the only narrow ordering edges on the display stream.
 
 Every admitted input publishes exactly one `teammate.input`, and the runtime's
 own stream carries everything after it; an entity whose conversation is out of
