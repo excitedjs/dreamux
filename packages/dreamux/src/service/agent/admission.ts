@@ -189,14 +189,18 @@ export function asCompletionDeliveryResult(
 
 /**
  * Why an admission that produced no turn fails the display surface its input
- * opened; `null` when a turn exists and the runtime will end it.
+ * opened; `null` when the outcome is not a failure (`submitted`, `duplicate`,
+ * or `appended`).
  *
- * Only a `submitted` admission produces a turn, and only a live turn's runtime
- * ever reports a native end — so every other outcome would leave that surface
- * open forever. All four are the same verdict, `failed`: nothing answered the
- * input. Only the reason differs, so only the reason is returned. Another
- * stated mapping of the one decision, for the same reason as
- * {@link toSubmissionResult} and {@link asCompletionDeliveryResult}.
+ * `submitted` produces a turn whose runtime will report a native `turn.ended`.
+ * `duplicate` never opened a new surface. `appended` is not a failure — when a
+ * turn is already unsettled, that active turn's native `turn.ended` closes the
+ * surface; when no turn is unsettled (for example an extension command handled
+ * on an idle runtime), `AgentService` settles the surface as `completed`
+ * itself. Every remaining outcome is `failed`: nothing answered the input, so
+ * only the reason differs. Another stated mapping of the one decision, for the
+ * same reason as {@link toSubmissionResult} and
+ * {@link asCompletionDeliveryResult}.
  */
 export function failedAdmissionReason(result: TurnAdmission): string | null {
   switch (result.status) {

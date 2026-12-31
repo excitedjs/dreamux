@@ -225,6 +225,13 @@ export interface CotPresentation {
   messageId: string | null;
   readonly outbox: CotOutbox;
   readonly reasoningParts: CotOpenReasoningParts;
+  /**
+   * Monotonic display segment for this open card, incremented whenever
+   * `finishCard` keeps the card alive across a `continues: true` turn end so a
+   * replacement runtime generation's reset native ids never collide on the same
+   * card.
+   */
+  segmentSeq: number;
   /** When this presentation's last append call started; null before the first. */
   lastAppendStartedAt: number | null;
   terminalIntent: FeishuCotTerminal | null;
@@ -232,6 +239,18 @@ export interface CotPresentation {
   quarantined: boolean;
   flushQueued: boolean;
   closed: boolean;
+}
+
+/**
+ * Scope one native display id to a card's current continuation segment.
+ *
+ * Segment `0` returns `sourceId` unchanged so single-generation cards hash
+ * identically; later segments prefix `${segmentSeq}\0` so a restarted runtime
+ * generation that resets local sequence counters never overwrites earlier rows
+ * on the same open card.
+ */
+export function scopedSegmentId(sourceId: string, segmentSeq: number): string {
+  return segmentSeq === 0 ? sourceId : `${segmentSeq}\0${sourceId}`;
 }
 
 export function createCotPresentation(input: {
@@ -250,6 +269,7 @@ export function createCotPresentation(input: {
     messageId: null,
     outbox: new CotOutbox(),
     reasoningParts: new Map(),
+    segmentSeq: 0,
     lastAppendStartedAt: null,
     terminalIntent: null,
     quarantined: false,

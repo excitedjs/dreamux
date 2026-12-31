@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Honor `TeammateActivityEvent.continues` in `FeishuCotAdapter.finishCard` so a retiring turn's `turn.ended` still renders any verbose failure reason and clears `openCalls` without closing the active COT card when Core already has queued follow-up work (such as a pending launch refresh).",
+      "comment": "Honor `TeammateActivityEvent.continues` in `FeishuCotAdapter.finishCard`: close any open reasoning parts, render any verbose failure reason, clear `openCalls`, and advance `CotPresentation.segmentSeq` (threading `scopedSegmentId` through text, reasoning, tool-call, and usage display IDs) without detaching or closing the active COT card when Core already has queued follow-up work across runtime generations.",
       "type": "patch",
       "packageName": "@excitedjs/feishu-channel"
     }

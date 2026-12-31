@@ -3,7 +3,6 @@ import type {
   TeamPluginMemberSummary,
 } from '@excitedjs/dreamux-types';
 
-import { isSwarmDonePost } from './mentions.js';
 import {
   COORDINATOR_ALIAS,
   DEFAULT_CHANNEL,
@@ -12,6 +11,7 @@ import {
   type SwarmMemberRecord,
   type SwarmPluginConfig,
   type SwarmStateFile,
+  type WatchdogEpochView,
 } from './types.js';
 
 export interface StallWatchdogAlert {
@@ -29,15 +29,12 @@ export interface StallWatchdogHost {
   isLeaderBusy(): boolean;
   /**
    * Inspect the current epoch under the store lock without copying state or
-   * board arrays, short-circuiting quiet/dormant ticks in O(1) before querying
-   * Core member status.
+   * board arrays. Quiet/already-alerted ticks short-circuit in O(1) with zero
+   * disk reads before querying Core member status.
    */
   hasCandidate(
     now: number,
-    evaluate: (
-      state: SwarmStateFile,
-      board: readonly SwarmBoardEntry[],
-    ) => boolean,
+    evaluate: (epoch: WatchdogEpochView) => Promise<boolean>,
   ): Promise<boolean>;
   listCoreMembers(): Promise<readonly WatchdogCoreMember[]>;
   /**
@@ -46,10 +43,7 @@ export interface StallWatchdogHost {
    * doorbells outside the lock.
    */
   commitStallAlert(
-    evaluate: (
-      state: SwarmStateFile,
-      board: readonly SwarmBoardEntry[],
-    ) => StallWatchdogAlert | null,
+    evaluate: (epoch: WatchdogEpochView) => Promise<StallWatchdogAlert | null>,
   ): Promise<boolean>;
 }
 
@@ -101,15 +95,14 @@ export class StallWatchdog {
       if (this.host.isLeaderBusy()) return false;
       const mayStall = await this.host.hasCandidate(
         now,
-        (state, board) =>
-          evaluateStallCandidate(
-            state,
-            board,
+        async (epoch) =>
+          (await evaluateStallCandidate(
+            epoch,
             now,
             this.config.stallIdleThresholdMs,
             this.config.stallCooldownMs,
             null,
-          ) !== null,
+          )) !== null,
       );
       if (!mayStall || this.stopped || this.host.isLeaderBusy()) return false;
 
@@ -118,12 +111,11 @@ export class StallWatchdog {
 
       const coreByConcrete = new Map(coreMembers.map((m) => [m.name, m]));
 
-      return await this.host.commitStallAlert((state, board) => {
+      return await this.host.commitStallAlert(async (epoch) => {
         if (this.stopped || this.host.isLeaderBusy()) return null;
-        if (hasBusyActiveMember(state, coreByConcrete)) return null;
-        const verified = evaluateStallCandidate(
-          state,
-          board,
+        if (hasBusyActiveMember(epoch.state, coreByConcrete)) return null;
+        const verified = await evaluateStallCandidate(
+          epoch,
           now,
           this.config.stallIdleThresholdMs,
           this.config.stallCooldownMs,
@@ -134,7 +126,7 @@ export class StallWatchdog {
         return {
           targetAlias: verified.targetAlias,
           channel:
-            getOwn(state.channels, channel)?.archived === false
+            getOwn(epoch.state.channels, channel)?.archived === false
               ? channel
               : DEFAULT_CHANNEL,
           text: `[stall] @${verified.targetAlias} ${verified.reason} (#${seq} in #${channel}) while all members are idle. Call read_board(since=${seq - 1}, channel="${channel}") to review the context, assign the next step, or post [done] in #main.`,
@@ -176,50 +168,28 @@ function hasBusyActiveMember(
   return false;
 }
 
-function evaluateStallCandidate(
-  state: SwarmStateFile,
-  board: readonly SwarmBoardEntry[],
+async function evaluateStallCandidate(
+  epoch: WatchdogEpochView,
   now: number,
   idleThresholdMs: number,
   cooldownMs: number,
   coreByConcrete: ReadonlyMap<string, WatchdogCoreMember> | null,
-): StallCandidate | null {
+): Promise<StallCandidate | null> {
+  const { state, lastRealPost, stallsAfterLastReal, lastPostByAuthor } = epoch;
   if (!state.active) return null;
-  const liveMembers = Object.values(state.members).filter((m) =>
-    isActiveWatchdogMember(m, coreByConcrete),
-  );
-
-  const isArchived = (channel: string): boolean => {
-    const ch = getOwn(state.channels, channel);
-    return ch === undefined || ch.archived;
-  };
-
-  // Only evaluate board entries strictly after the latest coordinator `[done]` post.
-  let lastDoneIndex = -1;
-  for (let i = board.length - 1; i >= 0; i -= 1) {
-    if (isSwarmDonePost(board[i]!)) {
-      lastDoneIndex = i;
-      break;
-    }
-  }
-  const epochBoard =
-    lastDoneIndex >= 0 ? board.slice(lastDoneIndex + 1) : board;
-
-  const lastRealPost = findLastEntry(epochBoard, (e) => e.kind !== 'stall');
   if (lastRealPost === null) return null;
   if (now - lastRealPost.ts < idleThresholdMs) return null;
 
-  const stalls = epochBoard.filter(
-    (entry) => entry.kind === 'stall' && entry.seq > lastRealPost.seq,
-  );
-  const firstStall = stalls[0];
+  // O(1) zero-disk path once the current quiet interval has already alerted.
+  const firstStall = stallsAfterLastReal[0];
   if (firstStall !== undefined) {
     if (
-      stalls.length > 1 ||
+      stallsAfterLastReal.length > 1 ||
       firstStall.mentions.includes(COORDINATOR_ALIAS) ||
       now - firstStall.ts < cooldownMs
-    )
+    ) {
       return null;
+    }
     return {
       targetAlias: COORDINATOR_ALIAS,
       trigger: firstStall,
@@ -227,22 +197,29 @@ function evaluateStallCandidate(
     };
   }
 
-  // Mentions and replies can cross channels.
-  const lastReplyByAuthor = new Map<string, number>();
-  for (const entry of epochBoard) {
-    if (entry.kind === 'stall') continue;
-    lastReplyByAuthor.set(entry.from, entry.seq);
-  }
+  const liveMembers = Object.values(state.members).filter((m) =>
+    isActiveWatchdogMember(m, coreByConcrete),
+  );
+  const isArchived = (channel: string): boolean => {
+    const ch = getOwn(state.channels, channel);
+    return ch === undefined || ch.archived;
+  };
 
-  // Priority 1: unanswered @mention in an active (non-archived) channel.
-  for (const entry of epochBoard) {
-    if (entry.kind === 'stall') continue;
-    if (isArchived(entry.channel)) continue;
+  // Single streaming pass in O(1) memory: stop immediately on the first
+  // Priority-1 unanswered @mention, while retaining only the first Priority-2
+  // unread plain post in case no Priority-1 mention exists.
+  let priority1: StallCandidate | null = null;
+  let priority2: StallCandidate | null = null;
+
+  await epoch.forEachEpochEntry((entry) => {
+    if (entry.kind === 'stall' || isArchived(entry.channel)) return;
+
+    // Priority 1: unanswered @mention in an active channel (replies cross channels).
     for (const mentioned of entry.mentions) {
-      if ((lastReplyByAuthor.get(mentioned) ?? 0) > entry.seq) continue;
+      if ((lastPostByAuthor.get(mentioned)?.seq ?? 0) > entry.seq) continue;
       if (mentioned === COORDINATOR_ALIAS) {
         const cursor = getOwn(state.coordinatorReadSeq, entry.channel) ?? 0;
-        return {
+        priority1 = {
           targetAlias: COORDINATOR_ALIAS,
           trigger: entry,
           reason:
@@ -250,6 +227,7 @@ function evaluateStallCandidate(
               ? 'has an unread mention'
               : 'has an unanswered mention',
         };
+        return false;
       }
       const member = getOwn(state.members, mentioned);
       if (
@@ -257,7 +235,7 @@ function evaluateStallCandidate(
         isActiveWatchdogMember(member, coreByConcrete)
       ) {
         const cursor = getOwn(member.readSeq, entry.channel) ?? 0;
-        return {
+        priority1 = {
           targetAlias: member.alias,
           trigger: entry,
           reason:
@@ -265,23 +243,21 @@ function evaluateStallCandidate(
               ? 'has an unread mention'
               : 'has an unanswered mention',
         };
+        return false;
       }
     }
-  }
 
-  // Priority 2: unread plain posts in an active channel.
-  for (const entry of epochBoard) {
-    if (entry.kind === 'stall') continue;
-    if (entry.mentions.length > 0) continue;
-    if (isArchived(entry.channel)) continue;
+    // Priority 2: first unread plain post in an active channel.
+    if (priority2 !== null || entry.mentions.length > 0) return;
     if (entry.from !== COORDINATOR_ALIAS) {
       const coordCursor = getOwn(state.coordinatorReadSeq, entry.channel) ?? 0;
       if (entry.seq > coordCursor) {
-        return {
+        priority2 = {
           targetAlias: COORDINATOR_ALIAS,
           trigger: entry,
           reason: 'has an unread board post',
         };
+        return;
       }
     }
     for (const member of liveMembers) {
@@ -289,14 +265,18 @@ function evaluateStallCandidate(
       if (!member.channels.includes(entry.channel)) continue;
       const cursor = getOwn(member.readSeq, entry.channel) ?? 0;
       if (entry.seq > cursor) {
-        return {
+        priority2 = {
           targetAlias: member.alias,
           trigger: entry,
           reason: 'has an unread board post',
         };
+        return;
       }
     }
-  }
+  });
+
+  if (priority1 !== null) return priority1;
+  if (priority2 !== null) return priority2;
 
   // Priority 3: a round with no outstanding reads or replies still needs closure.
   return {
@@ -304,15 +284,4 @@ function evaluateStallCandidate(
     trigger: lastRealPost,
     reason: 'needs to move the swarm forward or close the round',
   };
-}
-
-function findLastEntry(
-  board: readonly SwarmBoardEntry[],
-  predicate: (entry: SwarmBoardEntry) => boolean,
-): SwarmBoardEntry | null {
-  for (let i = board.length - 1; i >= 0; i -= 1) {
-    const entry = board[i]!;
-    if (predicate(entry)) return entry;
-  }
-  return null;
 }

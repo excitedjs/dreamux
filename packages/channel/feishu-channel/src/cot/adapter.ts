@@ -53,17 +53,14 @@ import type { FeishuTarget } from '../routing/target.js';
 import {
   COT_CONTEXT_COMPACTED_LABEL,
   COT_TURN_INTERRUPTED_LABEL,
-  FEISHU_COT_OPENING_LABELS,
   inputDisplayContent,
   mergeAdjacentReasoningDelta,
-  publicInputDisplayContent,
-  publicToolCallResultEvents,
-  publicToolCallStartEvents,
+  openingReceiptEvents,
+  projectToolCallResult,
+  projectToolCallStart,
   runStartedEvent,
   textMessageEvents,
   tokenUsageSummary,
-  toolCallResultEvents,
-  toolCallStartEvents,
   type CotReasoningActivity,
   type CotToolCallActivity,
   type FeishuCotTerminal,
@@ -89,6 +86,7 @@ import {
   inboundRecipient,
   matchesReleasedTarget,
   prepareVisibleAnchor,
+  scopedSegmentId,
   type CotAdjacentMerge,
   type CotPresentation,
   type CotPresentationMode,
@@ -392,7 +390,12 @@ export class FeishuCotAdapter {
     const state = ensureCotState(this.states, identity);
     this.advanceAnchor(key, state, anchor);
     const release = this.inboundCorrelations.begin(input.sourceId);
-    this.openReceipt(key, state, mode);
+    this.acceptOpeningActivityForState(
+      key,
+      state,
+      openingReceiptEvents(),
+      mode,
+    );
     return {
       release,
       retire: () => {
@@ -423,10 +426,7 @@ export class FeishuCotAdapter {
     const found = this.stateFor(event);
     if (found === null) return;
     if (this.inboundCorrelations.consume(event.sourceId)) return;
-    const content =
-      found.mode === 'on'
-        ? publicInputDisplayContent(event)
-        : inputDisplayContent(event);
+    const content = inputDisplayContent(event, found.mode);
     if (content === null) return;
     this.acceptDisplayText(
       found.key,
@@ -436,29 +436,6 @@ export class FeishuCotAdapter {
       content,
       'input',
       found.mode,
-    );
-  }
-
-  /** Pick one independent flavour label when this append-only card opens. */
-  private openReceipt(
-    key: string,
-    state: CotState,
-    mode: CotPresentationMode,
-  ): void {
-    const label =
-      FEISHU_COT_OPENING_LABELS[
-        Math.floor(Math.random() * FEISHU_COT_OPENING_LABELS.length)
-      ]!;
-    this.acceptOpeningActivityForState(
-      key,
-      state,
-      textMessageEvents({
-        namespace: 'receipt',
-        sourceId: randomUUID(),
-        role: 'assistant',
-        content: label,
-      }),
-      mode,
     );
   }
 
@@ -550,11 +527,9 @@ export class FeishuCotAdapter {
     mode: CotPresentationMode,
   ): void {
     if (state.anchor === null) return;
+    const segmentSeq = state.active?.segmentSeq ?? 0;
     if (event.status === 'started') {
-      const events =
-        mode === 'on'
-          ? publicToolCallStartEvents(event)
-          : toolCallStartEvents(event);
+      const events = projectToolCallStart(event, mode, segmentSeq);
       if (events.length === 0) return;
       const accepted = this.acceptOpeningActivityForState(
         key,
@@ -582,10 +557,7 @@ export class FeishuCotAdapter {
       state.openCalls.delete(event.id);
       return;
     }
-    const events =
-      mode === 'on'
-        ? publicToolCallResultEvents(event)
-        : toolCallResultEvents(event);
+    const events = projectToolCallResult(event, mode, presentation.segmentSeq);
     state.openCalls.delete(event.id);
     if (events.length === 0) return;
     if (
@@ -609,7 +581,7 @@ export class FeishuCotAdapter {
     if (state.anchor === null) return;
     const events = textMessageEvents({
       namespace,
-      sourceId: displayId,
+      sourceId: scopedSegmentId(displayId, state.active?.segmentSeq ?? 0),
       role,
       content,
     });
@@ -645,6 +617,7 @@ export class FeishuCotAdapter {
     const projection = planReasoningActivity(
       activity,
       state.active?.reasoningParts,
+      state.active?.segmentSeq ?? 0,
     );
     if (projection === null) return;
     const accepted = this.acceptOpeningActivityForState(
@@ -676,9 +649,10 @@ export class FeishuCotAdapter {
    * that exists only to be closed. That also makes a repeated end harmless.
    *
    * When `continues` is `true`, Core has already queued follow-up work on this
-   * open card (such as a pending launch refresh or session handoff): print any
-   * terminal reason and clear open tool calls for the ending turn, then leave
-   * the card open for the continuation.
+   * open card (such as a pending launch refresh or session handoff): close any
+   * open reasoning blocks, print any terminal reason, clear open tool calls,
+   * and advance `segmentSeq` so the replacement runtime's display ids never
+   * collide on this open card.
    */
   private finishCard(
     key: string,
@@ -687,7 +661,15 @@ export class FeishuCotAdapter {
     mode: CotPresentationMode,
     continues: boolean,
   ): void {
-    if (state.active === null) return;
+    const presentation = state.active;
+    if (presentation === null) return;
+    if (
+      continues &&
+      this.closeOpenReasoning(state, presentation) &&
+      presentation.phase === 'writing'
+    ) {
+      this.writer.schedule(key, state, presentation);
+    }
     if (mode === 'verbose' && end.reason !== null) {
       this.acceptDisplayText(
         key,
@@ -700,7 +682,10 @@ export class FeishuCotAdapter {
       );
     }
     state.openCalls.clear();
-    if (continues) return;
+    if (continues) {
+      presentation.segmentSeq += 1;
+      return;
+    }
     this.detach(key, state, end.status);
     this.reapState(key, state);
   }
@@ -820,9 +805,9 @@ export class FeishuCotAdapter {
   private closeOpenReasoning(
     state: CotState,
     presentation: CotPresentation,
-  ): void {
+  ): boolean {
     const events = closeReasoningParts(presentation.reasoningParts);
-    if (events.length > 0) this.writer.admit(state, presentation, events);
+    return events.length > 0 && this.writer.admit(state, presentation, events);
   }
 
   /**

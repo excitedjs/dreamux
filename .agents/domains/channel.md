@@ -1827,9 +1827,13 @@ submissions into one native turn, so settlement could never say whether the card
 an operator is watching has finished. When `event.continues === true` (Core
 already has queued follow-up work for the Agent, such as a pending launch
 refresh or a future `/new` / `/clear` session reset), `FeishuCotAdapter.finishCard`
-still renders a verbose failure `reason` onto the card and clears `openCalls`,
-then returns without detaching or closing the active card so the continuation
-turn completes or fails on that same card. The end's three statuses are the
+closes any open reasoning parts, renders a verbose failure `reason` onto the
+card, clears `openCalls`, and increments `CotPresentation.segmentSeq` before
+returning without detaching or closing the active card. Threading `segmentSeq`
+through `scopedSegmentId` on all native display IDs (`TEXT_MESSAGE_START`,
+`REASONING_START`, `TOOL_CALL_START`/`TOOL_CALL_RESULT`, and usage) ensures
+subsequent runtime generations sharing that continued card never collide on
+reset provider sequence IDs while completing or failing on that same card. The end's three statuses are the
 card's three terminals, and they are spelled across two AG-UI events, not one:
 `completed` and `interrupted` are `RUN_FINISHED` statuses (`done` and
 `interrupted`), while `failed` is the separate `RUN_ERROR` event. `RUN_FINISHED`

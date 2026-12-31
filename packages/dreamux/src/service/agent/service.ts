@@ -328,10 +328,17 @@ export class AgentService {
         if (interruptedByUser) return admission;
         // Only a `submitted` admission produces a turn, and only a turn's
         // runtime ever reports a native end. Every other outcome would leave
-        // the surface this input just opened waiting forever, so Core ends it
-        // itself and says why.
+        // the surface this input just opened waiting forever unless an
+        // `appended` input joined an active turn that will end it natively.
         const failure = failedAdmissionReason(admission);
-        if (failure !== null) this.projectFailedEnd(failure);
+        if (failure !== null) {
+          this.projectFailedEnd(failure);
+        } else if (
+          admission.status === 'appended' &&
+          !this.turns.hasUnsettled()
+        ) {
+          this.projectCompletedEnd();
+        }
         return admission;
       } catch (error) {
         this.projectFailedEnd(errorMessage(error));
@@ -502,6 +509,19 @@ export class AgentService {
       status: 'failed',
       reason,
     });
+  }
+
+  private projectCompletedEnd(): void {
+    this.deps.conversationProjection.projectActivity(
+      this.projectedAgent(),
+      {
+        kind: 'turn.ended',
+        occurredAt: Date.now(),
+        status: 'completed',
+        reason: null,
+      },
+      this.refreshGate.hasPendingRefresh() ? { continues: true } : undefined,
+    );
   }
 
   private projectInterruptedEnd(): void {

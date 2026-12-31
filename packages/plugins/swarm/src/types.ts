@@ -194,6 +194,41 @@ export function canAccessChannel(
   return member !== undefined && member.channels.includes(channel);
 }
 
+/**
+ * Bounded, zero-copy view of the active Swarm round exposed to
+ * {@link StallWatchdog}. Quiet ticks inspect the O(1) head indexes directly
+ * without disk IO; only the pre-alert tick streams epoch entries on demand.
+ */
+export interface WatchdogEpochView {
+  readonly state: SwarmStateFile;
+  readonly lastDoneSeq: number;
+  readonly lastRealPost: SwarmBoardEntry | null;
+  readonly stallsAfterLastReal: readonly SwarmBoardEntry[];
+  readonly lastPostByAuthor: ReadonlyMap<
+    string,
+    { readonly seq: number; readonly ts: number }
+  >;
+  forEachEpochEntry(
+    visitor: (entry: SwarmBoardEntry) => boolean | void,
+  ): Promise<void>;
+}
+
+export function emitBoardPosted(
+  deps: {
+    readonly dispatcherId: string;
+    readonly teamId: string;
+    readonly emit: (event: SwarmEvent) => void;
+  },
+  entry: SwarmBoardEntry,
+): void {
+  deps.emit({
+    kind: 'board.posted',
+    dispatcherId: deps.dispatcherId,
+    teamId: deps.teamId,
+    entry,
+  });
+}
+
 declare module '@excitedjs/dreamux-types' {
   interface DreamuxPluginApis {
     swarm: SwarmPluginApi;

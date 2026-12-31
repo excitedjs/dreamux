@@ -87,6 +87,7 @@ export class TeamSwarm {
       dispatcherId: deps.dispatcherId,
       team: deps.team,
       store: this.store,
+      logger: deps.logger,
       emit: deps.emit,
     });
     this.boardDeps = {
@@ -94,6 +95,7 @@ export class TeamSwarm {
       team: deps.team,
       store: this.store,
       roster: this.roster,
+      logger: deps.logger,
       lifecycle: this.lifecycle,
       emit: deps.emit,
     };
@@ -101,22 +103,10 @@ export class TeamSwarm {
       deps.config,
       {
         isLeaderBusy: () => this.deps.team.leaderBusy(),
-        hasCandidate: (now, evaluate) =>
-          this.store.withLock(async () => {
-            const state = this.store.currentState();
-            if (!state.active) return false;
-            const lastReal = this.store.currentLastRealPost();
-            if (
-              lastReal === null ||
-              now - lastReal.ts < deps.config.stallIdleThresholdMs
-            ) {
-              return false;
-            }
-            const epochBoard = await this.store.readEntriesAfter(
-              this.store.currentLastDoneSeq(),
-            );
-            return evaluate(state, epochBoard);
-          }),
+        hasCandidate: (_now, evaluate) =>
+          this.store.withLock(() =>
+            evaluate(this.store.currentWatchdogEpoch()),
+          ),
         listCoreMembers: () => this.deps.team.members.list(),
         commitStallAlert: (evaluate) =>
           commitWatchdogStallAlert(this.boardDeps, evaluate),

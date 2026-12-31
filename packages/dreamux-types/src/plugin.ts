@@ -383,8 +383,8 @@ export interface LaunchDraft {
    * or refreshed runtime generation. Not called if the tap throws, its own
    * skill sources or MCP servers fail validation, or the launch/refresh fails
    * before committing. (If a Core- or identity-owned required skill root is
-   * unreadable, plugin skill roots are skipped while the rest of the tap's
-   * draft still merges and invokes `onAccepted`.)
+   * unreadable, plugin skill roots are skipped while the tap is still accepted
+   * — even if it contributed only `skillSources` — and invokes `onAccepted`.)
    */
   onAccepted?: () => void;
 }

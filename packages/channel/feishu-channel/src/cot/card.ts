@@ -6,7 +6,7 @@
  * calls into it wherever a decision needs a fitting check, but decides
  * nothing about budgets itself.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import type {
   JsonValue,
@@ -31,7 +31,11 @@ import {
   TRUNCATION_MARKER,
   truncateEscaped,
 } from './bytes.js';
-import type { CotAdjacentMergeResult } from './recipients.js';
+import {
+  scopedSegmentId,
+  type CotAdjacentMergeResult,
+  type CotPresentationMode,
+} from './recipients.js';
 
 /** The one activity member this display layer renders as a tool row. */
 export type CotToolCallActivity = Extract<
@@ -62,6 +66,20 @@ export const FEISHU_COT_OPENING_LABELS = [
   '❋ Baking...',
 ] as const;
 
+/** Pick one independent flavour label when an append-only card opens. */
+export function openingReceiptEvents(): FeishuCotEventInput[] {
+  const label =
+    FEISHU_COT_OPENING_LABELS[
+      Math.floor(Math.random() * FEISHU_COT_OPENING_LABELS.length)
+    ]!;
+  return textMessageEvents({
+    namespace: 'receipt',
+    sourceId: randomUUID(),
+    role: 'assistant',
+    content: label,
+  });
+}
+
 /** A compaction is one line, never the summary the runtime wrote for itself. */
 export const COT_CONTEXT_COMPACTED_LABEL = 'COMPACTED SESSION';
 /** The interrupt line on a card, in Claude Code's own words. */
@@ -87,9 +105,7 @@ export const COT_REASONING_PREFIX = 'Thinking...';
 const SCHEDULED_SOURCE = 'cron';
 const SYSTEM_SOURCE = 'system';
 
-export function publicInputDisplayContent(
-  event: TeammateInputEvent,
-): string | null {
+function publicInputDisplayContent(event: TeammateInputEvent): string | null {
   if (event.notice !== null) {
     switch (event.notice.kind) {
       case 'teammate_completion':
@@ -107,8 +123,12 @@ export function publicInputDisplayContent(
   return null;
 }
 
-export function inputDisplayContent(event: TeammateInputEvent): string {
-  return publicInputDisplayContent(event) ?? event.content;
+export function inputDisplayContent(
+  event: TeammateInputEvent,
+  mode: CotPresentationMode,
+): string | null {
+  const publicLabel = publicInputDisplayContent(event);
+  return mode === 'on' ? publicLabel : (publicLabel ?? event.content);
 }
 
 type CotTokenUsage = Extract<RuntimeActivity, { kind: 'token.usage' }>;
@@ -284,8 +304,12 @@ export function reasoningPartKey(
  */
 export function reasoningDisplayId(
   activity: Pick<CotReasoningActivity, 'id' | 'partIndex'>,
+  segmentSeq = 0,
 ): string {
-  return opaqueDisplayId('reasoning', reasoningPartKey(activity));
+  return opaqueDisplayId(
+    'reasoning',
+    scopedSegmentId(reasoningPartKey(activity), segmentSeq),
+  );
 }
 
 /**
@@ -618,10 +642,14 @@ function preserveSpacing(text: string): string {
  * call id, the public action/tool label, and its icon — never runtime
  * summaries, file paths, commands, or raw arguments.
  */
-export function publicToolCallStartEvents(
+function publicToolCallStartEvents(
   event: CotToolCallActivity,
+  segmentSeq = 0,
 ): FeishuCotEventInput[] {
-  const toolCallId = opaqueDisplayId('call', event.id);
+  const toolCallId = opaqueDisplayId(
+    'call',
+    scopedSegmentId(event.id, segmentSeq),
+  );
   const toolCallName =
     event.action === null ? event.toolName : ACTION_TOOL_NAMES[event.action];
   const icon: CotToolIcon =
@@ -639,15 +667,17 @@ export function publicToolCallStartEvents(
 }
 
 /** Allowlisted public-progress tool-result projection: status word only. */
-export function publicToolCallResultEvents(
+function publicToolCallResultEvents(
   event: CotToolCallActivity,
+  segmentSeq = 0,
 ): FeishuCotEventInput[] {
+  const scoped = scopedSegmentId(event.id, segmentSeq);
   return [
     checkedEvent({
       eventType: 'TOOL_CALL_RESULT',
       content: {
-        messageId: opaqueDisplayId('result', event.id),
-        toolCallId: opaqueDisplayId('call', event.id),
+        messageId: opaqueDisplayId('result', scoped),
+        toolCallId: opaqueDisplayId('call', scoped),
         content: {
           type: 'text',
           text: event.status === 'failed' ? 'Failed' : 'Completed',
@@ -660,8 +690,12 @@ export function publicToolCallResultEvents(
 
 export function toolCallStartEvents(
   event: CotToolCallActivity,
+  segmentSeq = 0,
 ): FeishuCotEventInput[] {
-  const toolCallId = opaqueDisplayId('call', event.id);
+  const toolCallId = opaqueDisplayId(
+    'call',
+    scopedSegmentId(event.id, segmentSeq),
+  );
   const presentation = toolPresentation(event);
   return [
     checkedEvent({
@@ -683,6 +717,26 @@ export function toolCallStartEvents(
       content: { toolCallId },
     }),
   ];
+}
+
+export function projectToolCallStart(
+  event: CotToolCallActivity,
+  mode: CotPresentationMode,
+  segmentSeq = 0,
+): FeishuCotEventInput[] {
+  return mode === 'on'
+    ? publicToolCallStartEvents(event, segmentSeq)
+    : toolCallStartEvents(event, segmentSeq);
+}
+
+export function projectToolCallResult(
+  event: CotToolCallActivity,
+  mode: CotPresentationMode,
+  segmentSeq = 0,
+): FeishuCotEventInput[] {
+  return mode === 'on'
+    ? publicToolCallResultEvents(event, segmentSeq)
+    : toolCallResultEvents(event, segmentSeq);
 }
 
 /**
@@ -799,9 +853,11 @@ function jsonBytes(value: unknown): number {
 
 export function toolCallResultEvents(
   event: CotToolCallActivity,
+  segmentSeq = 0,
 ): FeishuCotEventInput[] {
-  const messageId = opaqueDisplayId('result', event.id);
-  const toolCallId = opaqueDisplayId('call', event.id);
+  const scoped = scopedSegmentId(event.id, segmentSeq);
+  const messageId = opaqueDisplayId('result', scoped);
+  const toolCallId = opaqueDisplayId('call', scoped);
   const presentation = toolPresentation(event);
   const failed = event.status === 'failed';
   const statusText = failed ? 'Failed' : 'Completed';

@@ -6,6 +6,7 @@ import {
   readFile,
   rename,
   rm,
+  truncate,
   writeFile,
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -22,10 +23,14 @@ import {
   type SwarmPlanContent,
   type SwarmPlanFile,
   type SwarmStateFile,
+  type WatchdogEpochView,
 } from './types.js';
 
 /** Bounded in-memory board tail window; older entries stream on demand from `board.jsonl`. */
 export const MAX_CACHED_BOARD_ENTRIES = 512;
+
+const STREAM_CHUNK_BYTES = 65_536;
+const MAX_TRACKED_STALLS_AFTER_REAL = 2;
 
 export interface BoardReadAfterOptions {
   readonly limit?: number;
@@ -91,12 +96,53 @@ function loadState(raw: SwarmStateFile | null): SwarmStateFile {
 }
 
 interface LoadedBoardIndex {
-  readonly tail: SwarmBoardEntry[];
-  readonly truncated: boolean;
-  readonly headSeq: number;
-  readonly lastDoneSeq: number;
-  readonly lastRealPost: SwarmBoardEntry | null;
-  readonly lastPostByAuthor: Map<string, { seq: number; ts: number }>;
+  tail: SwarmBoardEntry[];
+  truncated: boolean;
+  headSeq: number;
+  lastDoneSeq: number;
+  lastRealPost: SwarmBoardEntry | null;
+  stallsAfterLastReal: SwarmBoardEntry[];
+  lastPostByAuthor: Map<string, { seq: number; ts: number }>;
+}
+
+function createEmptyBoardIndex(): LoadedBoardIndex {
+  return {
+    tail: [],
+    truncated: false,
+    headSeq: 0,
+    lastDoneSeq: 0,
+    lastRealPost: null,
+    stallsAfterLastReal: [],
+    lastPostByAuthor: new Map(),
+  };
+}
+
+function applyLoadedBoardEntry(
+  index: LoadedBoardIndex,
+  entry: SwarmBoardEntry,
+): void {
+  index.headSeq = entry.seq;
+  index.tail.push(entry);
+  if (index.tail.length > MAX_CACHED_BOARD_ENTRIES) {
+    index.tail.shift();
+    index.truncated = true;
+  }
+  if (entry.kind !== 'stall') {
+    index.lastPostByAuthor.set(entry.from, { seq: entry.seq, ts: entry.ts });
+    index.stallsAfterLastReal.length = 0;
+    if (isSwarmDonePost(entry)) {
+      index.lastDoneSeq = entry.seq;
+      index.lastRealPost = null;
+    } else {
+      index.lastRealPost = entry;
+    }
+  } else if (
+    index.lastRealPost !== null &&
+    entry.seq > index.lastRealPost.seq &&
+    index.stallsAfterLastReal.length < MAX_TRACKED_STALLS_AFTER_REAL
+  ) {
+    index.stallsAfterLastReal.push(entry);
+  }
 }
 
 /**
@@ -104,12 +150,11 @@ interface LoadedBoardIndex {
  * `<stateDir>/<dispatcherId>/<teamId>/`:
  *
  * - `board.jsonl`: append-only NDJSON, sole authority for monotonic `seq`.
- *   On load, any truncated trailing line or missing final newline left behind
- *   by a crash is repaired atomically before subsequent appends so later posts
- *   never concatenate onto a partial record. Only the most recent
- *   {@link MAX_CACHED_BOARD_ENTRIES} entries stay resident in memory; older
- *   queries stream `board.jsonl` asynchronously with early exit / O(limit)
- *   bounding.
+ *   Cold loads stream fixed 64 KiB `Buffer` chunks scanning raw `0x0a` bytes,
+ *   retaining only the bounded {@link MAX_CACHED_BOARD_ENTRIES} tail plus O(1)
+ *   indexes in memory and repairing an unterminated EOF line in O(1) IO
+ *   (`appendFile('\n')` for a complete entry or `truncate(validByteOffset)`
+ *   for a crash-truncated tail).
  * - `swarm.json`: atomic temp+rename roster/channel/read-cursor state.
  * - `plan.json`: atomic temp+rename goal/tasks/threads state.
  *
@@ -126,12 +171,7 @@ export class SwarmStore {
   private boardAndPlanLoaded = false;
   private state: SwarmStateFile = createInitialState();
   private plan: SwarmPlanFile = loadPlan(null);
-  private boardTail: SwarmBoardEntry[] = [];
-  private boardTruncated = false;
-  private headSeq = 0;
-  private lastDoneSeq = 0;
-  private lastRealPost: SwarmBoardEntry | null = null;
-  private lastPostByAuthor = new Map<string, { seq: number; ts: number }>();
+  private index: LoadedBoardIndex = createEmptyBoardIndex();
 
   constructor(private readonly dir: string) {
     this.statePath = join(dir, 'swarm.json');
@@ -177,13 +217,7 @@ export class SwarmStore {
   private async ensureBoardAndPlanLoaded(): Promise<void> {
     if (this.boardAndPlanLoaded) return;
     this.plan = loadPlan(await readJsonFile(this.planPath));
-    const loaded = await readAndRepairBoardIndex(this.boardPath);
-    this.boardTail = loaded.tail;
-    this.boardTruncated = loaded.truncated;
-    this.headSeq = loaded.headSeq;
-    this.lastDoneSeq = loaded.lastDoneSeq;
-    this.lastRealPost = loaded.lastRealPost;
-    this.lastPostByAuthor = loaded.lastPostByAuthor;
+    this.index = await readAndRepairBoardIndex(this.boardPath);
     this.boardAndPlanLoaded = true;
   }
 
@@ -197,27 +231,34 @@ export class SwarmStore {
 
   /** Bounded in-memory tail of the board (up to {@link MAX_CACHED_BOARD_ENTRIES}). */
   currentBoard(): readonly SwarmBoardEntry[] {
-    return this.boardTail;
+    return this.index.tail;
   }
 
   isBoardTruncated(): boolean {
-    return this.boardTruncated;
+    return this.index.truncated;
   }
 
   latestSeq(): number {
-    return this.headSeq;
-  }
-
-  currentLastDoneSeq(): number {
-    return this.lastDoneSeq;
-  }
-
-  currentLastRealPost(): SwarmBoardEntry | null {
-    return this.lastRealPost;
+    return this.index.headSeq;
   }
 
   lastPostForAuthor(alias: string): { seq: number; ts: number } | null {
-    return this.lastPostByAuthor.get(alias) ?? null;
+    return this.index.lastPostByAuthor.get(alias) ?? null;
+  }
+
+  /** Zero-copy O(1) watchdog epoch snapshot backed by streaming cold iteration. */
+  currentWatchdogEpoch(): WatchdogEpochView {
+    const { lastDoneSeq, lastRealPost, stallsAfterLastReal, lastPostByAuthor } =
+      this.index;
+    return {
+      state: this.state,
+      lastDoneSeq,
+      lastRealPost,
+      stallsAfterLastReal,
+      lastPostByAuthor,
+      forEachEpochEntry: (visitor) =>
+        this.forEachEntryAfter(lastDoneSeq, visitor),
+    };
   }
 
   /**
@@ -229,11 +270,9 @@ export class SwarmStore {
     afterSeq: number,
     visitor: (entry: SwarmBoardEntry) => boolean | void,
   ): Promise<void> {
-    if (
-      !this.boardTruncated ||
-      (this.boardTail.length > 0 && afterSeq >= this.boardTail[0]!.seq - 1)
-    ) {
-      for (const entry of this.boardTail) {
+    const { tail, truncated } = this.index;
+    if (!truncated || (tail.length > 0 && afterSeq >= tail[0]!.seq - 1)) {
+      for (const entry of tail) {
         if (entry.seq <= afterSeq) continue;
         if (visitor(entry) === false) break;
       }
@@ -277,8 +316,8 @@ export class SwarmStore {
     limit: number,
     predicate: (entry: SwarmBoardEntry) => boolean,
   ): Promise<SwarmBoardEntry[]> {
-    const recent = this.boardTail.filter(predicate);
-    if (!this.boardTruncated || recent.length >= limit) {
+    const recent = this.index.tail.filter(predicate);
+    if (!this.index.truncated || recent.length >= limit) {
       return recent.length > limit
         ? recent.slice(recent.length - limit)
         : recent;
@@ -346,7 +385,7 @@ export class SwarmStore {
   }): Promise<SwarmBoardEntry> {
     await mkdir(this.dir, { recursive: true });
     const entry: SwarmBoardEntry = {
-      seq: this.headSeq + 1,
+      seq: this.index.headSeq + 1,
       ts: Date.now(),
       from: input.from,
       channel: input.channel,
@@ -360,21 +399,7 @@ export class SwarmStore {
       this.boardAndPlanLoaded = false;
       throw error;
     }
-    this.headSeq = entry.seq;
-    this.boardTail.push(entry);
-    if (this.boardTail.length > MAX_CACHED_BOARD_ENTRIES) {
-      this.boardTail.shift();
-      this.boardTruncated = true;
-    }
-    if (entry.kind !== 'stall') {
-      this.lastPostByAuthor.set(entry.from, { seq: entry.seq, ts: entry.ts });
-      if (isSwarmDonePost(entry)) {
-        this.lastDoneSeq = entry.seq;
-        this.lastRealPost = null;
-      } else {
-        this.lastRealPost = entry;
-      }
-    }
+    applyLoadedBoardEntry(this.index, entry);
     return entry;
   }
 
@@ -471,6 +496,22 @@ async function atomicWriteJson(
   await atomicWriteText(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+function parseStrictBoardLine(
+  trimmed: string,
+  lineNumber: number,
+): SwarmBoardEntry {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error(`corrupted board.jsonl line ${lineNumber}`);
+  }
+  if (!isValidBoardEntry(parsed)) {
+    throw new Error(`invalid board.jsonl entry at line ${lineNumber}`);
+  }
+  return parsed;
+}
+
 async function forEachBoardEntry(
   filePath: string,
   visitor: (entry: SwarmBoardEntry) => boolean | void,
@@ -488,16 +529,7 @@ async function forEachBoardEntry(
       lineNumber += 1;
       const trimmed = line.trim();
       if (trimmed === '') continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        throw new Error(`corrupted board.jsonl line ${lineNumber}`);
-      }
-      if (!isValidBoardEntry(parsed)) {
-        throw new Error(`invalid board.jsonl entry at line ${lineNumber}`);
-      }
-      if (visitor(parsed) === false) break;
+      if (visitor(parseStrictBoardLine(trimmed, lineNumber)) === false) break;
     }
   } finally {
     await fh.close();
@@ -505,101 +537,98 @@ async function forEachBoardEntry(
 }
 
 /**
- * Validate `board.jsonl`, repair an unterminated trailing EOF line atomically,
- * and retain only the bounded tail plus O(1) indexes in memory.
+ * Stream `board.jsonl` in fixed raw `Buffer` chunks scanning `0x0a` bytes so
+ * UTF-8 offsets remain exact. Retains only the bounded 512-entry tail plus
+ * O(1) indexes, and repairs an unterminated EOF line in place (`appendFile`
+ * for a valid trailing entry, `truncate` to `validByteOffset` for a truncated
+ * or malformed trailing line).
  */
 async function readAndRepairBoardIndex(
   filePath: string,
 ): Promise<LoadedBoardIndex> {
-  let raw: string;
+  const index = createEmptyBoardIndex();
+  let fh;
   try {
-    raw = await readFile(filePath, 'utf8');
+    fh = await open(filePath, 'r');
   } catch (error) {
-    if (isEnoent(error)) {
-      return {
-        tail: [],
-        truncated: false,
-        headSeq: 0,
-        lastDoneSeq: 0,
-        lastRealPost: null,
-        lastPostByAuthor: new Map(),
-      };
-    }
+    if (isEnoent(error)) return index;
     throw error;
   }
-  if (raw === '') {
-    return {
-      tail: [],
-      truncated: false,
-      headSeq: 0,
-      lastDoneSeq: 0,
-      lastRealPost: null,
-      lastPostByAuthor: new Map(),
-    };
-  }
-  const hasTrailingNewline = raw.endsWith('\n');
-  const lines = raw.split('\n');
-  let needsRepair = !hasTrailingNewline;
-  const repairedLines: string[] = [];
-  const tail: SwarmBoardEntry[] = [];
-  let truncated = false;
-  let headSeq = 0;
-  let lastDoneSeq = 0;
-  let lastRealPost: SwarmBoardEntry | null = null;
-  const lastPostByAuthor = new Map<string, { seq: number; ts: number }>();
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i]!.trim();
-    if (trimmed === '') continue;
-    const isUnterminatedEof = !hasTrailingNewline && i === lines.length - 1;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      if (isUnterminatedEof) {
-        needsRepair = true;
-        break;
+  let totalBytes = 0;
+  let validByteOffset = 0;
+  let pendingChunks: Buffer[] = [];
+  let pendingBytes = 0;
+  let lineNumber = 0;
+
+  try {
+    const chunk = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    for (;;) {
+      const { bytesRead } = await fh.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      let start = 0;
+      while (start < bytesRead) {
+        const nl = chunk.indexOf(0x0a, start);
+        if (nl === -1 || nl >= bytesRead) {
+          const tailSlice = Buffer.from(chunk.subarray(start, bytesRead));
+          pendingChunks.push(tailSlice);
+          pendingBytes += tailSlice.length;
+          totalBytes += tailSlice.length;
+          break;
+        }
+        const segment = chunk.subarray(start, nl);
+        const lineBuf =
+          pendingChunks.length === 0
+            ? segment
+            : Buffer.concat(
+                [...pendingChunks, segment],
+                pendingBytes + segment.length,
+              );
+        pendingChunks = [];
+        pendingBytes = 0;
+        totalBytes += segment.length + 1;
+        lineNumber += 1;
+
+        const trimmed = lineBuf.toString('utf8').trim();
+        if (trimmed !== '') {
+          applyLoadedBoardEntry(
+            index,
+            parseStrictBoardLine(trimmed, lineNumber),
+          );
+        }
+        validByteOffset = totalBytes;
+        start = nl + 1;
       }
-      throw new Error(`corrupted board.jsonl line ${i + 1}`);
     }
-    if (!isValidBoardEntry(parsed)) {
-      if (isUnterminatedEof) {
-        needsRepair = true;
-        break;
+  } finally {
+    await fh.close();
+  }
+
+  if (pendingBytes > 0) {
+    const trailing = Buffer.concat(pendingChunks, pendingBytes)
+      .toString('utf8')
+      .trim();
+    if (trailing === '') {
+      await truncate(filePath, validByteOffset);
+    } else {
+      let parsed: unknown = null;
+      let valid = false;
+      try {
+        parsed = JSON.parse(trailing);
+        valid = isValidBoardEntry(parsed);
+      } catch {
+        valid = false;
       }
-      throw new Error(`invalid board.jsonl entry at line ${i + 1}`);
-    }
-    if (needsRepair) repairedLines.push(JSON.stringify(parsed));
-    headSeq = parsed.seq;
-    tail.push(parsed);
-    if (tail.length > MAX_CACHED_BOARD_ENTRIES) {
-      tail.shift();
-      truncated = true;
-    }
-    if (parsed.kind !== 'stall') {
-      lastPostByAuthor.set(parsed.from, { seq: parsed.seq, ts: parsed.ts });
-      if (isSwarmDonePost(parsed)) {
-        lastDoneSeq = parsed.seq;
-        lastRealPost = null;
+      if (valid) {
+        applyLoadedBoardEntry(index, parsed as SwarmBoardEntry);
+        await appendFile(filePath, '\n', 'utf8');
       } else {
-        lastRealPost = parsed;
+        await truncate(filePath, validByteOffset);
       }
     }
   }
 
-  if (needsRepair) {
-    const repaired =
-      repairedLines.length === 0 ? '' : `${repairedLines.join('\n')}\n`;
-    await atomicWriteText(filePath, repaired);
-  }
-  return {
-    tail,
-    truncated,
-    headSeq,
-    lastDoneSeq,
-    lastRealPost,
-    lastPostByAuthor,
-  };
+  return index;
 }
 
 function isValidBoardEntry(value: unknown): value is SwarmBoardEntry {

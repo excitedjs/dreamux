@@ -49,11 +49,13 @@ import { chatTarget, topicTarget } from '../src/routing/target.js';
 import {
   DISPATCHER,
   LEADER,
+  activity,
   anchorAt,
   cotTestClock,
   input,
   message,
   nativeEnd,
+  reasoning,
   restoreCotClock,
   silentLog,
   submitInbound,
@@ -63,6 +65,7 @@ import {
   type Recipient,
 } from './helpers/feishu-cot-fixtures.js';
 import {
+  cotReasoningBlocks,
   cotTerminalCount,
   cotTerminal,
   cotTexts,
@@ -952,7 +955,7 @@ describe('Feishu COT — a failed card leaves the standing anchor alone', () => 
 
 /** The seam is the only thing that decides which Core facts reach a card. */
 describe('Feishu COT adapter — default-show, without a source whitelist', () => {
-  function adapterHarness(): {
+  function adapterHarness(cotReasoning = false): {
     seam: FeishuCotAdapter;
     cot: FakeCotClient;
     lifecycle: OwnedFeishuLifecycle;
@@ -965,7 +968,7 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
       log: silentLog,
       cotClient: cot,
       lifecycle,
-      cotReasoning: false,
+      cotReasoning,
     });
     return { seam, cot, lifecycle };
   }
@@ -1164,6 +1167,145 @@ describe('Feishu COT adapter — default-show, without a source whitelist', () =
     expect(cot.cards).toHaveLength(2);
     expectOpeningTexts(cot.cards[1]!, ['gen2 boot failed']);
     expect(cotTerminal(cot.cards[1]!)).toBe('error');
+
+    await closeWithin(seam);
+  });
+
+  it('scopes display ids per continuation segment so two runtime generations with reset native ids never collide on one open card', async () => {
+    const { seam, cot } = adapterHarness(true);
+    submitInbound(seam, LEADER, 'turn-1', anchorAt('oc_team', 'om_1'));
+    await settle();
+
+    // Generation 1 emits native ids `pi-msg-1`, `pi-turn-1`, `call-1`, and
+    // leaves a reasoning block (`pi-msg-1`, part 0) open when its turn ends.
+    seam.handle(reasoning(LEADER, 'pi-msg-1', 0, 'gen1 thought', 'streaming'));
+    seam.handle(toolCall(LEADER, 'call-1', 'started'));
+    seam.handle(toolCall(LEADER, 'call-1', 'completed'));
+    seam.handle(
+      activity(LEADER, {
+        kind: 'assistant.message',
+        occurredAt: 1,
+        id: 'pi-msg-1',
+        text: 'gen1 answer',
+      }),
+    );
+    seam.handle(
+      activity(LEADER, {
+        kind: 'token.usage',
+        occurredAt: 1,
+        id: 'pi-turn-1',
+        inputTokens: 100,
+        outputTokens: 20,
+        context: null,
+      }),
+    );
+    // Gen 1 finishes with continues: true — must close Gen 1's unfinished
+    // reasoning block and advance the card's segment counter without closing the card.
+    seam.handle(nativeEnd(LEADER, 'completed', null, true));
+    await settle();
+
+    expect(cot.cards).toHaveLength(1);
+    expect(cotTerminal(cot.cards[0]!)).toBeNull();
+    const eventsAfterGen1 = [...cot.cards[0]!.events];
+    const gen1ReasoningStart = eventsAfterGen1.find(
+      (event) => event.eventType === 'REASONING_START',
+    );
+    const gen1ReasoningEnd = eventsAfterGen1.find(
+      (event) => event.eventType === 'REASONING_END',
+    );
+    expect(gen1ReasoningStart).toBeDefined();
+    expect(gen1ReasoningEnd).toBeDefined();
+    expect(
+      (gen1ReasoningEnd!.content as Record<string, unknown>)['messageId'],
+    ).toBe(
+      (gen1ReasoningStart!.content as Record<string, unknown>)['messageId'],
+    );
+
+    // Generation 2 resets its process-local counters and reuses the EXACT same
+    // native ids (`pi-msg-1`, `pi-turn-1`, `call-1`).
+    seam.handle(reasoning(LEADER, 'pi-msg-1', 0, 'gen2 thought', 'completed'));
+    seam.handle(toolCall(LEADER, 'call-1', 'started'));
+    seam.handle(toolCall(LEADER, 'call-1', 'completed'));
+    seam.handle(
+      activity(LEADER, {
+        kind: 'assistant.message',
+        occurredAt: 2,
+        id: 'pi-msg-1',
+        text: 'gen2 answer',
+      }),
+    );
+    seam.handle(
+      activity(LEADER, {
+        kind: 'token.usage',
+        occurredAt: 2,
+        id: 'pi-turn-1',
+        inputTokens: 200,
+        outputTokens: 40,
+        context: null,
+      }),
+    );
+    seam.handle(nativeEnd(LEADER, 'completed'));
+    await settle();
+
+    expect(cot.cards).toHaveLength(1);
+    const card = cot.cards[0]!;
+    expect(cotTerminal(card)).toBe('done');
+
+    // Every TEXT_MESSAGE_START id (receipt + gen1 msg/usage + gen2 msg/usage) is unique.
+    const textStartIds = card.events
+      .filter((event) => event.eventType === 'TEXT_MESSAGE_START')
+      .map(
+        (event) =>
+          (event.content as Record<string, unknown>)['messageId'] as string,
+      );
+    expect(textStartIds).toHaveLength(5);
+    expect(new Set(textStartIds).size).toBe(textStartIds.length);
+
+    // Gen 1 text and usage are retained alongside Gen 2 (never overwritten).
+    expectOpeningTexts(card, [
+      'gen1 answer',
+      'ctx n/a | total=120 in=100 out=20',
+      'gen2 answer',
+      'ctx n/a | total=240 in=200 out=40',
+    ]);
+
+    // Both reasoning blocks have distinct display ids and both appear cleanly.
+    const reasoningStartIds = card.events
+      .filter((event) => event.eventType === 'REASONING_START')
+      .map(
+        (event) =>
+          (event.content as Record<string, unknown>)['messageId'] as string,
+      );
+    expect(reasoningStartIds).toHaveLength(2);
+    expect(new Set(reasoningStartIds).size).toBe(2);
+    expect(cotReasoningBlocks(card).map((block) => block.text)).toEqual([
+      'Thinking...\n\ngen1 thought',
+      'Thinking...\n\ngen2 thought',
+    ]);
+
+    // Both tool calls have distinct toolCallIds and matching distinct result ids.
+    const toolStartIds = card.events
+      .filter((event) => event.eventType === 'TOOL_CALL_START')
+      .map(
+        (event) =>
+          (event.content as Record<string, unknown>)['toolCallId'] as string,
+      );
+    const toolResults = card.events
+      .filter((event) => event.eventType === 'TOOL_CALL_RESULT')
+      .map((event) => ({
+        messageId: (event.content as Record<string, unknown>)[
+          'messageId'
+        ] as string,
+        toolCallId: (event.content as Record<string, unknown>)[
+          'toolCallId'
+        ] as string,
+      }));
+    expect(toolStartIds).toHaveLength(2);
+    expect(new Set(toolStartIds).size).toBe(2);
+    expect(toolResults.map((result) => result.toolCallId)).toEqual(
+      toolStartIds,
+    );
+    expect(new Set(toolResults.map((result) => result.messageId)).size).toBe(2);
 
     await closeWithin(seam);
   });

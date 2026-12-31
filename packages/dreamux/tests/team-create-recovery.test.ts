@@ -335,6 +335,51 @@ describe('Team creation persistence and lazy start through real owners', () => {
     expect(launches).toEqual([]);
   });
 
+  it('resolves team.closed with null when rebuild fails after dispatcher.hooks.team handoff', async () => {
+    const f = await dispatcherFixture();
+    const created = await f.teams.createFromRequest(
+      teamRequest('rebuild-post-handoff-fail'),
+    );
+    await f.host.close();
+
+    const restored = f.build();
+    const handoffs: string[] = [];
+    let closedValue: unknown = 'pending';
+    restored.host.hooks.team.tap('observe-rebuild-fail', (team, event) => {
+      expect(event.origin).toBe('rebuild');
+      handoffs.push(team.id);
+      void team.closed.then((value) => {
+        closedValue = value;
+      });
+    });
+    const originalRebuild = TeamService.rebuild;
+    vi.spyOn(TeamService, 'rebuild').mockImplementationOnce(
+      async (deps, record) => {
+        vi.spyOn(deps.mcp.channels, 'mcpDelegates').mockImplementationOnce(
+          () => {
+            throw new Error('leader build failed');
+          },
+        );
+        return originalRebuild(deps, record);
+      },
+    );
+
+    await expect(restored.teams.open(created.team_name)).rejects.toThrow(
+      'leader build failed',
+    );
+    await Promise.resolve();
+    expect(handoffs).toEqual([created.team_name]);
+    expect(closedValue).toBeNull();
+    const record = JSON.parse(
+      await readFile(
+        join(f.teamRoot, created.team_name, 'record.json'),
+        'utf8',
+      ),
+    );
+    expect(record.status).not.toBe('closed');
+    expect(record.closed_at).toBeNull();
+  });
+
   it('rebuilds one leader for concurrent ordinary uses and submits only through that materialized owner', async () => {
     const f = await dispatcherFixture();
     const created = await f.teams.createFromRequest(teamRequest('cold-owner'));

@@ -1327,6 +1327,104 @@ describe('Core plugin platform extensions', () => {
     }
   });
 
+  it('settles a continued display as completed when replacement runtime returns appended without an active turn, while leaving busy appended turns open', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'sess-appended-idle', publishReady: true });
+    provider.planNext({
+      continuity: 'resumed',
+      publishReady: true,
+      // Models a runtime such as Pi returning `{ status: 'appended' }` when an
+      // extension handles an input directly on an idle runtime with no turn.
+      delayedAdmission: Promise.resolve({ status: 'appended' }),
+    });
+    const fixture = await dispatcherFixture({ provider, channel: true });
+    fixture.host.hooks.team.tap('appended-refresh', (team) => {
+      team.hooks.leaderInput.tap('trigger', (ctx) => {
+        if (ctx.text === 'refresh into handled') ctx.refreshLaunch = true;
+      });
+    });
+    await fixture.host.start();
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('appended-idle-team', 'Initial active turn'),
+    );
+    const gen1 = provider.runtimes[0]!;
+    const { receivedEvents } = fixture.channel.sessions.get('fixture-channel')!;
+    const turnEnds = () =>
+      receivedEvents.flatMap((event) =>
+        event.kind === 'teammate.activity' &&
+        event.teammateName === created.leader_name &&
+        event.activity.kind === 'turn.ended'
+          ? [
+              {
+                status: event.activity.status,
+                reason: event.activity.reason,
+                continues: event.continues,
+              },
+            ]
+          : [],
+      );
+
+    // Queue refresh while Turn 1 is active.
+    const refreshPromise = fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'refresh into handled',
+      deliverCompletionToDispatcher: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Gen 1 emits its natural turn.ended (`continues: true`) and settles.
+    gen1.context.events({
+      kind: 'turn.ended',
+      occurredAt: Date.now(),
+      status: 'completed',
+      reason: null,
+    });
+    gen1.submissions[0]!.complete('turn 1 finished');
+
+    // Gen 2 returns `{ status: 'appended' }` with no unsettled turn -> Core
+    // settles the continued surface with a final non-continues completed end.
+    await expect(refreshPromise).resolves.toEqual({ status: 'appended' });
+    expect(turnEnds()).toEqual([
+      { status: 'completed', reason: null, continues: true },
+      { status: 'completed', reason: null, continues: undefined },
+    ]);
+
+    // Contrast: when a turn IS unsettled on Gen 2, an `appended` follow-up must
+    // NOT prematurely project `turn.ended` — the active turn closes it natively.
+    const gen2 = provider.runtimes[1]!;
+    const busyStart = await fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'start active turn on gen2',
+      deliverCompletionToDispatcher: false,
+    });
+    expect(busyStart.status).toBe('submitted');
+
+    vi.spyOn(gen2.runtime, 'submit').mockImplementationOnce(async () => ({
+      status: 'appended',
+    }));
+    const busyFollowUp = await fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'busy follow-up appended to active turn',
+      deliverCompletionToDispatcher: false,
+    });
+    expect(busyFollowUp).toEqual({ status: 'appended' });
+    expect(turnEnds()).toHaveLength(2);
+
+    // Only when the active turn itself ends does the final turn.ended appear.
+    gen2.context.events({
+      kind: 'turn.ended',
+      occurredAt: Date.now(),
+      status: 'completed',
+      reason: null,
+    });
+    gen2.submissions[0]!.complete('gen2 active done');
+    expect(turnEnds()).toEqual([
+      { status: 'completed', reason: null, continues: true },
+      { status: 'completed', reason: null, continues: undefined },
+      { status: 'completed', reason: null, continues: undefined },
+    ]);
+  });
+
   it('delivers a concurrent member completion to Gen 2 instead of dropping it during launch refresh', async () => {
     const provider = new ControlledRuntimeProvider();
     const stopBarrier = deferred<void>();

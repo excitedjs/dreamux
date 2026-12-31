@@ -1,4 +1,5 @@
 import type {
+  DreamuxLogger,
   Team,
   TeamCreateRepoRequest,
   TeamPluginMemberCloseResult,
@@ -18,6 +19,7 @@ import {
   DEFAULT_CHANNEL,
   SwarmDomainError,
   assertActiveWorkerCaller,
+  emitBoardPosted,
   getOwn,
   hasOwn,
   type JsonRecord,
@@ -32,6 +34,7 @@ export interface SwarmRosterDeps {
   readonly dispatcherId: string;
   readonly team: Team;
   readonly store: SwarmStore;
+  readonly logger: DreamuxLogger;
   readonly emit: (event: SwarmEvent) => void;
 }
 
@@ -172,7 +175,10 @@ export class SwarmRoster {
 
     const added: JsonRecord[] = [];
     const failed: FailedAddEntry[] = [];
-    const unexpectedErrors: unknown[] = [];
+    const unexpectedErrors: Array<{
+      readonly alias: string;
+      readonly error: unknown;
+    }> = [];
     let announcement: SwarmBoardEntry | null = null;
     let announcementEmitted = false;
 
@@ -258,12 +264,14 @@ export class SwarmRoster {
                   // announcement, even if a subsequent saveState() failed.
                   if (announcement !== null && !announcementEmitted) {
                     announcementEmitted = true;
-                    this.deps.emit({
-                      kind: 'board.posted',
-                      dispatcherId: this.deps.dispatcherId,
-                      teamId: this.deps.team.id,
-                      entry: announcement,
-                    });
+                    emitBoardPosted(
+                      {
+                        dispatcherId: this.deps.dispatcherId,
+                        teamId: this.deps.team.id,
+                        emit: this.deps.emit,
+                      },
+                      announcement,
+                    );
                   }
                 }
               },
@@ -329,7 +337,7 @@ export class SwarmRoster {
           });
         } catch (error) {
           if (!(error instanceof SwarmDomainError)) {
-            unexpectedErrors.push(error);
+            unexpectedErrors.push({ alias: slice.alias, error });
           }
           failed.push({
             alias: slice.alias,
@@ -349,9 +357,23 @@ export class SwarmRoster {
         throw new SwarmDomainError(message);
       }
       if (unexpectedErrors.length === 1) {
-        throw new Error(message, { cause: unexpectedErrors[0] });
+        throw new Error(message, { cause: unexpectedErrors[0]!.error });
       }
-      throw new AggregateError(unexpectedErrors, message);
+      throw new AggregateError(
+        unexpectedErrors.map((entry) => entry.error),
+        message,
+      );
+    }
+    for (const { alias, error } of unexpectedErrors) {
+      this.deps.logger.error(
+        {
+          err: error,
+          alias,
+          teamId: this.deps.team.id,
+          dispatcherId: this.deps.dispatcherId,
+        },
+        `unexpected failure starting swarm worker @${alias} during partial-success add`,
+      );
     }
     return {
       added,

@@ -1,4 +1,4 @@
-import type { Team } from '@excitedjs/dreamux-types';
+import type { DreamuxLogger, Team } from '@excitedjs/dreamux-types';
 
 import { activeTopicChannels } from './channels.js';
 import { resolveMentions, validateChannelName } from './mentions.js';
@@ -10,6 +10,7 @@ import {
   SwarmDomainError,
   assertActiveWorkerCaller,
   canAccessChannel,
+  emitBoardPosted,
   formatSwarmTime,
   getOwn,
   hasOwn,
@@ -18,6 +19,7 @@ import {
   type SwarmCaller,
   type SwarmEvent,
   type SwarmStateFile,
+  type WatchdogEpochView,
 } from './types.js';
 
 export interface SwarmBoardDeps {
@@ -25,6 +27,7 @@ export interface SwarmBoardDeps {
   readonly team: Team;
   readonly store: SwarmStore;
   readonly roster: SwarmRoster;
+  readonly logger: DreamuxLogger;
   readonly lifecycle: { readonly stopped: boolean };
   readonly emit: (event: SwarmEvent) => void;
 }
@@ -52,6 +55,22 @@ function readCursors(
     : getOwn(state.members, caller.alias)?.readSeq;
 }
 
+async function publishBoardEntry(
+  deps: SwarmBoardDeps,
+  entry: SwarmBoardEntry,
+  initialWarnings: readonly string[],
+): Promise<{ delivered: string[]; warnings: string[] }> {
+  emitBoardPosted(
+    {
+      dispatcherId: deps.dispatcherId,
+      teamId: deps.team.id,
+      emit: deps.emit,
+    },
+    entry,
+  );
+  return deliverDoorbells(deps, { entry, initialWarnings });
+}
+
 export async function postSwarmMessage(
   deps: SwarmBoardDeps,
   caller: SwarmCaller,
@@ -67,59 +86,81 @@ export async function postSwarmMessage(
   const explicitChannel =
     input.channel !== undefined ? validateChannelName(input.channel) : null;
 
-  const prepared = await deps.store.withLock(async () => {
-    const state = deps.store.currentState();
-    assertActiveWorkerCaller(state, caller);
-    const channel =
-      explicitChannel ??
-      (caller.role === 'worker'
-        ? (activeTopicChannels(
-            state,
-            getOwn(state.members, caller.alias)?.channels ?? [],
-          )[0] ?? DEFAULT_CHANNEL)
-        : DEFAULT_CHANNEL);
-    const ch = getOwn(state.channels, channel);
-    if (ch === undefined) {
-      throw new SwarmDomainError(`unknown channel '#${channel}'`);
-    }
-    if (ch.archived) {
-      throw new SwarmDomainError(`channel '#${channel}' is archived`);
-    }
-    if (caller.role === 'worker' && !canAccessChannel(state, caller, channel)) {
-      throw new SwarmDomainError(
-        `worker @${caller.alias} is not subscribed to '#${channel}'`,
+  let committedEntry: SwarmBoardEntry | null = null;
+  let committedChannel = DEFAULT_CHANNEL;
+  let initialWarnings: readonly string[] = [];
+  let lockError: unknown = null;
+
+  try {
+    await deps.store.withLock(async () => {
+      const state = deps.store.currentState();
+      assertActiveWorkerCaller(state, caller);
+      const channel =
+        explicitChannel ??
+        (caller.role === 'worker'
+          ? (activeTopicChannels(
+              state,
+              getOwn(state.members, caller.alias)?.channels ?? [],
+            )[0] ?? DEFAULT_CHANNEL)
+          : DEFAULT_CHANNEL);
+      const ch = getOwn(state.channels, channel);
+      if (ch === undefined) {
+        throw new SwarmDomainError(`unknown channel '#${channel}'`);
+      }
+      if (ch.archived) {
+        throw new SwarmDomainError(`channel '#${channel}' is archived`);
+      }
+      if (
+        caller.role === 'worker' &&
+        !canAccessChannel(state, caller, channel)
+      ) {
+        throw new SwarmDomainError(
+          `worker @${caller.alias} is not subscribed to '#${channel}'`,
+        );
+      }
+      const resolution = resolveMentions(state, caller.alias, text);
+      const entry = await deps.store.appendBoard({
+        from: caller.alias,
+        channel,
+        text,
+        mentions: resolution.recipients,
+      });
+      committedEntry = entry;
+      committedChannel = channel;
+      initialWarnings = resolution.warnings;
+      await deps.store.advanceReadCursors(caller, [entry]);
+    });
+  } catch (error) {
+    if (committedEntry === null) throw error;
+    lockError = error;
+  }
+
+  // If `advanceReadCursors`/`saveState` failed after `board.jsonl` already
+  // committed `seq`, still emit `board.posted` and deliver doorbells once
+  // before rethrowing the storage error. Retrying `post_message` after such a
+  // failure appends a new board entry with a fresh `seq`.
+  const entry = committedEntry!;
+  if (lockError !== null) {
+    try {
+      await publishBoardEntry(deps, entry, initialWarnings);
+    } catch (publishError) {
+      deps.logger.warn(
+        { err: publishError, seq: entry.seq },
+        'secondary failure publishing committed swarm board entry',
       );
     }
-    const resolution = resolveMentions(state, caller.alias, text);
-    const entry = await deps.store.appendBoard({
-      from: caller.alias,
-      channel,
-      text,
-      mentions: resolution.recipients,
-    });
-    await deps.store.advanceReadCursors(caller, [entry]);
-    return {
-      channel,
-      entry,
-      warnings: resolution.warnings,
-    };
-  });
+    throw lockError;
+  }
 
-  deps.emit({
-    kind: 'board.posted',
-    dispatcherId: deps.dispatcherId,
-    teamId: deps.team.id,
-    entry: prepared.entry,
-  });
-
-  const { delivered, warnings } = await deliverDoorbells(deps, {
-    entry: prepared.entry,
-    initialWarnings: prepared.warnings,
-  });
+  const { delivered, warnings } = await publishBoardEntry(
+    deps,
+    entry,
+    initialWarnings,
+  );
 
   return {
-    seq: prepared.entry.seq,
-    channel: prepared.channel,
+    seq: entry.seq,
+    channel: committedChannel,
     woke: delivered,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
@@ -132,22 +173,16 @@ export async function postSwarmMessage(
  */
 export async function commitWatchdogStallAlert(
   deps: SwarmBoardDeps,
-  evaluate: (
-    state: SwarmStateFile,
-    board: readonly SwarmBoardEntry[],
-  ) => {
+  evaluate: (epoch: WatchdogEpochView) => Promise<{
     readonly targetAlias: string;
     readonly channel: string;
     readonly text: string;
-  } | null,
+  } | null>,
 ): Promise<boolean> {
   if (deps.lifecycle.stopped) return false;
   const committed = await deps.store.withLock(async () => {
     if (deps.lifecycle.stopped) return null;
-    const epochBoard = await deps.store.readEntriesAfter(
-      deps.store.currentLastDoneSeq(),
-    );
-    const alert = evaluate(deps.store.currentState(), epochBoard);
+    const alert = await evaluate(deps.store.currentWatchdogEpoch());
     if (alert === null) return null;
     return deps.store.appendBoard({
       from: 'watchdog',
@@ -157,19 +192,9 @@ export async function commitWatchdogStallAlert(
       kind: 'stall',
     });
   });
-  if (committed === null || deps.lifecycle.stopped) return false;
+  if (committed === null) return false;
 
-  deps.emit({
-    kind: 'board.posted',
-    dispatcherId: deps.dispatcherId,
-    teamId: deps.team.id,
-    entry: committed,
-  });
-
-  await deliverDoorbells(deps, {
-    entry: committed,
-    initialWarnings: [],
-  });
+  await publishBoardEntry(deps, committed, []);
   return true;
 }
 

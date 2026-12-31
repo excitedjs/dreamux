@@ -464,7 +464,12 @@ checked via `LaunchRefreshGate.hasPendingRefresh()`, or future `/new` / `/clear`
 session resets), `AgentService.observeRuntimeEvent` still projects the retiring
 turn's `turn.ended` activity (including failure reasons) with neutral
 `TeammateActivityEvent.continues = true` so display layers keep the open turn
-surface alive for the continuation turn. Its close/host stop publishes the
+surface alive for the continuation turn. Conversely, when a submission settles
+as `appended` with no unsettled turn (`!turns.hasUnsettled()`, for example a
+runtime returning `disposition: 'handled'` after a launch refresh or on an idle
+runtime), `AgentService` projects a `completed` `turn.ended` (preserving
+`continues: true` only if another refresh is already queued) so an opened or
+continued display surface never hangs without a terminal. Its close/host stop publishes the
 fence before runtime teardown. A suppressed observation is never revived and a
 started delivery is not retracted. Closing stops the runtime, drains admissions
 and accepted mutations, proves accepted inputs settled, then drains started reports;

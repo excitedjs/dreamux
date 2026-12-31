@@ -99,8 +99,8 @@ Semantics that follow from the sites:
   `ComposedLaunchDraft.commitAccepted()` runs after Core commits the
   constructed agent or applied launch refresh (never mid-hook, and never when
   `recycleForLaunchRefresh` aborts or fails; an unreadable Core/identity
-  required skill root degrades only `skillSources` while merged `instructions`
-  and `mcpServers` still invoke `onAccepted`).
+  required skill root degrades only `skillSources`, so any accepted tap —
+  including a skill-only tap — still invokes `onAccepted`).
 - `TeamLeaderInputContext.origin` is assigned by the Core entry point:
   `channel` for Channel Commands, `dispatcher` for Dispatcher MCP and admin
   Commands, `member` for a TeamMate messaging its TeamLeader, `cron` for a
@@ -297,8 +297,8 @@ no name or existing directory is rewritten.
     turns unreadable partway through a launch is never misattributed to
     whichever plugin's tap happens to run next. If one is unreadable, that is
     logged once naming the root, and plugin skill roots are skipped for this
-    launch while merged plugin instructions, MCP servers, and `onAccepted`
-    still apply. Accepted `onAccepted` callbacks are
+    launch while accepted taps — including skill-only taps as well as merged
+    plugin instructions and MCP servers — still invoke `onAccepted`. Accepted `onAccepted` callbacks are
     queued and invoked once by `ComposedLaunchDraft.commitAccepted()` only
     after Core commits the constructed agent or applied launch refresh. The
     hook itself is only ever handed an opaque `LaunchDraft` object, never the
@@ -404,10 +404,17 @@ deep-frozen `board.posted`, `member.updated`, and `plan.updated` snapshots:
   into Core's `AdmissionLedger`).
 - Internal layout is an acyclic 11-module DAG (`types`, `mentions`, `plan`,
   `store`, `channels`, `roster`, `board`, `watchdog`, `coordinator`, `mcp`,
-  `index`) with bounded in-memory board caching (512 entries plus early-stopping
-  async `forEachBoardEntry` cold streaming), prototype-safe `Object.hasOwn`
-  lookups, and `SwarmDomainError` separation so unexpected IO/runtime errors
-  propagate to Core's MCP error log.
+  `index`) with bounded in-memory board caching (512 entries), streaming cold
+  `board.jsonl` load (`FileHandle.read` chunked `0x0a` scanning with `O(1)`
+  in-place `appendFile('\n')` / `truncate` EOF repair), early-stopping async
+  `forEachBoardEntry` cold reads, `WatchdogEpochView` `O(1)`
+  `stallsAfterLastReal` short-circuit plus single-pass streaming pre-alert
+  evaluation (with zero new persisted `v1` schema fields), unified
+  `publishBoardEntry` guaranteeing post-append `board.posted` emission and
+  doorbell delivery across `post_message` and watchdog even if `saveState()`
+  fails, prototype-safe `Object.hasOwn` lookups, partial-success unexpected
+  error logging in `roster.ts`, and `SwarmDomainError` separation so unexpected
+  IO/runtime errors propagate to Core's MCP error log.
 
 ## Feishu As A Plugin
 
