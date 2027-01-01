@@ -51,7 +51,6 @@ export interface TeamMateMessagingOwner {
   };
   submitInput(
     input: Omit<TeammateSubmitInput, 'completionRecipient'>,
-    origin: 'member',
   ): Promise<TurnAdmission>;
 }
 
@@ -104,21 +103,18 @@ function memberToolRecords(scope: MemberMcpScope): McpToolRecord[] {
         const result =
           name === owner.name
             ? toSubmissionResult(
-                await scope.owner.submitInput(
-                  {
-                    source: AGENT_TASK_SOURCE,
-                    text: prompt,
-                    // A member messaging its owner is still one agent asking
-                    // another: a request to weigh, not an assignment.
-                    reminder: AGENT_PEER_REMINDER,
-                    attrs,
-                    notice: {
-                      kind: 'teammate_message',
-                      producer: scope.name,
-                    },
+                await scope.owner.submitInput({
+                  source: AGENT_TASK_SOURCE,
+                  text: prompt,
+                  // A member messaging its owner is still one agent asking
+                  // another: a request to weigh, not an assignment.
+                  reminder: AGENT_PEER_REMINDER,
+                  attrs,
+                  notice: {
+                    kind: 'teammate_message',
+                    producer: scope.name,
                   },
-                  'member',
-                ),
+                }),
               )
             : await scope.owner.teammates.send({
                 name: agentEntityNameParam(args, 'name'),

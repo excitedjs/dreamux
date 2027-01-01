@@ -21,6 +21,12 @@ import type { DreamuxLogger } from './logger.js';
 import type { JsonInvoker } from './invoke.js';
 import type { JsonValue } from './json.js';
 import type {
+  McpToolAnnotations,
+  McpToolDescriptor,
+  McpToolIcon,
+  McpToolResult,
+} from './mcp.js';
+import type {
   DreamuxEnvironment,
   ProviderBinCheck,
   ProviderDiagnosticRunner,
@@ -104,58 +110,6 @@ export interface ChannelSession {
    * provider resources.
    */
   close(): Promise<void>;
-}
-
-/**
- * Standard MCP tool annotations, expressed as a runtime-neutral,
- * JSON-compatible structure. This mirrors the official MCP `ToolAnnotations`
- * shape without importing any `@modelcontextprotocol/*` package, so external
- * channel and plugin packages compile against `@excitedjs/dreamux-types` only.
- */
-export interface McpToolAnnotations {
-  title?: string;
-  readOnlyHint?: boolean;
-  destructiveHint?: boolean;
-  idempotentHint?: boolean;
-  openWorldHint?: boolean;
-}
-
-/** Standard MCP icon metadata without an SDK dependency at the provider seam. */
-export interface McpToolIcon {
-  src: string;
-  mimeType?: string;
-  sizes?: string[];
-  theme?: 'light' | 'dark';
-}
-
-export interface McpToolDescriptor {
-  name: string;
-  /** Human-facing tool title surfaced to MCP clients. */
-  title?: string;
-  /** Optional standard presentation metadata surfaced to MCP clients. */
-  icons?: McpToolIcon[];
-  description?: string;
-  /**
-   * Closed JSON Schema object describing the tool's model-facing input. The
-   * official MCP SDK owns validation of it.
-   *
-   * Intentionally typed as `unknown`: Dreamux types must not constrain the tool
-   * schemas a provider or plugin package exposes beyond "it is a JSON Schema
-   * object".
-   */
-  inputSchema: unknown;
-  /**
-   * JSON Schema object describing the tool's canonical successful public
-   * result. Optional because MCP itself permits its omission; when present the
-   * SDK advertises it and validates the returned value.
-   *
-   * A tool that can return model-facing `text` must omit this. Such a result
-   * is delivered as content only, and the SDK requires structured content
-   * whenever an output schema is advertised.
-   */
-  outputSchema?: unknown;
-  /** Standard, conservative read-only/destructive behavior hints. */
-  annotations?: McpToolAnnotations;
 }
 
 /** Backwards-compatible alias of {@link McpToolAnnotations} for Channel packages. */
@@ -246,31 +200,9 @@ export interface ChannelSessionMcpCapability {
  * What a Channel tool answers: the result object with optional model-facing
  * text, or a refusal the Channel decided the model may read.
  *
- * Nonempty `text` is the complete model-facing result, delivered verbatim as
- * content with no `structuredContent` or serialized copy of `value`. Its owner
- * must include all actionable facts and reminders. Omitted or empty text uses
- * the structured value instead. A tool that can return nonempty text must
- * declare no `outputSchema`.
- *
- * A refusal is a value, not an exception, because the two sides are different
- * packages and often different processes. A Channel that says "that chat is not
- * bound to your Team" is stating a product fact the model can act on; making it
- * travel would otherwise require Core and the Channel to share an error class
- * or an error-code vocabulary, and then Core would be curating which Channel
- * failures a model may read — a policy it has no standing to hold.
- *
- * A failure the Channel did not decide to publish is still thrown. Core logs it
- * and answers with its own sanitized wording, so an unhandled bug can never
- * become model-facing text by accident.
+ * Alias of the shared neutral {@link McpToolResult}.
  */
-export type ChannelMcpToolOutcome =
-  | {
-      readonly ok: true;
-      readonly value: Readonly<Record<string, JsonValue>>;
-      /** Complete model-facing result; omitted or empty text exposes value. */
-      readonly text?: string;
-    }
-  | { readonly ok: false; readonly message: string };
+export type ChannelMcpToolOutcome = McpToolResult;
 
 /**
  * What `createSession` produced. MCP is composed outside the base session, so a

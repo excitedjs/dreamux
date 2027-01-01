@@ -234,8 +234,10 @@ export class McpLeaseRegistry {
       if (!names.includes(call.name)) {
         return unknownToolResult(entry.name, call.name, names);
       }
-      // The envelope a delegate publishes is its own; `mcp.toolcall` is where
-      // a malformed one is rejected, so nothing here inspects or rewrites it.
+      // Built-in Core delegates publish trusted envelopes; `plugin-delegates.ts`
+      // validates adapted plugin results via `assertDelegateResult` before
+      // returning so malformed plugin envelopes are caught and logged here, and
+      // `mcp.toolcall` remains the final Command-boundary guard.
       return await entry.delegate.call(call);
     } catch (error) {
       if (!(error instanceof StatedFailure)) {

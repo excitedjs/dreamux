@@ -228,7 +228,7 @@ describe('PiRpcClient and PiRuntime edge-case regressions (Round 2)', () => {
     expect(usage).toEqual({
       kind: 'token.usage',
       occurredAt: expect.any(Number),
-      id: 'pi-turn-1',
+      id: expect.stringMatching(/^pi-[0-9a-f]{8}-turn-1$/),
       inputTokens: 10_000,
       outputTokens: 145,
       context: { usedTokens: 1_025, windowTokens: 200_000 },

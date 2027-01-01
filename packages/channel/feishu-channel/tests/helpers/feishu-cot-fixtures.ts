@@ -166,13 +166,17 @@ export function nativeEnd(
   recipient: Recipient,
   status: 'completed' | 'failed' | 'interrupted',
   reason: string | null = null,
+  continues?: boolean,
 ): TeammateActivityEvent {
-  return activity(recipient, {
-    kind: 'turn.ended',
-    occurredAt: 1,
-    status,
-    reason,
-  });
+  return {
+    ...activity(recipient, {
+      kind: 'turn.ended',
+      occurredAt: 1,
+      status,
+      reason,
+    }),
+    ...(continues === true ? { continues: true } : {}),
+  };
 }
 
 export function teamState(

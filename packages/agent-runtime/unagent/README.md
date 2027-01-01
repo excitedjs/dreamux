@@ -162,7 +162,7 @@ per-session `systemPrompt`, isolated `mcpServers`, and `skillDirs` on
     JSON with AJV and retries; the adapter serializes the AJV-validated value
     from `turn/completed.outcome.output` as `resultText` (unAgent >= 0.2.2).
   - Ordinary text is emitted as ONE complete `assistant.message` per completed
-    `model/message`, with a monotonic `unagent-msg-*` id. `session.delta` is
+    `model/message`, with a monotonic process-local unique `unagent-<instance>-msg-*` id. `session.delta` is
     intentionally ignored (its cumulative per-token snapshots flood card
     consumers until Dreamux defines a streaming-text contract);
     `session.compact` maps to `context.compacted` only when

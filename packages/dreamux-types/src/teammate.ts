@@ -120,4 +120,12 @@ export type TeammateInputEvent = TeammateActorScope & {
 export type TeammateActivityEvent = TeammateActorScope & {
   readonly kind: 'teammate.activity';
   readonly activity: RuntimeActivity;
+  /**
+   * When `true` on a `turn.ended` activity, Core already has queued follow-up
+   * work for this Agent (for example, a pending launch refresh or session
+   * reset/clear handoff). Displays may still render any failure `reason`, but
+   * should keep their open turn surface alive for the continuing work instead
+   * of closing it.
+   */
+  readonly continues?: boolean;
 };

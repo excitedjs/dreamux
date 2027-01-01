@@ -158,8 +158,10 @@ and stays independent of Dreamux core.
 ## Session Resource Ownership
 
 The session composes and closes its actual owners. `FeishuTeamSubmitter` owns
-liveness, optimistic COT anchor claim, Core admission, and anchor retirement
-and release. `FeishuInboundRouter` owns delivery fallback, slash routing, and
+liveness, pending inbound COT correlation registration/release, and Core
+admission (`FeishuCotAdapter.onInput` claims the matching anchor and moves the
+recipient onto it when Core publishes `teammate.input`). `FeishuInboundRouter`
+owns delivery fallback, slash routing, and
 the reply root an accepted topic message teaches its route.
 Provisioning retains its first submission inside the guarded per-target run;
 waiters await that submission before reading the new binding.

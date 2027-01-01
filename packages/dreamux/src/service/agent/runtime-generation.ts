@@ -63,7 +63,10 @@ export class RuntimeGeneration {
    * provider or config it was not launched with.
    */
   private live: ({ runtime: AgentRuntime } & RunningLaunch) | null = null;
-  private starting: Promise<void> | null = null;
+  private starting: Promise<unknown> | null = null;
+  /** In-flight stop for one runtime handle so concurrent stop callers join instead of double-stopping. */
+  private stopping: { runtime: AgentRuntime; task: Promise<void> } | null =
+    null;
   /** The generation allowed to publish runtime events. */
   private eventLease: AgentRuntimeGenerationLease | null = null;
   /**
@@ -176,26 +179,38 @@ export class RuntimeGeneration {
    * `ensureStarted()` recreates it with the new MCP servers, skill sources,
    * and prompt while preserving `identity.session_id`.
    *
-   * Runs inside the `starting` slot so `stopRuntime()` and `ensureStarted()`
-   * naturally serialize with it without racing.
+   * Serializes through `this.starting` and checks `this.stopGeneration` plus
+   * `stopSignal` so a concurrent `stopRuntime()` aborts replacement cleanly
+   * instead of racing `runtime.stop()` or overwriting options on teardown.
    */
-  async recycleForLaunchRefresh(next: TeammateLaunchOptions): Promise<void> {
-    if (this.starting !== null) {
+  async recycleForLaunchRefresh(
+    next: TeammateLaunchOptions,
+    stopSignal: AbortSignal,
+  ): Promise<'applied' | 'aborted'> {
+    const stopGen = this.stopGeneration;
+    while (this.starting !== null) {
       await this.starting.catch(() => undefined);
     }
-    const promise = (async () => {
+    if (stopGen !== this.stopGeneration || stopSignal.aborted) {
+      return 'aborted';
+    }
+    const promise = (async (): Promise<'applied' | 'aborted'> => {
       if (this.live !== null) {
         await this.retireRuntimeForReplacement(
           'runtime launch refresh required replacement',
           'runtime termination during launch refresh could not be proved',
         );
+        if (stopGen !== this.stopGeneration || stopSignal.aborted) {
+          return 'aborted';
+        }
       }
       this.options = { ...next, role: this.options.role };
+      return 'applied';
     })().finally(() => {
       if (this.starting === promise) this.starting = null;
     });
     this.starting = promise;
-    await promise;
+    return promise;
   }
 
   isStarting(): boolean {
@@ -291,19 +306,33 @@ export class RuntimeGeneration {
     const runtime = this.live?.runtime;
     if (runtime === undefined || attempted.has(runtime)) return;
     attempted.add(runtime);
+    if (this.stopping?.runtime === runtime) {
+      try {
+        await this.stopping.task;
+      } catch (error) {
+        failures.push(error);
+      }
+      return;
+    }
     // Before the first await, and once per runtime rather than once per close:
     // a stop that joined a racing start is about to tear down a *newer*
     // generation whose tokens were minted after this close began, and those
     // must lose authority ahead of their own teardown too. Releasing is
     // idempotent, so repeating it costs nothing.
     this.releaseMcpLeases();
-    try {
+    const task = (async () => {
       await runtime.stop();
+      if (this.live?.runtime === runtime) this.live = null;
+    })();
+    const entry = { runtime, task };
+    this.stopping = entry;
+    try {
+      await task;
     } catch (error) {
       failures.push(error);
-      return;
+    } finally {
+      if (this.stopping === entry) this.stopping = null;
     }
-    if (this.live?.runtime === runtime) this.live = null;
   }
 
   /**

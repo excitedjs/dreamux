@@ -159,14 +159,22 @@ the Team.
   ownerless lookup of a name with no record answers from the file and keeps
   no store), holding no
   event-publish responsibility of its own. The service tier (`leader.ts`,
-  `leader-mcp.ts`, `plugin-port.ts`, `team-summary.ts`, `worktree-cleanup.ts`, `service.ts`) is `TeamService`, the single per-Team
-  entity: its constructor builds its Team-scoped `TeammateCollection`,
-  Workflows, and scheduler. `plugin-port.ts` owns the plugin-facing hook
-  builders (`leaderLaunch`, `leaderInput`), `prepareLeaderInputForPlugins`,
-  and the controlled `TeamPluginMembersPort` / `submitTeamLeaderFromPlugin`
-  helpers so `service.ts` stays focused on Team lifecycle. Creation/rebuild prepare the leader identity,
-  publish or seed the roster, then build the contained TeamLeader with
-  `leader.ts`'s role options and tools. A
+  `leader-mcp.ts`, `plugin-port.ts`, `roster.ts`, `team-summary.ts`,
+  `worktree.ts`, `service.ts`) is `TeamService`, the single per-Team entity:
+  its constructor builds its Team-scoped `TeammateCollection` (binding `'member'`
+  leader-input origin), Workflows, scheduler (binding `'cron'`), `TeamWorktree`
+  (`worktree.ts`), and `TeamRoster` (`roster.ts`, subscribing to
+  `teammates.events` in its constructor per R71). `plugin-port.ts` owns
+  `createTeamPluginHooks` and `createTeamPluginMembersPort`; leader completion
+  preparation (reusing `unsupportedPreparedCompletion` from
+  `completion-router/index.ts`), leader build/event wiring, and `submitLeader`
+  live directly on `TeamService`. `createNew` fires `dispatcher.hooks.team`
+  only after `record.create` commits, and `rebuild` runs `seedMembers()`,
+  `openTeamLeader()`, and `workflowService.recover()` before
+  `dispatcher.hooks.team` and leader build (settling `closed` on post-handoff
+  failure). Creation/rebuild prepare the leader identity, publish or seed the
+  roster, then build the contained TeamLeader with `leader.ts`'s role options
+  and tools (committing `onAccepted` only after the leader is built). A
   `cron.create`/`.update`/`.delete` and member/Workflow work receive the
   Team itself as their fence: Team check first, then dispatcher admission.
   Leader submit, interrupt, and prepared completion use the Team-only check.
@@ -206,11 +214,13 @@ the Team.
   TeamLeader directly rather than through a leader-holder callback — the Team
   holds its leader for its whole life once `createNew`/`rebuild` succeed, so
   there is no lazy rebuild path.
-  Its retirement broadcast is `readonly closed: Promise<TeamClosedFact>`,
-  resolved once the dissolve's (or abandonment's) destroy pass has run,
-  succeeded or not — not at the moment the `closed` record itself lands — so a
-  host stop racing a dissolve still finds the Team live while its children are
-  mid-destroy; `TeamCollection` awaits it directly
+  Its retirement broadcast is `readonly closed: Promise<TeamClosedFact | null>`,
+  resolved with `TeamClosedFact` once a durable dissolve's (or durable
+  abandonment's) destroy pass has run, succeeded or not — not at the moment the
+  `closed` record itself lands — or with `null` via `retireUnclosed()` when
+  discarding an unclosed instance on failed abandonment/rebuild, so a host stop
+  racing a dissolve still finds the Team live while its children are mid-destroy
+  and no `closed_at` is fabricated; `TeamCollection` awaits it directly
   (`service.closed.then(() => this.evict(...))`) instead of holding a
   subscription. `teams-port.ts` (the `TeamsPort` interface) sits at
   this same tier, depending only on modules outside `team/`, never on the
@@ -219,13 +229,9 @@ the Team.
   owning Dispatcher through `TeamDispatcherRecipient`, crossing `admitTeam`
   once and the Dispatcher fence once), and `dissolve` operations; collection
   `mcp.ts` serves dispatcher Team operations (`create`, `send`, `list`,
-  `status`, `last`, `history`, `dissolve`). `worktree-cleanup.ts` owns
-  `settleTeamWorktreeCleanup`, shared by live dissolve, abandonment, and
-  collection startup recovery, plus the joint dissolve precheck
-  (`assertTeamWorktreesCleanForDissolve`) and `closedTeamRecordPatch`
-  (keeping `service.ts` under the 700-line cap;
-  `TeamService` sits near that cap at ~695 code lines and is a candidate for a
-  focused follow-up decomposition).
+  `status`, `last`, `history`, `dissolve`). `worktree.ts` owns `TeamWorktree`
+  (materialization, cancellation, dissolve precheck, and post-destroy reclaim)
+  alongside `settleTeamWorktreeCleanup` and `closedTeamRecordPatch`.
   The member collection binds `{ id, workspace }` once for a Team, or `null`
   for dispatcher members. Ordinary and Workflow creation both use that scope.
   A member that omits `repo` records a reuse-cwd loan of the Team directory
@@ -280,13 +286,17 @@ the Team.
   `service-primitives` layer rather than a separate `service/agent/` layer,
   alongside `worktree/`/`mcp/`/`dispatcher-core-events/` — it is the same
   neutral kernel those directories read, not a tier ranked ahead of or behind
-  them. The service tier (`runtime-generation.ts`, `turn.ts`, `admission.ts`,
-  `submission.ts`, `channel-submission.ts`, `completion-renderer.ts`,
+  them. The service tier (`runtime-generation.ts`, `launch-refresh.ts`,
+  `display-stream.ts`, `turn.ts`, `admission.ts`, `submission.ts`,
+  `channel-submission.ts`, `completion-renderer.ts`, `completion-reporter.ts`,
   `factory.ts`, `service.ts`, `service-types.ts`) is `AgentService` — named
   for the entity rather than for `TeammateCollection`, because the same class
   also serves as the dispatcher agent and a Team's leader. It owns one
-  identity, its process-local Workflow lock, its runtime, its canonical Turn
-  objects, terminal outcome/delivery convergence, and idempotent logical
+  identity, its process-local Workflow lock, its runtime, session-preserving
+  launch refresh (`LaunchRefreshGate`), its display stream
+  (`AgentDisplayStream`), its canonical Turn objects, outgoing
+  report tracking (`AgentCompletionReporter`), terminal outcome/delivery
+  convergence, and idempotent logical
   close; its retirement broadcast is `readonly closed: Promise<TeammateClosedFact>`,
   resolved once on close, and it
   is constructed per-entity by `AgentServiceFactory`, the per-dispatcher
@@ -310,7 +320,7 @@ the Team.
 
   Submissions carry a recipient value. `AgentService` observes their selected
   settlements, reads eligibility and enters the completion policy in that reaction.
-  `EntityTurn` keeps only the receipt ID, selected outcome and settled Promise. Workflow holds a
+  `EntityTurn` keeps only the receipt ID and settled Promise (`retainedTurns` tracks unsettled turns). Workflow holds a
   nullable recipient with its existing stop reservation rule. Dispatcher
   recipients are queried from the holder at the original call site, so a
   disabled dispatcher still fails before a child can run without a recipient. `channel-submission.ts` (the

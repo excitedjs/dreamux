@@ -429,10 +429,11 @@ and logs instead of copying bundled skills into a workspace. A missing skill is
 an injection/source-readiness problem, not evidence that workspace installation
 is required. Plugin launch hooks can add instructions, skill sources, and
 MCP servers for the Dispatcher (`launch`), TeamLeaders (`leaderLaunch`), and
-TeamMates (`teammateLaunch`). Skill sources follow the required roots and
-cannot shadow them. Each `mcpServers` contribution is validated against
-built-in and previously accepted server names before it is registered for
-the runtime launch.
+TeamMates (`teammateLaunch`). Skill sources follow
+the required roots and cannot shadow them. Each `mcpServers` contribution is
+validated against built-in and previously accepted server names (and must not
+use top-level `anyOf`/`oneOf`/`allOf` combinators on `inputSchema`) before it
+is registered for the runtime launch.
 
 ## Same-Version Restart Cautions
 

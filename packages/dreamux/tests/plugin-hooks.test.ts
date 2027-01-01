@@ -10,17 +10,25 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { DreamuxLogger, LaunchDraft } from '@excitedjs/dreamux-types';
+import type {
+  DreamuxLogger,
+  LaunchDraft,
+  TeamLeaderInputContext,
+} from '@excitedjs/dreamux-types';
 import { AsyncSeriesHook, SyncHook } from 'tapable';
 
 import {
-  composeLaunchDraft,
   isolatedTaps,
-  launchDraftTaps,
+  leaderInputTaps,
   loadPhaseTaps,
   runAsPlugin,
+  runLeaderInputHook,
   tapOwners,
 } from '../src/plugin/hooks.js';
+import {
+  composeLaunchDraft,
+  launchDraftTaps,
+} from '../src/plugin/launch-draft.js';
 import { PluginLoadError } from '../src/plugin/loader.js';
 import { deferred } from './helpers/controlled-runtime-provider.js';
 
@@ -504,7 +512,7 @@ describe('composeLaunchDraft', () => {
               description: 'Ping',
               inputSchema: { type: 'object', properties: {} },
             },
-            execute: async () => ({ ok: true, structured: {} }),
+            execute: async () => ({ ok: true, value: {} }),
           },
         ],
       });
@@ -518,5 +526,98 @@ describe('composeLaunchDraft', () => {
     expect(draft.instructions).toEqual(['kept']);
     expect(draft.mcpServers).toEqual([]);
     expect(errors.map((e) => e.fields['tap'])).toEqual(['colliding']);
+  });
+
+  it('defers onAccepted until commitAccepted() and invokes it at most once', async () => {
+    const { log } = recordingLog();
+    const hook = launchHook(log, 'launch');
+    let acceptedCount = 0;
+    hook.tapPromise('deferred', async (draft) => {
+      draft.instructions.push('hello');
+      draft.onAccepted = () => {
+        acceptedCount += 1;
+      };
+    });
+
+    const draft = await composeLaunchDraft(hook, []);
+
+    expect(draft.instructions).toEqual(['hello']);
+    expect(acceptedCount).toBe(0);
+    draft.commitAccepted();
+    expect(acceptedCount).toBe(1);
+    draft.commitAccepted();
+    expect(acceptedCount).toBe(1);
+  });
+
+  it('still invokes onAccepted when a required skill root is unreadable because instructions and MCP servers still merge', async () => {
+    const missing = join(await skillRoot(), 'deleted');
+    const pluginRoot = await skillRoot('plugin-skill');
+    const { log, errors } = recordingLog();
+    const hook = launchHook(log, 'launch');
+    let skillTapAccepted = 0;
+    let instructionOnlyAccepted = 0;
+    hook.tapPromise('with-skills', async (draft) => {
+      draft.instructions.push('with-skills');
+      draft.skillSources.push({
+        name: 'plugin',
+        path: pluginRoot,
+        source: 'plugin',
+      });
+      draft.onAccepted = () => {
+        skillTapAccepted += 1;
+      };
+    });
+    hook.tapPromise('instructions-only', async (draft) => {
+      draft.instructions.push('instructions-only');
+      draft.onAccepted = () => {
+        instructionOnlyAccepted += 1;
+      };
+    });
+
+    const draft = await composeLaunchDraft(hook, [
+      { name: 'required', path: missing, source: 'core' },
+    ]);
+    draft.commitAccepted();
+
+    expect(draft.skillSources).toEqual([]);
+    expect(draft.instructions).toEqual(['with-skills', 'instructions-only']);
+    expect(skillTapAccepted).toBe(1);
+    expect(instructionOnlyAccepted).toBe(1);
+    expect(errors).toHaveLength(1);
+  });
+});
+
+describe('leaderInputTaps', () => {
+  it('strictly validates refreshLaunch as a boolean and isolates malformed taps', async () => {
+    const { log, errors } = recordingLog();
+    const hook = leaderInputTaps(
+      new AsyncSeriesHook<[TeamLeaderInputContext]>(['ctx'], 'leaderInput'),
+      log,
+    );
+    runAsPlugin('broken', () =>
+      hook.tapPromise('bad-flag', async (ctx) => {
+        (ctx as unknown as { refreshLaunch: unknown }).refreshLaunch = 'yes';
+      }),
+    );
+    runAsPlugin('healthy', () =>
+      hook.tapPromise('good-flag', async (ctx) => {
+        expect(ctx.origin).toBe('channel');
+        expect(ctx.text).toBe('hello');
+        ctx.refreshLaunch = true;
+      }),
+    );
+
+    const outcome = await runLeaderInputHook(hook, {
+      origin: 'channel',
+      text: 'hello',
+    });
+
+    expect(outcome).toEqual({ refreshLaunch: true });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.fields).toMatchObject({
+      plugin: 'broken',
+      tap: 'bad-flag',
+      hook: 'leaderInput',
+    });
   });
 });

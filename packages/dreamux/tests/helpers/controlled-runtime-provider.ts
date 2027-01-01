@@ -42,7 +42,6 @@ export class ControlledRuntime {
   readonly startStarted = deferred<void>();
   readonly submitStarted = deferred<void>();
   readonly stopStarted = deferred<void>();
-  readonly secondStopStarted = deferred<void>();
   stopCount = 0;
   private delayedAdmission: Promise<RuntimeAdmission> | null;
   private readonly startBarrier: Promise<void> | null;
@@ -108,7 +107,6 @@ export class ControlledRuntime {
   private async stop(): Promise<void> {
     this.stopCount += 1;
     this.stopStarted.resolve();
-    if (this.stopCount >= 2) this.secondStopStarted.resolve();
     this.abortStart?.(new Error('runtime stopped during start'));
     await this.stopBarrier;
     const failure = this.stopFailures.shift();

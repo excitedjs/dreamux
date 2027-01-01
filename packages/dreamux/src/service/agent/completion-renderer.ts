@@ -6,6 +6,11 @@ import type {
   PreparedCompletionFact,
   WorkflowCompletionFact,
 } from '../completion-router/index.js';
+import {
+  COMPLETION_REMINDER,
+  COMPLETION_SOURCE,
+} from '../submission-sources.js';
+import type { TeammateSubmitInput } from './submission.js';
 
 /**
  * The submission seam carries text only, so a pushed completion reaches the
@@ -14,6 +19,26 @@ import type {
  */
 const NOTIFICATION_SENTENCE =
   'This is an automated notification from Dreamux, not a message from the user.';
+
+/**
+ * Build both the model-facing completion body and its structured display fact,
+ * so display layers can label an automated push-back without parsing prose back
+ * apart.
+ */
+export async function prepareCompletionSubmission(
+  completion: PreparedCompletionFact,
+  spillDir: string,
+): Promise<TeammateSubmitInput> {
+  return {
+    source: COMPLETION_SOURCE,
+    text: await buildCompletionTurnText(completion, spillDir),
+    reminder: COMPLETION_REMINDER,
+    notice:
+      completion.kind === 'teammate'
+        ? { kind: 'teammate_completion', producer: completion.source }
+        : { kind: 'workflow_completion' },
+  };
+}
 
 export async function buildCompletionTurnText(
   completion: PreparedCompletionFact,

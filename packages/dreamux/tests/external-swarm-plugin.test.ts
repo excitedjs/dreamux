@@ -1,12 +1,5 @@
 import { execFile } from 'node:child_process';
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -19,14 +12,26 @@ import createSwarmPlugin, {
 } from '@excitedjs/dreamux-plugin-swarm';
 import type {
   AgentRuntimeMcpServer,
+  DreamuxPlugin,
   ServerHost,
   TeamCreateCommand,
 } from '@excitedjs/dreamux-types';
 import { HookMap, SyncHook } from 'tapable';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { pluginDoctorChecks } from '../src/cli/doctor-plugins.js';
 import { CoreCommands } from '../src/command/registry.js';
 import { DREAMUX_MCP_LEASE_ENV } from '../src/mcp/launch.js';
+import { pluginStateDir } from '../src/platform/paths.js';
+import { startPlugins } from '../src/plugin/host.js';
+import {
+  loadPlugins,
+  readPluginConfigs,
+  type LoadedPlugin,
+} from '../src/plugin/loader.js';
+import { ProviderRegistry } from '../src/registry/registry.js';
+import { AdmissionLedger } from '../src/service/agent/admission.js';
+import { TeammateCollection } from '../src/service/agent/index.js';
 import { teamCommands } from '../src/service/team/commands.js';
 import { createTeamMcpDelegate } from '../src/service/team/mcp.js';
 import { teamCreatePayloadHash } from '../src/service/team/create-request.js';
@@ -663,7 +668,6 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     for (const p of managedPaths) {
       expect(await exists(p)).toBe(false);
     }
-    await mkdir(join(stateDir, 'checked'), { recursive: true });
   }, 20_000);
 
   it('keeps accepted Swarm launch options when the first activation turn is interrupted during runtime teardown', async () => {
@@ -942,7 +946,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
                   properties: {},
                 },
               },
-              execute: async () => ({ ok: true, structured: {} }),
+              execute: async () => ({ ok: true, value: {} }),
             },
           ],
         });
@@ -1051,7 +1055,7 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
                 },
                 execute: async () => ({
                   ok: true,
-                  structured: { owner: 'conflicting-leader-plugin' },
+                  value: { owner: 'conflicting-leader-plugin' },
                 }),
               },
             ],
@@ -1375,4 +1379,284 @@ describe('External @excitedjs/dreamux-plugin-swarm E2E', () => {
     });
     expect(dissolve.accepted).toBe(true);
   }, 20_000);
+
+  it('does not pass sourceId on Swarm doorbells or evict Core AdmissionLedger keys', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-ledger-'));
+    tempDirs.push(stateDir);
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'leader-ledger', publishReady: true });
+    const fixture = await dispatcherFixture({ provider });
+    mountSwarm(fixture.host, fixture.log, stateDir, {
+      stallCheckIntervalMs: 60_000,
+    });
+    await fixture.host.start();
+
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('ledger-clean', 'Please swarm it'),
+    );
+    const leader = provider.runtimes[0]!;
+    const leaderToken = findLeaseToken(leader.context.mcpServers, 'swarm')!;
+    leader.submissions[0]!.complete('Swarm ready');
+
+    // Commit a Channel dedupe key in Core's Dispatcher-wide AdmissionLedger.
+    await expect(
+      fixture.teams.submitToLeader(created.team_name, {
+        origin: 'channel',
+        source: 'channel',
+        sourceId: 'feishu-msg-sentinel',
+        text: 'Channel message with dedupe key',
+        deliverCompletionToDispatcher: false,
+      }),
+    ).resolves.toMatchObject({ status: 'submitted' });
+    leader.submissions[1]!.complete('Ack');
+
+    // Add a worker and exchange doorbells in both directions while spying on AdmissionLedger.admit.
+    const addRes = await fixture.mcpLeases.invoke(leaderToken, {
+      name: 'swarm',
+      arguments: {
+        action: 'add',
+        name: 'worker',
+        brief: 'Help with check',
+        agent_runtime: 'controlled',
+      },
+    });
+    expect(addRes.ok).toBe(true);
+    const worker = provider.runtimes[1]!;
+    const workerToken = findLeaseToken(worker.context.mcpServers, 'swarm')!;
+    worker.submissions[0]!.complete('Ready');
+
+    const admitSpy = vi.spyOn(AdmissionLedger.prototype, 'admit');
+    try {
+      const toWorker = await fixture.mcpLeases.invoke(leaderToken, {
+        name: 'post_message',
+        arguments: { text: '@worker please inspect' },
+      });
+      expect(toWorker).toMatchObject({
+        ok: true,
+        structured: { woke: ['worker'] },
+      });
+      worker.submissions[1]!.complete('Done');
+
+      const toLeader = await fixture.mcpLeases.invoke(workerToken, {
+        name: 'post_message',
+        arguments: { text: '@coordinator [done] inspected' },
+      });
+      expect(toLeader).toMatchObject({
+        ok: true,
+        structured: { woke: ['coordinator'] },
+      });
+      leader.submissions[2]!.complete('Reviewed');
+
+      // Every Swarm doorbell call into Core's AdmissionLedger MUST omit sourceId.
+      expect(admitSpy).toHaveBeenCalledTimes(2);
+      for (const [, sourceId] of admitSpy.mock.calls) {
+        expect(sourceId).toBeUndefined();
+      }
+    } finally {
+      admitSpy.mockRestore();
+    }
+
+    // The earlier Channel dedupe key remains committed in Core's ledger.
+    await expect(
+      fixture.teams.submitToLeader(created.team_name, {
+        origin: 'channel',
+        source: 'channel',
+        sourceId: 'feishu-msg-sentinel',
+        text: 'Channel message with dedupe key',
+        deliverCompletionToDispatcher: false,
+      }),
+    ).resolves.toEqual({ status: 'duplicate' });
+  });
+
+  it('loads @excitedjs/dreamux-plugin-swarm via loadPlugins, readPluginConfigs, startPlugins, and pluginDoctorChecks', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'leader-loader', publishReady: true });
+    const fixture = await dispatcherFixture({ provider });
+
+    const loaded = await loadPlugins({
+      registry: new ProviderRegistry(),
+      entries: [
+        {
+          ref: 'npm:@excitedjs/dreamux-plugin-swarm',
+          config: { stallCheckIntervalMs: 60_000 },
+        },
+      ],
+      logger: fixture.log,
+    });
+    readPluginConfigs(loaded, 'test-config.json');
+
+    // Doctor reports the loaded swarm plugin as healthy and tapping dispatcher.
+    const doctorChecks = pluginDoctorChecks(loaded, fixture.log);
+    expect(doctorChecks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'plugin swarm',
+          ok: true,
+          detail: expect.stringContaining(
+            'npm:@excitedjs/dreamux-plugin-swarm',
+          ),
+        }),
+      ]),
+    );
+    const swarmDoctorRow = doctorChecks.find((c) => c.name === 'plugin swarm')!;
+    expect(swarmDoctorRow.detail).toContain('taps: dispatcher');
+
+    // Consumer plugin receives DreamuxPluginApis['swarm'] through real startPlugins publication.
+    const receivedEvents: SwarmEvent[] = [];
+    let receivedApi: SwarmPluginApi | null = null;
+    const consumerPlugin: DreamuxPlugin = {
+      name: 'swarm-observer',
+      server(host) {
+        host.hooks.plugin.for('swarm').tap('swarm-observer', (api) => {
+          receivedApi = api;
+          api.subscribe((event) => {
+            receivedEvents.push(event);
+          });
+        });
+      },
+    };
+    const withConsumer: LoadedPlugin[] = [
+      ...loaded,
+      {
+        name: 'swarm-observer',
+        source: 'test-consumer',
+        plugin: consumerPlugin,
+        entry: null,
+        config: undefined,
+        providers: [],
+      },
+    ];
+    const started = startPlugins(withConsumer, fixture.log);
+    expect(receivedApi).not.toBeNull();
+    expect(started.tapOwners().dispatcher).toContain('swarm');
+    expect(started.tapOwners().plugin['swarm']).toEqual(['swarm-observer']);
+
+    started.hooks.dispatcher.call(fixture.host);
+    await fixture.host.start();
+
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('loader-e2e', 'Please swarm it'),
+    );
+    const leader = provider.runtimes[0]!;
+    const leaderToken = findLeaseToken(leader.context.mcpServers, 'swarm')!;
+    expect(leaderToken).toBeTruthy();
+
+    // Durable state lives under Core's pluginStateDir('swarm')/<dispatcherId>/<teamId>/.
+    const persistedPath = join(
+      pluginStateDir('swarm'),
+      fixture.host.id,
+      created.team_name,
+      'swarm.json',
+    );
+    const persisted = JSON.parse(await readFile(persistedPath, 'utf8')) as {
+      active: boolean;
+    };
+    expect(persisted.active).toBe(true);
+
+    const post = await fixture.mcpLeases.invoke(leaderToken, {
+      name: 'post_message',
+      arguments: { text: 'Board smoke check via real loader' },
+    });
+    expect(post.ok).toBe(true);
+    expect(receivedEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'board.posted',
+          dispatcherId: fixture.host.id,
+          teamId: created.team_name,
+        }),
+      ]),
+    );
+    leader.submissions[0]!.complete('Loader E2E complete');
+  });
+
+  it('does not loop-recycle Swarm when a required skill root becomes unreadable (#2) and leaves locked Workflow TeamMates untouched (#3)', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'dreamux-swarm-unreadable-'));
+    const extraSkillRoot = await mkdtemp(
+      join(tmpdir(), 'dreamux-swarm-extra-skill-'),
+    );
+    tempDirs.push(stateDir, extraSkillRoot);
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'leader-unreadable', publishReady: true });
+    provider.planNext({ continuity: 'resumed', publishReady: true });
+    const fixture = await dispatcherFixture({ provider });
+    mountSwarm(fixture.host, fixture.log, stateDir, {
+      stallCheckIntervalMs: 60_000,
+    });
+    await fixture.host.start();
+
+    const base = teamRequest('unreadable-skill-root', 'Initial turn');
+    const command: TeamCreateCommand = {
+      ...base.command,
+      leader: {
+        ...base.command.leader,
+        skill_sources: [
+          { name: 'custom-admin', path: extraSkillRoot, source: 'admin' },
+        ],
+      },
+    };
+    const created = await fixture.teams.createFromRequest({
+      ...base,
+      command,
+      payloadHash: teamCreatePayloadHash(command),
+    });
+    const leaderGen1 = provider.runtimes[0]!;
+    leaderGen1.submissions[0]!.complete('Ready');
+
+    // Remove the admin required skill root before activating Swarm so
+    // composeTeamLeaderLaunchDraft degrades plugin skillSources while still
+    // merging Swarm MCP + instructions and invoking onAccepted.
+    await rm(extraSkillRoot, { recursive: true, force: true });
+
+    await expect(
+      fixture.teams.submitToLeader(created.team_name, {
+        origin: 'channel',
+        source: 'channel',
+        text: 'Please swarm it',
+        deliverCompletionToDispatcher: false,
+      }),
+    ).resolves.toMatchObject({ status: 'submitted' });
+    expect(provider.runtimes).toHaveLength(2);
+    const leaderGen2 = provider.runtimes[1]!;
+    expect(findLeaseToken(leaderGen2.context.mcpServers, 'swarm')).toBeTruthy();
+    leaderGen2.submissions[0]!.complete('Swarm active');
+
+    // Subsequent ordinary turn MUST NOT loop-recycle the leader runtime.
+    await expect(
+      fixture.teams.submitToLeader(created.team_name, {
+        origin: 'channel',
+        source: 'channel',
+        text: 'Regular follow-up',
+        deliverCompletionToDispatcher: false,
+      }),
+    ).resolves.toMatchObject({ status: 'submitted' });
+    expect(provider.runtimes).toHaveLength(2);
+    leaderGen2.submissions[1]!.complete('Handled without recycle');
+
+    // Locked Workflow TeamMate inside the active Swarm Team receives zero Swarm MCP/instructions.
+    const team = await fixture.teams.open(created.team_name);
+    if (!(team.teammates instanceof TeammateCollection)) {
+      throw new Error(
+        'expected TeamService.teammates to be TeammateCollection',
+      );
+    }
+    const locked = await team.teammates.createLocked({
+      name: 'wf-step',
+      prompt: 'Run locked step',
+      intent: 'Workflow step',
+    });
+    const lockedAdmission = await locked.submit({
+      source: 'task',
+      prompt: 'Execute workflow step',
+    });
+    expect(lockedAdmission.status).toBe('submitted');
+    const lockedRuntime = provider.runtimes.at(-1)!;
+    expect(lockedRuntime.context.mcpServers).toEqual([]);
+    expect(
+      lockedRuntime.context.systemPrompt?.append?.join(' ') ?? '',
+    ).not.toContain('Dreamux Swarm');
+    lockedRuntime.submissions[0]!.complete('Workflow step done');
+    await locked.close({ note: 'Workflow finished' });
+    locked.unlock();
+  });
 });

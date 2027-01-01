@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Scope synthetic fallback Antigravity ACP live reasoning and message display IDs (`acp-<instance>-reasoning-<n>`, `acp-<instance>-message-<n>`) with a per-instance unique prefix so multiple ACP runtime generations in the same process never reuse fallback display block IDs.",
+      "type": "patch",
+      "packageName": "@excitedjs/agent-runtime-antigravity"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-antigravity"
+}

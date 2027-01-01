@@ -21,11 +21,8 @@ import {
   teamCollectionDir,
   teamMateCollectionDir,
 } from '../../platform/paths.js';
-import {
-  isolatedTaps,
-  launchDraftTaps,
-  waterfallTaps,
-} from '../../plugin/hooks.js';
+import { isolatedTaps, waterfallTaps } from '../../plugin/hooks.js';
+import { launchDraftTaps } from '../../plugin/launch-draft.js';
 import { AgentServiceFactory } from '../agent/factory.js';
 import { TeammateCollection } from '../agent/index.js';
 import { AgentNameRegistry } from '../agent/store.js';
@@ -307,7 +304,7 @@ export class DispatcherService implements Dispatcher {
       teams: this._teams,
       teammates: this._teammates,
       workflows: this.workflowService_,
-      onStop: () => this.hooks.stop.call(),
+      stopHook: this.hooks.stop,
     });
   }
 

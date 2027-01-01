@@ -471,7 +471,7 @@ export function cotRecipientOf(event: {
   return null;
 }
 
-/** The recipient an optimistic inbound submission names, before Core answers. */
+/** The recipient a pending inbound submission names, before Core answers. */
 export function inboundRecipient(
   teamName: string | null,
 ): CotRecipientIdentity | null {

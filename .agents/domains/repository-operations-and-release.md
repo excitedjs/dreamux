@@ -341,7 +341,12 @@ test wiring. A new double belongs in `tests/`, not a published package export.
 `plugins[]` lists it, from `@excitedjs/dreamux-plugin-bootstrap` under
 `/packages/plugins/`. It is published (`shouldPublish: true` in `rush.json`)
 and listed in `@excitedjs/dreamux`'s `dependencies`, so installed builds can
-enable `builtin:bootstrap` directly.
+enable `builtin:bootstrap` directly. `@excitedjs/dreamux-plugin-swarm` also
+lives under `/packages/plugins/` with `shouldPublish: true` (using npm OIDC
+trusted publishing), is omitted from `@excitedjs/dreamux`'s runtime
+`dependencies` (listed only in `devDependencies` for E2E tests and banned from
+Core `src/**` by `@excitedjs/eslint-config`), and is enabled on demand via
+`npm:@excitedjs/dreamux-plugin-swarm`.
 
 Source: `/packages/dreamux/package.json`, `/packages/dreamux/bin/dreamux`,
 `/rush.json`, `/packages/dreamux/src/registry/builtins.ts`,

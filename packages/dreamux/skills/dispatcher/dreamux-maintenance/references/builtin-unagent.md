@@ -84,8 +84,10 @@ package default factory; the builtin catalog selects
 ## Streaming and Structured Output
 
 `session.delta` is intentionally not forwarded: each completed
-`model/message` produces one complete `assistant.message` with a monotonic
-`unagent-msg-*` id, and private reasoning stays suppressed.
-`context.compacted` is emitted only when `progress.phase === 'done'`.
+`model/message` produces one complete `assistant.message` with a per-instance
+`unagent-<instance>-msg-*` id, and private reasoning stays suppressed.
+`context.compacted` is emitted only when `progress.phase === 'done'` (using the
+native `turnId` when present, or a per-instance `unagent-<instance>-compact-*`
+fallback id).
 Structured `outputSchema` turns serialize the AJV-validated value from
 `turn/completed.outcome.output` as the result text (`@unagent/cli >= 0.2.2`).

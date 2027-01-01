@@ -444,7 +444,7 @@ describe('FeishuChannelSession COT — the anchor is the visible inbound message
     await session.close();
   });
 
-  it('keeps the repeated-message anchor when Core deduplicates its submission', async () => {
+  it('keeps the existing open card undisturbed when Core deduplicates a repeated submission', async () => {
     let invocation = 0;
     const { session, cot, port } = await harness(
       'chan-cot-duplicate',
@@ -472,29 +472,29 @@ describe('FeishuChannelSession COT — the anchor is the visible inbound message
 
     await submit(session, null, submission);
     await waitFor(() => cot.cards.length === 1);
-    port.emit(assistantMessage('turn-original', 'dispatcher', 'before repeat'));
+    port.emit(
+      assistantMessage('turn-original-1', 'dispatcher', 'before repeat'),
+    );
     await waitFor(() => cotTexts(cot.cards[0]!).length === 2);
 
     const outcome = await submit(session, null, submission);
     expect(outcome).toEqual({ status: 'duplicate' });
-    await waitFor(() => cot.cards.length === 2);
-    await waitFor(() => cotTerminal(cot.cards[0]!) === 'done');
-    expect(cot.cards.map((card) => card.originMessageId)).toEqual([
-      'message-repeat',
-      'message-repeat',
-    ]);
-    expect(cot.cards.map(cotTerminal)).toEqual(['done', null]);
-    expectOpeningTexts(cot.cards[1]!, []);
+    // Core never emits `teammate.input` for a duplicate, so the existing card
+    // stays open and undisturbed — no ghost replacement card is opened.
+    expect(cot.cards).toHaveLength(1);
+    expect(cotTerminal(cot.cards[0]!)).toBeNull();
 
-    port.emit(assistantMessage('turn-original', 'dispatcher', 'after repeat'));
-    await waitFor(() => cotTexts(cot.cards[1]!).length === 2);
-    expect(cot.cards).toHaveLength(2);
-    expectOpeningTexts(cot.cards[1]!, ['after repeat']);
+    port.emit(
+      assistantMessage('turn-original-2', 'dispatcher', 'after repeat'),
+    );
+    await waitFor(() => cotTexts(cot.cards[0]!).length === 3);
+    expect(cot.cards).toHaveLength(1);
+    expectOpeningTexts(cot.cards[0]!, ['before repeat', 'after repeat']);
 
     await session.close();
   });
 
-  it('carries the same anchor to the Dispatcher when a proven-stale route falls back', async () => {
+  it('opens a single card on the Dispatcher without a ghost Team card when a proven-stale route falls back', async () => {
     const submitCommands: string[] = [];
     const { session, cot, port, bot } = await harness(
       'chan-cot-fallback',
@@ -537,15 +537,13 @@ describe('FeishuChannelSession COT — the anchor is the visible inbound message
       },
     });
     expect(outcome).toEqual({ status: 'submitted', turnId: 'turn-fallback' });
-    await waitFor(() => cot.cards.length === 2);
+    await waitFor(() => cot.cards.length === 1);
 
-    // The refused Team's optimistic card is retired, and the Dispatcher owns
-    // the one open successor under the same visible message.
-    expect(cot.cards.map((card) => card.originMessageId)).toEqual([
-      'om_user_1',
-      'om_user_1',
-    ]);
-    expect(cot.cards.map(cotTerminal)).toEqual(['interrupted', null]);
+    // The refused Team never opened a ghost card; only the Dispatcher opens a
+    // single card under `om_user_1`.
+    expect(cot.cards).toHaveLength(1);
+    expect(cot.cards[0]!.originMessageId).toBe('om_user_1');
+    expect(cotTerminal(cot.cards[0]!)).toBeNull();
     expect(submitCommands).toEqual(['team.submit', 'dispatcher.submit']);
     expect(JSON.stringify(bot.sentCards[0]!.card)).toContain(
       'Dreamux route ended',
@@ -554,25 +552,56 @@ describe('FeishuChannelSession COT — the anchor is the visible inbound message
     port.emit(
       assistantMessage('turn-fallback', 'dispatcher', 'dispatcher answered'),
     );
-    await waitFor(() => cotTexts(cot.cards[1]!).length === 2);
-    expectOpeningTexts(cot.cards[1]!, ['dispatcher answered']);
+    await waitFor(() => cotTexts(cot.cards[0]!).length === 2);
+    expectOpeningTexts(cot.cards[0]!, ['dispatcher answered']);
 
-    // The TeamLeader whose route was refused cannot present anything further.
+    // The TeamLeader whose route was refused stays anchorless and presents nothing.
     port.emit(assistantMessage('turn-fallback', 'leader', 'never displayed'));
     port.emit(nativeEnd('leader'));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(cot.cards).toHaveLength(2);
+    expect(cot.cards).toHaveLength(1);
 
     await session.close();
   });
 
-  it.each(['rejected', 'failed', 'stopped'] as const)(
-    'retires an optimistic anchor when Core proves the submission %s',
+  it('opens no ghost card when Core refuses a submission before announcing teammate.input', async () => {
+    const { session, cot, port } = await harness(
+      'chan-cot-rejected',
+      async (): Promise<JsonValue> => {
+        throw teamClosedError();
+      },
+    );
+
+    const outcome = await submit(session, 'alpha', {
+      kind: 'chat',
+      attrs: {},
+      text: 'hello',
+      reminder: '',
+      sourceId: 'message-rejected',
+      anchor: {
+        chatId: 'chat-group',
+        messageId: 'message-rejected',
+        target: chatTarget('chat-group', 'group'),
+      },
+    });
+
+    expect(outcome.status).toBe('rejected');
+    expect(cot.cards).toHaveLength(0);
+    port.emit(assistantMessage('turn-later', 'leader', 'must stay anchorless'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cot.cards).toHaveLength(0);
+
+    await session.close();
+  });
+
+  it.each(['failed', 'stopped'] as const)(
+    'opens on teammate.input and closes with error when Core ends a %s submission',
     async (failure) => {
-      const { session, cot, port } = await harness(
+      const { session, cot } = await harness(
         `chan-cot-${failure}`,
-        async (): Promise<JsonValue> => {
-          if (failure === 'rejected') throw teamClosedError();
+        async (_command, payload, emit): Promise<JsonValue> => {
+          emit(inputEvent('leader', 'hello', sourceIdOf(payload)));
+          emit(nativeEnd('leader', 'failed', `fixture ${failure}`));
           if (failure === 'stopped') return { status: 'stopped' };
           return {
             status: 'failed',
@@ -596,25 +625,23 @@ describe('FeishuChannelSession COT — the anchor is the visible inbound message
 
       expect(outcome.status).toBe(failure);
       await waitFor(() => cot.cards.length === 1);
-      await waitFor(() => cotTerminal(cot.cards[0]!) === 'interrupted');
-      port.emit(
-        assistantMessage('turn-later', 'leader', 'must stay anchorless'),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(cot.cards).toHaveLength(1);
-      expect(cotTerminal(cot.cards[0]!)).toBe('interrupted');
+      await waitFor(() => cotTerminal(cot.cards[0]!) === 'error');
+      expectOpeningTexts(cot.cards[0]!, [`fixture ${failure}`]);
 
       await session.close();
     },
   );
 
-  it('keeps an ambiguous submission open with only its opening flavour', async () => {
+  it('keeps an announced ambiguous submission open with only its opening flavour', async () => {
     const { session, cot } = await harness(
       'chan-cot-ambiguous-result',
-      async () => ({
-        status: 'ambiguous',
-        error: { code: 'ADMISSION_UNKNOWN', message: 'fixture ambiguity' },
-      }),
+      async (_command, payload, emit) => {
+        emit(inputEvent('dispatcher', 'hello', sourceIdOf(payload)));
+        return {
+          status: 'ambiguous',
+          error: { code: 'ADMISSION_UNKNOWN', message: 'fixture ambiguity' },
+        };
+      },
     );
 
     const outcome = await submit(session, null, {
@@ -640,7 +667,7 @@ describe('FeishuChannelSession COT — the anchor is the visible inbound message
     await session.close();
   });
 
-  it('keeps the optimistic anchor when an ambiguous failure proves nothing', async () => {
+  it('opens no ghost card when transport fails before Core announces teammate.input', async () => {
     const { session, cot } = await harness('chan-cot-ambiguous', async () => {
       throw new Error('unknown transport failure');
     });
@@ -659,9 +686,7 @@ describe('FeishuChannelSession COT — the anchor is the visible inbound message
     });
 
     expect(outcome.status).toBe('error');
-    await waitFor(() => cot.cards.length === 1);
-    expect(cot.cards[0]!.originMessageId).toBe('om_user_1');
-    expect(cotTerminal(cot.cards[0]!)).toBeNull();
+    expect(cot.cards).toHaveLength(0);
 
     await session.close();
   });
@@ -779,7 +804,8 @@ describe('FeishuChannelSession COT — token.usage reaches the open card', () =>
     const { session, cot, port } = await harness(
       'chan-cot-usage',
       async (command, payload, emit) => {
-        if (command !== 'team.submit') throw new Error(`unexpected ${command}`);
+        if (command !== 'dispatcher.submit')
+          throw new Error(`unexpected ${command}`);
         emit(inputEvent('dispatcher', 'hello', sourceIdOf(payload)));
         return { status: 'submitted', turn_id: 'turn-1' };
       },
@@ -820,7 +846,8 @@ describe('FeishuChannelSession COT — token.usage reaches the open card', () =>
     const { session, cot, port } = await harness(
       'chan-cot-usage-na',
       async (command, payload, emit) => {
-        if (command !== 'team.submit') throw new Error(`unexpected ${command}`);
+        if (command !== 'dispatcher.submit')
+          throw new Error(`unexpected ${command}`);
         emit(inputEvent('dispatcher', 'hello', sourceIdOf(payload)));
         return { status: 'submitted', turn_id: 'turn-1' };
       },

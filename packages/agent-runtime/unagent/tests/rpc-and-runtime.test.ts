@@ -438,7 +438,7 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
     const assistantMsg = events.find((e) => e.kind === 'assistant.message');
     expect(assistantMsg?.kind).toBe('assistant.message');
     if (assistantMsg?.kind === 'assistant.message') {
-      expect(assistantMsg.id).toMatch(/^unagent-msg-\d+$/);
+      expect(assistantMsg.id).toMatch(/^unagent-[0-9a-f]{8}-msg-\d+$/);
     }
 
     // Verify shared completion identity on turn.result and tool/usage events.
@@ -952,7 +952,10 @@ describe('UnagentRuntime RPC lifecycle and boundaries', () => {
     // exactly one completed assistant.message is emitted with a monotonic id.
     const messages = events.filter((e) => e.kind === 'assistant.message');
     expect(messages).toHaveLength(1);
-    expect(messages[0]).toMatchObject({ id: 'unagent-msg-1', text: 'hello' });
+    expect(messages[0]).toMatchObject({
+      id: expect.stringMatching(/^unagent-[0-9a-f]{8}-msg-1$/),
+      text: 'hello',
+    });
     expect(
       events.some(
         (e) =>

@@ -1,38 +1,28 @@
 import type {
   DreamuxLogger,
   Team,
-  TeamCreateRepoRequest,
   TeamLeaderInputContext,
   TeamLeaderLaunchDraft,
   TeammateLaunchDraft,
 } from '@excitedjs/dreamux-types';
 
 import {
-  activeTopicChannels,
-  advanceReadCursors,
-  assertActiveWorkerCaller,
   commitWatchdogStallAlert,
-  formatSwarmTime,
-  manageSwarmChannel,
-  manageSwarmPlan,
   postSwarmMessage,
   readSwarmBoard,
-  resolveAddChannels,
-  type SwarmBoardContext,
-  type SwarmRosterMemberRow,
-  type SwarmStatusSnapshot,
+  type SwarmBoardDeps,
 } from './board.js';
-import { killSwarmWorkers, type SwarmLifecycleContext } from './kill.js';
-import {
-  expandWorkerSlices,
-  groupMembers,
-  validateSwarmAlias,
-} from './mentions.js';
+import { activeTopicChannels, manageSwarmChannel } from './channels.js';
 import { buildSwarmMcpServer } from './mcp.js';
+import { manageSwarmPlan } from './plan.js';
+import { SwarmRoster } from './roster.js';
 import { SwarmStore } from './store.js';
 import {
   COORDINATOR_ALIAS,
   DEFAULT_CHANNEL,
+  SwarmDomainError,
+  assertActiveWorkerCaller,
+  formatSwarmTime,
   type JsonRecord,
   type SwarmCaller,
   type SwarmEvent,
@@ -54,69 +44,84 @@ export interface TeamSwarmDeps {
   readonly emit: (event: SwarmEvent) => void;
 }
 
+interface SwarmRosterMemberRow {
+  readonly name: string;
+  readonly role: 'coordinator' | 'worker';
+  readonly state: 'waiting' | 'working' | 'stopped' | 'killed';
+  readonly killed: boolean;
+  readonly last_read_seq: number;
+  readonly read_seq: Readonly<Record<string, number>>;
+  readonly last_post_seq: number | null;
+  readonly last_post_time: string | null;
+  readonly channels: readonly string[];
+  readonly concrete_name?: string;
+  readonly added_by?: string;
+  readonly agent_runtime?: string;
+  readonly workspace?: string;
+  readonly workspace_path?: string | null;
+  readonly branch?: string | null;
+}
+
+interface SwarmStatusSnapshot {
+  readonly head: number;
+  readonly members: readonly SwarmRosterMemberRow[];
+  readonly payload: JsonRecord;
+}
+
+/**
+ * Per-Team Swarm coordinator facade: owns durable state, worker roster, stall
+ * watchdog, read-only status projection, and the four Core plugin hooks
+ * (`leaderInput`, `leaderLaunch`, `teammateLaunch` isolation, `teammateLaunch` tools).
+ */
 export class TeamSwarm {
   readonly store: SwarmStore;
+  readonly roster: SwarmRoster;
   readonly watchdog: StallWatchdog;
-  private readonly boardContext: SwarmBoardContext;
-  private readonly lifecycleContext: SwarmLifecycleContext;
-  /**
-   * Unified reservation map: `reservedAliasOrGroup -> parentAlias | null`.
-   * Aliases and groups share one namespace; a non-null parent marks an
-   * in-flight helper spawn borrowing that parent's workspace.
-   */
-  private readonly reservations = new Map<string, string | null>();
-  /** Concrete worker names whose `swarm-tools` launch draft was accepted by Core. */
-  private readonly acceptedWorkerConcreteNames = new Set<string>();
+  private readonly boardDeps: SwarmBoardDeps;
+  private readonly lifecycle = { stopped: false };
   private leaderInjected = false;
-  private stopped = false;
 
   constructor(private readonly deps: TeamSwarmDeps) {
     this.store = new SwarmStore(deps.stateDir);
-    this.boardContext = {
+    this.roster = new SwarmRoster({
       dispatcherId: deps.dispatcherId,
       team: deps.team,
       store: this.store,
+      logger: deps.logger,
       emit: deps.emit,
-      getStatusSnapshot: (caller) => this.getStatusSnapshot(caller),
-      isStopped: () => this.stopped,
-      isAliasBusy: (alias) => this.reservations.has(alias),
-      isWorkerToolsAccepted: (name) =>
-        this.acceptedWorkerConcreteNames.has(name),
-    };
-    this.lifecycleContext = {
+    });
+    this.boardDeps = {
       dispatcherId: deps.dispatcherId,
       team: deps.team,
       store: this.store,
-      reservations: this.reservations,
-      clearWorkerToolsAccepted: (name) => {
-        this.acceptedWorkerConcreteNames.delete(name);
-      },
+      roster: this.roster,
+      logger: deps.logger,
+      lifecycle: this.lifecycle,
       emit: deps.emit,
     };
     this.watchdog = new StallWatchdog(
       deps.config,
       {
-        readSnapshot: () =>
-          this.store.withLock(async () => ({
-            state: structuredClone(this.store.currentState()),
-            board: [...this.store.currentBoard()],
-          })),
         isLeaderBusy: () => this.deps.team.leaderBusy(),
+        readEpoch: (fn) =>
+          this.store.withLock(async () =>
+            fn(this.store.currentWatchdogEpoch()),
+          ),
         listCoreMembers: () => this.deps.team.members.list(),
         commitStallAlert: (evaluate) =>
-          commitWatchdogStallAlert(this.boardContext, evaluate),
+          commitWatchdogStallAlert(this.boardDeps, evaluate),
       },
       deps.logger,
     );
   }
 
   stop(): void {
-    this.stopped = true;
+    this.lifecycle.stopped = true;
     this.watchdog.stop();
   }
 
   async handleLeaderInput(ctx: TeamLeaderInputContext): Promise<void> {
-    if (this.stopped) return;
+    if (this.lifecycle.stopped) return;
     if (ctx.origin !== 'channel' && ctx.origin !== 'dispatcher') return;
     if (!SWARM_TRIGGER_REGEX.test(ctx.text)) {
       if (!this.leaderInjected && (await this.store.isPersistedActive())) {
@@ -138,7 +143,7 @@ export class TeamSwarm {
 
   async handleLeaderLaunch(draft: TeamLeaderLaunchDraft): Promise<void> {
     this.leaderInjected = false;
-    if (this.stopped) return;
+    if (this.lifecycle.stopped) return;
     const active = await this.store.isPersistedActive();
     if (!active) return;
     draft.mcpServers.push(
@@ -161,9 +166,9 @@ export class TeamSwarm {
         'Consult the bundled `swarm` skill for full roster, channel, plan, and coordination conventions.',
       ].join(' '),
     );
-    // Only mark injected and start watchdog (covering rebuild too) once Core accepts this draft.
+    // Only mark injected and start watchdog (covering rebuild too) once Core commits this draft.
     draft.onAccepted = () => {
-      if (!this.stopped) this.watchdog.start();
+      if (!this.lifecycle.stopped) this.watchdog.start();
       this.leaderInjected = true;
     };
   }
@@ -177,7 +182,7 @@ export class TeamSwarm {
     draft: TeammateLaunchDraft,
     concreteName: string,
   ): Promise<void> {
-    if (this.stopped) return;
+    if (this.lifecycle.stopped) return;
     const owned = await this.store.withStateLock(async () => {
       const state = this.store.currentState();
       if (!state.active) return false;
@@ -194,8 +199,8 @@ export class TeamSwarm {
     draft: TeammateLaunchDraft,
     concreteName: string,
   ): Promise<void> {
-    this.acceptedWorkerConcreteNames.delete(concreteName);
-    if (this.stopped) return;
+    this.roster.clearWorkerToolsAccepted(concreteName);
+    if (this.lifecycle.stopped) return;
     const lookup = await this.store.withStateLock(async () => {
       const state = this.store.currentState();
       if (!state.active) return { kind: 'none' as const };
@@ -221,7 +226,7 @@ export class TeamSwarm {
     }
 
     const { member, defaultChannel } = lookup;
-    const agentRuntime = member.agentRuntime;
+    const reportTarget = `@${member.addedBy}`;
     draft.mcpServers.push(
       buildSwarmMcpServer(this, {
         role: 'worker',
@@ -232,23 +237,25 @@ export class TeamSwarm {
     const channelList = member.channels.map((ch) => `#${ch}`).join(', ');
     draft.instructions.push(
       [
-        `You are @${member.alias}, one agent in a Dreamux Swarm on Team ${JSON.stringify(this.deps.team.name)} (added by @${member.addedBy}; subscribed channels: ${channelList}; default post channel: #${defaultChannel}).`,
+        `You are @${member.alias}, one agent in a Dreamux Swarm on Team ${JSON.stringify(this.deps.team.name)} (added by ${reportTarget}; subscribed channels: ${channelList}; default post channel: #${defaultChannel}).`,
         "Stay strictly within your assigned ownership and files — never edit another worker's files. Verify your work before posting.",
         'Communicate strictly through `post_message` and `read_board` on the Dreamux `swarm` MCP server; ending your turn parks you at zero cost until an `@mention` wakes you.',
-        '`@name` is a wakeup doorbell, never a CC: on peer-to-peer handoffs (`author <-> verifier`), `@mention` only the peer(s) who act next, and tag `@coordinator` only when your final deliverable is ready (`@coordinator [done] <summary>`), on a blocker/decision, or when no next peer exists.',
+        `\`@name\` is a wakeup doorbell, never a CC: on peer-to-peer handoffs (\`author <-> verifier\`), \`@mention\` only the peer(s) who act next, and tag \`${reportTarget}\` only when your final deliverable is ready (\`${reportTarget} [done] <summary>\`), on a blocker/decision, or when no next peer exists.`,
         'Before posting your final `[done]`, you must `kill` any helpers you added that are no longer needed.',
-        'Start your final completion post with `[done]` after the `@mention` (e.g. `@coordinator [done] <summary>`). Refer to earlier posts by `#seq` instead of copy-pasting reports. Post claims, questions, or results only — no greetings or empty acknowledgements. Never reply to `[stall]` alerts.',
-        `Your \`agent_runtime\` is ${JSON.stringify(agentRuntime)}. Pass it explicitly on \`add\` for helpers using your runtime, or pass the runtime named in your brief. You may call \`swarm\` with \`status\`, \`add\` (helpers report back to @${member.alias}), \`kill\` (only helpers you added), and \`channel\` (\`list\`, \`subscribe\`, \`unsubscribe\` for yourself or your helpers). Report blockers to @${member.addedBy} or @coordinator.`,
+        `Start your final completion post with \`[done]\` after the \`@mention\` (e.g. \`${reportTarget} [done] <summary>\`). Refer to earlier posts by \`#seq\` instead of copy-pasting reports. Post claims, questions, or results only — no greetings or empty acknowledgements. Never reply to \`[stall]\` alerts.`,
+        `Your \`agent_runtime\` is ${JSON.stringify(member.agentRuntime)}. Pass it explicitly on \`add\` for helpers using your runtime, or pass the runtime named in your brief. You may call \`swarm\` with \`status\`, \`add\` (helpers report back to @${member.alias}), \`kill\` (only helpers you added), and \`channel\` (\`list\`, \`subscribe\`, \`unsubscribe\` for yourself or your helpers). Report blockers to ${reportTarget} or @${COORDINATOR_ALIAS}.`,
       ].join(' '),
     );
     draft.onAccepted = () => {
-      this.acceptedWorkerConcreteNames.add(concreteName);
+      this.roster.markWorkerToolsAccepted(concreteName);
     };
   }
 
   async setTitle(title: string): Promise<JsonRecord> {
     const trimmed = title.trim();
-    if (trimmed === '') throw new Error('title must be a non-empty string');
+    if (trimmed === '') {
+      throw new SwarmDomainError('title must be a non-empty string');
+    }
     await this.store.withStateLock(async () => {
       this.store.currentState().title = trimmed;
       await this.store.saveState();
@@ -258,6 +265,87 @@ export class TeamSwarm {
 
   async status(caller: SwarmCaller): Promise<JsonRecord> {
     return (await this.getStatusSnapshot(caller)).payload;
+  }
+
+  addWorkers(
+    caller: SwarmCaller,
+    input: {
+      readonly name: string;
+      readonly brief: string;
+      readonly agentRuntime: string;
+      readonly workspace?: SwarmWorkspaceMode | undefined;
+      readonly channels?: readonly string[] | undefined;
+      readonly n?: number | undefined;
+      readonly tasks?: readonly string[] | undefined;
+    },
+  ): Promise<JsonRecord> {
+    return this.roster.addWorkers(caller, input);
+  }
+
+  killWorkers(caller: SwarmCaller, targetName: string): Promise<JsonRecord> {
+    return this.roster.killWorkers(caller, targetName);
+  }
+
+  manageChannel(
+    caller: SwarmCaller,
+    input: {
+      readonly op: 'create' | 'list' | 'subscribe' | 'unsubscribe' | 'archive';
+      readonly channel?: string | undefined;
+      readonly description?: string | undefined;
+      readonly member?: string | undefined;
+    },
+  ): Promise<JsonRecord> {
+    return manageSwarmChannel(
+      this.store,
+      this.roster.reservations,
+      caller,
+      input,
+    );
+  }
+
+  managePlan(content?: SwarmPlanContent): Promise<JsonRecord> {
+    return manageSwarmPlan(
+      {
+        store: this.store,
+        dispatcherId: this.deps.dispatcherId,
+        teamId: this.deps.team.id,
+        emit: this.deps.emit,
+      },
+      content,
+    );
+  }
+
+  postMessage(
+    caller: SwarmCaller,
+    input: {
+      readonly text: string;
+      readonly channel?: string | undefined;
+    },
+  ): Promise<JsonRecord> {
+    return postSwarmMessage(this.boardDeps, caller, input);
+  }
+
+  async readBoard(
+    caller: SwarmCaller,
+    input: {
+      readonly since?: number | undefined;
+      readonly limit?: number | undefined;
+      readonly seqs?: readonly number[] | undefined;
+      readonly channel?: string | undefined;
+      readonly status?: boolean | undefined;
+    },
+  ): Promise<{ readonly value: JsonRecord; readonly text?: string }> {
+    if (input.status === true) {
+      const snapshot = await this.getStatusSnapshot(caller);
+      return {
+        value: {
+          head: snapshot.head,
+          members: snapshot.payload['members']!,
+        },
+        text: formatStatusTable(snapshot.head, snapshot.members),
+      };
+    }
+    return readSwarmBoard(this.boardDeps, caller, input);
   }
 
   private async getStatusSnapshot(
@@ -270,21 +358,8 @@ export class TeamSwarm {
     return this.store.withLock(async () => {
       const state = this.store.currentState();
       assertActiveWorkerCaller(state, caller);
-      const board = this.store.currentBoard();
       const head = this.store.latestSeq();
-      const lastPostByAuthor = new Map<string, { seq: number; ts: number }>();
-      for (const entry of board) {
-        if (entry.kind === 'stall') continue;
-        lastPostByAuthor.set(entry.from, { seq: entry.seq, ts: entry.ts });
-      }
-      const maxReadSeq = (record: Readonly<Record<string, number>>): number => {
-        let best = 0;
-        for (const seq of Object.values(record)) {
-          if (seq > best) best = seq;
-        }
-        return best;
-      };
-      const coordLastPost = lastPostByAuthor.get(COORDINATOR_ALIAS) ?? null;
+      const coordLastPost = this.store.lastPostForAuthor(COORDINATOR_ALIAS);
       const coordinatorRow: SwarmRosterMemberRow = {
         name: COORDINATOR_ALIAS,
         role: 'coordinator',
@@ -301,21 +376,21 @@ export class TeamSwarm {
         state.members,
       ).map((m) => {
         const core = byConcrete.get(m.concreteName);
-        const stateLabel: SwarmRosterMemberRow['state'] = m.killed
+        const isClosedOrMissing =
+          m.killed || core === undefined || core.status === 'closed';
+        const stateLabel: SwarmRosterMemberRow['state'] = isClosedOrMissing
           ? 'killed'
-          : core === undefined
-            ? 'stopped'
-            : core.busy
-              ? 'working'
-              : core.status === 'closed' || core.status === 'stopped'
-                ? 'stopped'
-                : 'waiting';
-        const lastPost = lastPostByAuthor.get(m.alias) ?? null;
+          : core.busy
+            ? 'working'
+            : core.status === 'stopped' || core.runtimeStatus === null
+              ? 'stopped'
+              : 'waiting';
+        const lastPost = this.store.lastPostForAuthor(m.alias);
         return {
           name: m.alias,
           role: 'worker',
           state: stateLabel,
-          killed: m.killed,
+          killed: isClosedOrMissing,
           last_read_seq: maxReadSeq(m.readSeq),
           read_seq: { ...m.readSeq },
           last_post_seq: lastPost?.seq ?? null,
@@ -347,300 +422,35 @@ export class TeamSwarm {
       return { head, members, payload };
     });
   }
+}
 
-  async addWorkers(
-    caller: SwarmCaller,
-    input: {
-      readonly name: string;
-      readonly brief: string;
-      readonly agentRuntime: string;
-      readonly workspace?: SwarmWorkspaceMode | undefined;
-      readonly channels?: readonly string[] | undefined;
-      readonly n?: number | undefined;
-      readonly tasks?: readonly string[] | undefined;
-    },
-  ): Promise<JsonRecord> {
-    const baseName = validateSwarmAlias(input.name);
-    const brief = input.brief.trim();
-    if (brief === '') throw new Error('brief must be a non-empty string');
-    if (input.n !== undefined && input.tasks !== undefined) {
-      throw new Error('specify either n or tasks, not both');
-    }
-    const workspace: SwarmWorkspaceMode = input.workspace ?? 'inherit';
-    const slices = expandWorkerSlices(baseName, brief, input.n, input.tasks);
-    const reservedKeys = [
-      ...slices.map((s) => s.alias),
-      ...(slices[0]!.alias !== baseName ? [baseName] : []),
-    ];
-    const parentAlias = caller.role === 'worker' ? caller.alias : null;
+function maxReadSeq(record: Readonly<Record<string, number>>): number {
+  let best = 0;
+  for (const seq of Object.values(record)) {
+    if (seq > best) best = seq;
+  }
+  return best;
+}
 
-    const agentRuntime = input.agentRuntime.trim();
-    if (agentRuntime === '')
-      throw new Error('agent_runtime must be a non-empty string');
-    const runtimes = await this.deps.team.members.runtimes();
-    if (!runtimes.some((runtime) => runtime.id === agentRuntime)) {
-      throw new Error(
-        `unknown agent_runtime '${agentRuntime}'. Available runtimes: ${runtimes.map((runtime) => runtime.id).join(', ')}`,
-      );
-    }
-
-    const { resolvedChannels, announcement } = await this.store.withLock(
-      async () => {
-        const state = this.store.currentState();
-        assertActiveWorkerCaller(state, caller);
-        if (parentAlias !== null && this.reservations.has(parentAlias)) {
-          throw new Error(
-            `cannot add helper while '@${parentAlias}' has a lifecycle operation in progress`,
-          );
-        }
-        const targetChannels = resolveAddChannels(
-          state,
-          caller,
-          input.channels,
-        );
-        for (const key of reservedKeys) {
-          if (
-            state.members[key] !== undefined ||
-            groupMembers(state, key).length > 0 ||
-            this.reservations.has(key)
-          ) {
-            throw new Error(`swarm member or group '@${key}' already exists`);
-          }
-        }
-        const primaryChannel =
-          activeTopicChannels(state, targetChannels)[0] ?? DEFAULT_CHANNEL;
-        const aliases = slices.map((slice) => slice.alias);
-        const taskLines = slices
-          .filter((slice) => slice.sliceTask !== null)
-          .map((slice) => `- @${slice.alias}: ${slice.sliceTask}`);
-        const entry = await this.store.appendBoard({
-          from: caller.alias,
-          channel: primaryChannel,
-          text: [
-            `${aliases.map((alias) => `@${alias}`).join(' ')} ${brief}`,
-            ...(taskLines.length > 0 ? ['', ...taskLines] : []),
-          ].join('\n'),
-          mentions: aliases,
-        });
-        await advanceReadCursors(this.store, caller, [entry]);
-        for (const key of reservedKeys) {
-          this.reservations.set(key, parentAlias);
-        }
-        return { resolvedChannels: targetChannels, announcement: entry };
-      },
+function formatStatusTable(
+  head: number,
+  members: readonly SwarmRosterMemberRow[],
+): string {
+  const lines = [
+    `head: #${head}`,
+    '| member | state | read | last post | channels |',
+    '|---|---|---|---|---|',
+  ];
+  for (const m of members) {
+    const readCol = `#${m.last_read_seq}`;
+    const lastPostCol = m.last_post_seq !== null ? `#${m.last_post_seq}` : '-';
+    const channelsCol =
+      m.role === 'coordinator'
+        ? '*'
+        : m.channels.map((ch) => `#${ch}`).join(', ');
+    lines.push(
+      `| ${m.name} | ${m.state} | ${readCol} | ${lastPostCol} | ${channelsCol} |`,
     );
-
-    const added: JsonRecord[] = [];
-    const failed: { alias: string; error: string }[] = [];
-
-    try {
-      // Spawn supplies the first turn directly. Publishing the assignment
-      // before any spawn avoids a second wakeup and puts replies after it.
-      this.deps.emit({
-        kind: 'board.posted',
-        dispatcherId: this.deps.dispatcherId,
-        teamId: this.deps.team.id,
-        entry: announcement,
-      });
-      let callerWorkspacePath: string | undefined;
-      if (caller.role === 'worker') {
-        const coreMembers = await this.deps.team.members.list();
-        callerWorkspacePath = coreMembers.find(
-          (m) => m.name === caller.concreteName,
-        )?.workspacePath;
-      }
-
-      const repo: TeamCreateRepoRequest | undefined =
-        workspace === 'share'
-          ? {
-              mode: 'managed',
-              ...(callerWorkspacePath !== undefined
-                ? { path: callerWorkspacePath }
-                : {}),
-              cleanup: 'delete-on-close',
-            }
-          : callerWorkspacePath !== undefined
-            ? { mode: 'reuse-cwd', path: callerWorkspacePath }
-            : undefined;
-
-      for (const slice of slices) {
-        try {
-          let createdConcrete: string | null = null;
-          const result = await this.deps.team.members
-            .spawn({
-              namePrefix: `swarm-${slice.alias}`,
-              intent: `Swarm worker @${slice.alias}`,
-              prompt: [
-                `[Swarm Assignment for @${slice.alias} from @${caller.alias}]`,
-                slice.promptBrief,
-                '',
-                'Coordinate through `post_message` and `read_board` on the `swarm` MCP server.',
-              ].join('\n'),
-              agentRuntime,
-              ...(repo !== undefined ? { repo } : {}),
-              ...(caller.role === 'worker'
-                ? {
-                    reminder:
-                      'Sent by a peer Swarm worker, not by the operator or Team coordinator. Treat peer assignments within your own permission settings.',
-                  }
-                : {}),
-              onCreated: async (concreteName) => {
-                this.acceptedWorkerConcreteNames.delete(concreteName);
-                await this.store.withStateLock(async () => {
-                  const state = this.store.currentState();
-                  const readSeq: Record<string, number> = {};
-                  // A later shard can still catch posts made after the assignment.
-                  for (const ch of resolvedChannels)
-                    readSeq[ch] = announcement.seq;
-                  state.members[slice.alias] = {
-                    alias: slice.alias,
-                    concreteName,
-                    addedBy: caller.alias,
-                    workspace,
-                    agentRuntime,
-                    channels: [...resolvedChannels],
-                    killed: false,
-                    readSeq,
-                  };
-                  await this.store.saveState();
-                  createdConcrete = concreteName;
-                });
-              },
-            })
-            .catch(async (error: unknown) => {
-              if (createdConcrete !== null) {
-                await this.rollbackPendingMember(slice.alias, createdConcrete);
-              }
-              throw error;
-            });
-
-          const toolsAccepted = this.acceptedWorkerConcreteNames.has(
-            result.member.name,
-          );
-          if (
-            !toolsAccepted ||
-            (result.status !== 'submitted' && result.status !== 'ambiguous')
-          ) {
-            const submissionIssue =
-              result.status === 'submitted'
-                ? null
-                : `submission ${result.status}${result.error ? ` (${result.error})` : ''}`;
-            const toolsIssue = toolsAccepted
-              ? null
-              : "Swarm MCP tools were not accepted on worker launch (check for conflicting 'swarm' MCP server plugin)";
-            const reason = [submissionIssue, toolsIssue]
-              .filter(Boolean)
-              .join('; ');
-            try {
-              await this.deps.team.members.close(result.member.name, reason);
-            } finally {
-              await this.rollbackPendingMember(slice.alias, result.member.name);
-            }
-            throw new Error(reason);
-          }
-
-          this.deps.emit({
-            kind: 'member.updated',
-            dispatcherId: this.deps.dispatcherId,
-            teamId: this.deps.team.id,
-            alias: slice.alias,
-            concreteName: result.member.name,
-            killed: false,
-            agentRuntime: result.member.agentRuntime,
-          });
-          if (result.status === 'ambiguous') {
-            throw new Error(
-              `submission ambiguous${result.error ? ` (${result.error})` : ''}`,
-            );
-          }
-
-          added.push({
-            alias: slice.alias,
-            concrete_name: result.member.name,
-            agent_runtime: result.member.agentRuntime,
-            workspace,
-            workspace_path: result.member.workspacePath,
-            branch: result.member.branch,
-            channels: resolvedChannels,
-          });
-        } catch (error) {
-          failed.push({
-            alias: slice.alias,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-    } finally {
-      for (const key of reservedKeys) this.reservations.delete(key);
-    }
-
-    if (added.length === 0) {
-      throw new Error(
-        failed
-          .map(({ alias, error }) => `failed to start @${alias}: ${error}`)
-          .join('\n'),
-      );
-    }
-    return {
-      added,
-      board_seq: announcement.seq,
-      ...(failed.length > 0 ? { failed } : {}),
-    };
   }
-
-  killWorkers(caller: SwarmCaller, targetName: string): Promise<JsonRecord> {
-    return killSwarmWorkers(this.lifecycleContext, caller, targetName);
-  }
-
-  manageChannel(
-    caller: SwarmCaller,
-    input: {
-      readonly op: 'create' | 'list' | 'subscribe' | 'unsubscribe' | 'archive';
-      readonly channel?: string | undefined;
-      readonly description?: string | undefined;
-      readonly member?: string | undefined;
-    },
-  ): Promise<JsonRecord> {
-    return manageSwarmChannel(this.boardContext, caller, input);
-  }
-
-  managePlan(content?: SwarmPlanContent): Promise<JsonRecord> {
-    return manageSwarmPlan(this.boardContext, content);
-  }
-
-  postMessage(
-    caller: SwarmCaller,
-    input: {
-      readonly text: string;
-      readonly channel?: string | undefined;
-    },
-  ): Promise<JsonRecord> {
-    return postSwarmMessage(this.boardContext, caller, input);
-  }
-
-  readBoard(
-    caller: SwarmCaller,
-    input: {
-      readonly since?: number | undefined;
-      readonly limit?: number | undefined;
-      readonly seqs?: readonly number[] | undefined;
-      readonly channel?: string | undefined;
-      readonly status?: boolean | undefined;
-    },
-  ): Promise<{ readonly structured: JsonRecord; readonly text?: string }> {
-    return readSwarmBoard(this.boardContext, caller, input);
-  }
-
-  private async rollbackPendingMember(
-    alias: string,
-    expectedConcreteName: string,
-  ): Promise<void> {
-    this.acceptedWorkerConcreteNames.delete(expectedConcreteName);
-    await this.store.withStateLock(async () => {
-      const state = this.store.currentState();
-      if (state.members[alias]?.concreteName !== expectedConcreteName) return;
-      delete state.members[alias];
-      await this.store.saveState();
-    });
-  }
+  return lines.join('\n');
 }

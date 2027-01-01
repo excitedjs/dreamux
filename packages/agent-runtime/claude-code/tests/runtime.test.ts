@@ -620,23 +620,46 @@ describe('ClaudeCodeRuntime submit contract', () => {
     expect(h.sessions).toHaveLength(0);
 
     await runtime.start();
-    // A live session is reachable whether or not this host submitted the work
-    // it is doing: a resident session runs turns of its own.
     await drain();
-    const background = runtime.interrupt();
+    const session = h.sessions[0]!;
+
+    // On an empty idle resident session (no host submissions and no native
+    // background turn activity), Claude's no-op control_response success maps
+    // to idle so Core does not expect a native turn.ended that never arrives.
+    const idleAsk = runtime.interrupt();
     await drain();
-    h.sessions[0]!.emit({
+    session.emit({
       type: 'control_response',
       response: {
         subtype: 'success',
-        request_id: h.sessions[0]!.controlRequests.at(-1)!.request_id,
+        request_id: session.controlRequests.at(-1)!.request_id,
+      },
+    });
+    await expect(idleAsk).resolves.toEqual({ status: 'idle' });
+
+    // A live session running a resident background turn (observed via main-
+    // session stream activity with zero host submissions) IS interruptible.
+    session.emit({
+      type: 'assistant',
+      message: {
+        id: 'bg-msg-1',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'working in background' }],
+      },
+    });
+    const background = runtime.interrupt();
+    await drain();
+    session.emit({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: session.controlRequests.at(-1)!.request_id,
       },
     });
     await expect(background).resolves.toEqual({ status: 'interrupted' });
 
     const admission = await runtime.submit({ text: 'keep working' });
     if (admission.status !== 'submitted') throw new Error('expected submitted');
-    const session = h.sessions[0]!;
     const interrupted = runtime.interrupt();
     await drain();
     session.emit({
@@ -647,7 +670,7 @@ describe('ClaudeCodeRuntime submit contract', () => {
       },
     });
     await expect(interrupted).resolves.toEqual({ status: 'interrupted' });
-    expect(session.interruptCalls).toBe(2);
+    expect(session.interruptCalls).toBe(3);
     expect(h.sessions).toHaveLength(1);
 
     await runtime.stop();

@@ -234,6 +234,12 @@ export class TeammateCollection implements TeammateOps {
   ): Promise<AgentEntitySendResult> {
     const resolved = await this.resolveEntity(input.name);
     if (resolved instanceof AgentService) {
+      if (input.activeOnly === true && !resolved.isActive()) {
+        return {
+          teammate: resolved.status(),
+          status: 'stopped',
+        };
+      }
       return this.sendResolved(resolved, input);
     }
     if (input.activeOnly === true) {
@@ -290,8 +296,9 @@ export class TeammateCollection implements TeammateOps {
   }
 
   private async buildReopened(unbuilt: UnbuiltAgent): Promise<AgentService> {
-    const entity = await this.buildEntity(unbuilt);
+    const { entity, commitAccepted } = await this.buildEntity(unbuilt);
     this.selfCloseIfClosing(entity);
+    commitAccepted();
     return entity;
   }
 
@@ -730,25 +737,26 @@ export class TeammateCollection implements TeammateOps {
         role: 'teammate',
       });
       this.events.emit('state', unbuilt.identity);
-      if (input.onCreated !== undefined) {
-        try {
+      let builtOptions: Awaited<ReturnType<typeof this.teammateOptions>>;
+      let entity: AgentService;
+      try {
+        if (input.onCreated !== undefined) {
           await input.onCreated(unbuilt.identity.name);
-        } catch (error) {
-          try {
-            const closed = await unbuilt.close('TeamMate creation failed');
-            this.events.emit('state', closed);
-          } catch (closeError) {
-            throw new AggregateError(
-              [error, closeError],
-              `TeamMate ${JSON.stringify(name)} onCreated failed and cleanup close failed`,
-            );
-          }
-          throw error;
         }
+        builtOptions = await this.teammateOptions(unbuilt.identity, options);
+        entity = unbuilt.build(builtOptions.options);
+      } catch (error) {
+        try {
+          const closed = await unbuilt.close('TeamMate creation failed');
+          this.events.emit('state', closed);
+        } catch (closeError) {
+          throw new AggregateError(
+            [error, closeError],
+            `TeamMate ${JSON.stringify(name)} creation failed and cleanup close failed`,
+          );
+        }
+        throw error;
       }
-      const entity = unbuilt.build(
-        await this.teammateOptions(unbuilt.identity, options),
-      );
       this.subscribeState(entity);
       let undo: (() => void) | undefined;
       try {
@@ -765,6 +773,7 @@ export class TeammateCollection implements TeammateOps {
         undo?.();
         throw error;
       }
+      builtOptions.commitAccepted();
       return entity;
     });
   }
@@ -805,10 +814,16 @@ export class TeammateCollection implements TeammateOps {
   }
 
   /** Build from the same bound store that resolved this member's record. */
-  private async buildEntity(unbuilt: UnbuiltAgent): Promise<AgentService> {
-    const entity = unbuilt.build(await this.teammateOptions(unbuilt.identity));
+  private async buildEntity(unbuilt: UnbuiltAgent): Promise<{
+    readonly entity: AgentService;
+    readonly commitAccepted: () => void;
+  }> {
+    const { options, commitAccepted } = await this.teammateOptions(
+      unbuilt.identity,
+    );
+    const entity = unbuilt.build(options);
     this.subscribeState(entity);
-    return entity;
+    return { entity, commitAccepted };
   }
 
   private subscribeState(entity: AgentService): void {
@@ -896,7 +911,10 @@ export class TeammateCollection implements TeammateOps {
     const existing = this.liveEntity(name);
     if (existing !== null) return existing;
     if (unbuilt.identity.status === 'closed') return unbuilt;
-    return this.publish(await this.buildEntity(unbuilt));
+    const { entity, commitAccepted } = await this.buildEntity(unbuilt);
+    const published = this.publish(entity);
+    commitAccepted();
+    return published;
   }
 
   // Generic so the flight's starter keeps the narrower result it produced

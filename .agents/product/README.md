@@ -465,7 +465,8 @@ conversation. The reason is in the Dreamux log.` — and delivers nothing to
   root. For a new branch, Dreamux resolves `base_ref` (default `HEAD`) in the
   linked checkout. A TeamMate can reopen or recover its managed checkout from
   the recorded repository and branch after the source linked checkout is
-  removed.
+  removed. (Task:
+  [external Swarm plugin](/.agents/tasks/architecture/external-swarm-plugin/requirement.md).)
 - **Managed worktrees run an optional repository-root setup script.** When
   Dreamux creates a new managed Git worktree (`team.create`, a Dispatcher or
   Team member's first start after a managed `teammate.spawn`, a managed
@@ -663,7 +664,9 @@ pass ephemerally on `session.create` and `session.resume` without mutating
 [unagent-dev/unagent#3](https://github.com/unagent-dev/unagent/pull/3); older
 daemons fail loudly). Private reasoning is never forwarded as progress or final
 response text; only COMPLETED `model/message` assistant messages become
-`assistant.message` activities with monotonic `unagent-msg-*` ids, while
+`assistant.message` activities with per-instance `unagent-<instance>-msg-*` ids
+(and fallback `unagent-<instance>-compact-*` ids for compactions without a
+native `turnId`), while
 cumulative `session.delta` chunks are intentionally ignored to avoid card
 flooding.
 Turns settle strictly on `turn/completed`; a `user`/unlabeled trigger is sent
@@ -974,9 +977,14 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   [split-streaming-display-from-pushback](/.agents/tasks/architecture/split-streaming-display-from-pushback/requirement.md);
   error-termination and provider parity in
   [fix-feishu-cot-error-termination](/.agents/tasks/channel/fix-feishu-cot-error-termination/README.md).)
-  When a newer inbound anchor supersedes an open card, that old presentation
+  An inbound message moves the recipient's COT anchor and opens its receipt card
+  when Core publishes `teammate.input` for that message, so refused, closed, or
+  duplicate submissions never open a ghost card or disturb an open card. When a
+  newer admitted inbound anchor supersedes an open card, that old presentation
   closes successfully and activity continues on the new anchor; route release,
   Team or session close, and runtime interruption remain interrupted.
+  (Decision: 2026-12-31 single-timeline COT ruling in
+  [refactor plugin platform and Swarm](/.agents/tasks/architecture/refactor-plugin-platform-and-swarm/requirement.md).)
 
 ## Failures the model sees
 
@@ -1191,19 +1199,33 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
   TeamMate's name and owning Team ID, if it has one. For an ordinary
   TeamMate, `suppressDefaultMemberChannel` removes the default member MCP
   channel and automatic completion reports to its owner. Plugin-provided
-  MCP servers remain available. (Domain: [plugins](/.agents/domains/plugins.md).)
-- **Plugins can request a TeamLeader launch refresh on input.** The
-  `leaderInput` hook receives the trusted input origin and can append
-  instructions for the turn. It can also request a launch refresh that
-  waits for active turns to settle, reruns `leaderLaunch`, and
-  preserves the runtime session. An interrupt cancels a refresh submission
-  waiting for idle or in runtime teardown. A refresh that has begun composing
-  launch options keeps the accepted options for the next runtime start. (Domain:
+  MCP servers remain available. (Domain:
   [plugins](/.agents/domains/plugins.md).)
+- **Plugins can request a TeamLeader launch refresh on input.** The
+  `leaderInput` hook receives the trusted input origin and text for every
+  non-duplicate submitted TeamLeader input and can request a launch refresh
+  that reruns `leaderLaunch` and directly stops the live runtime while
+  preserving the runtime session (settling any active turn as `stopped`).
+  Concurrent ordinary inputs and TeamMate completions arriving during the
+  refresh swap wait on the swap and join the replacement generation, while
+  ordinary inputs during normal active turns without refresh remain
+  non-blocking. While a refresh is composing or queued, a retiring turn's
+  `turn.ended` activity still projects (marked `continues: true`) so Channels
+  can render any failure reason without prematurely closing the open turn card.
+  An interrupt cancels a refresh submission composing launch options or in
+  runtime teardown: an interrupt during `compose()` aborts cleanly before
+  teardown without replacing the runtime or firing `onAccepted` (preserving the
+  live runtime's event lease), while a refresh that has already entered runtime
+  teardown (`recycleForLaunchRefresh`) keeps its committed options for the next
+  runtime start. (Domain:
+  [plugins](/.agents/domains/plugins.md); task:
+  [refactor plugin platform and Swarm](/.agents/tasks/architecture/refactor-plugin-platform-and-swarm/README.md).)
 - **Swarm is an optional external plugin.** Operators can enable
   `@excitedjs/dreamux-plugin-swarm` with
   `npm:@excitedjs/dreamux-plugin-swarm`. The plugin handles Swarm activation
-  and orchestration through the Team hook and member interfaces.
+  and orchestration through the Team hook and member interfaces. (Domain:
+  [plugins](/.agents/domains/plugins.md#external-swarm-plugin); task:
+  [external Swarm plugin](/.agents/tasks/architecture/external-swarm-plugin/README.md).)
 - **A plugin can adjust a Team's creation parameters.** Before a Team is
   built from a `team.create` request that is not a replay of an already
   accepted one, a plugin may change the requested name prefix, intent, leader

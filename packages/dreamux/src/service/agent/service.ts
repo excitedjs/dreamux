@@ -5,13 +5,9 @@ import type {
   AgentRuntimeStartOutcome,
   AgentRuntimeStatus,
   RuntimeAdmission,
-  RuntimeCompletion,
   TeammateRole,
 } from '@excitedjs/dreamux-types';
-import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-
-import type { ProjectedAgent } from '../dispatcher-core-events/conversation-projection.js';
 
 import { errorMessage } from '@excitedjs/dreamux-utils';
 import { deduplicate } from '../../platform/deduplicate.js';
@@ -21,11 +17,12 @@ import {
   collectShutdownFailure,
   throwShutdownFailures,
 } from '../../platform/shutdown-errors.js';
-import type {
-  CompletionDeliveryResult,
-  CompletionInitiator,
-  PreparedCompletionDelivery,
-  PreparedCompletionFact,
+import {
+  unsupportedPreparedCompletion,
+  type CompletionDeliveryResult,
+  type CompletionInitiator,
+  type PreparedCompletionDelivery,
+  type PreparedCompletionFact,
 } from '../completion-router/index.js';
 import { triggerForSource } from '../submission-sources.js';
 import type { AgentEntityLedgerKey } from './admission.js';
@@ -33,9 +30,11 @@ import {
   asCompletionDeliveryResult,
   failedAdmissionReason,
   toSubmissionResult,
-  unsupportedPreparedCompletion,
   type AdmissionLedger,
 } from './admission.js';
+import { prepareCompletionSubmission } from './completion-renderer.js';
+import { AgentCompletionReporter } from './completion-reporter.js';
+import { AgentDisplayStream } from './display-stream.js';
 import {
   hasWorktreeToReclaim,
   requireLifecycleText,
@@ -46,6 +45,7 @@ import {
   type AgentEntityRuntimeStatus,
   type AgentEntitySendResult,
 } from './identity.js';
+import { LaunchRefreshGate } from './launch-refresh.js';
 import { toRecordRow, toStatus } from './records.js';
 import {
   RuntimeGeneration,
@@ -56,25 +56,16 @@ import {
   agentRoleNoun,
   teammateClosedFact,
   type EntityPhase,
+  type LaunchRefreshHook,
   type LockedTeammate,
-  type PrepareLaunchRefresh,
+  type SubmitInputOptions,
   type TeammateClosedFact,
   type TeammateServiceDeps,
   type TeammateServiceOptions,
   type WorkflowTeammateSubmitInput,
 } from './service-types.js';
-import {
-  prepareCompletionSubmission,
-  renderSubmission,
-  type TeammateSubmitInput,
-} from './submission.js';
-import {
-  asError,
-  LaunchRefreshGate,
-  TurnTracker,
-  type TurnAdmission,
-  type TurnOutcome,
-} from './turn.js';
+import { renderSubmission, type TeammateSubmitInput } from './submission.js';
+import { asError, TurnTracker, type TurnAdmission } from './turn.js';
 import type { RunningLaunch } from './types.js';
 
 /** One canonical Agent entity and the sole owner of its live lifecycle. */
@@ -83,7 +74,7 @@ export class AgentService {
     state: [AgentEntityIdentity];
     'session.title.changed': [string];
   }>();
-  private state: AgentRuntimeStateStore;
+  private readonly state: AgentRuntimeStateStore;
   private readonly runtimeGeneration: RuntimeGeneration;
   private readonly turns = new TurnTracker();
   /**
@@ -100,15 +91,11 @@ export class AgentService {
   private readonly ledgerKey: AgentEntityLedgerKey;
   private phase: EntityPhase = 'active';
   private readonly ordinaryMutations = new InFlightWork();
-  /** All reports outlive their input bindings and converge with this Agent. */
-  private readonly reports = new InFlightWork();
-  /** Retain the first unobserved report rejection until convergence, bounded to one. */
-  private reportFailure: Error | null = null;
+  private readonly reporter: AgentCompletionReporter;
   private readonly nativeResultRecipient: CompletionInitiator | undefined;
   private lockToken: object | null = null;
-  private readonly refreshGate = new LaunchRefreshGate();
-  /** Aborted synchronously when host stop or close begins so idle waits never strand shutdown. */
-  private stopAbort = new AbortController();
+  private readonly refreshGate: LaunchRefreshGate;
+  private readonly display: AgentDisplayStream;
   /**
    * The host stop converging what this entity already accepted.
    *
@@ -152,6 +139,17 @@ export class AgentService {
     );
     this.role = runtimeOptions.role;
     this.nativeResultRecipient = nativeResultRecipient;
+    this.reporter = new AgentCompletionReporter(
+      deps.completionDelivery,
+      identity.name,
+      this.role,
+    );
+    this.display = new AgentDisplayStream(
+      deps.conversationProjection,
+      this.state,
+      this.role,
+      deps.log,
+    );
     this.closed = new Promise<TeammateClosedFact>((resolve) => {
       this.resolveClosed = resolve;
     });
@@ -162,6 +160,7 @@ export class AgentService {
       runtimeOptions,
       this,
     );
+    this.refreshGate = new LaunchRefreshGate(this.runtimeGeneration);
   }
 
   get name(): string {
@@ -172,9 +171,18 @@ export class AgentService {
     return this.state.current();
   }
 
-  /** Authoritative Core activity fact: active admitted turn or start in flight. */
+  /** True while this entity has not entered closing or closed lifecycle phases. */
+  isActive(): boolean {
+    return this.phase === 'active';
+  }
+
+  /** Authoritative Core activity fact: active admitted turn, start, or launch refresh in flight. */
   isBusy(): boolean {
-    return this.turns.hasUnsettled() || this.runtimeGeneration.isStarting();
+    return (
+      this.turns.hasUnsettled() ||
+      this.runtimeGeneration.isStarting() ||
+      this.refreshGate.isBusy()
+    );
   }
 
   /**
@@ -264,9 +272,7 @@ export class AgentService {
    */
   async submitInput(
     input: TeammateSubmitInput,
-    options?: {
-      prepareLaunch?: PrepareLaunchRefresh;
-    },
+    options?: SubmitInputOptions,
   ): Promise<TurnAdmission> {
     const leave = this.enterOrdinaryMutation('submission');
     try {
@@ -296,7 +302,7 @@ export class AgentService {
     input: TeammateSubmitInput,
     options: {
       wake: boolean;
-      prepareLaunch?: PrepareLaunchRefresh;
+      launchRefresh?: LaunchRefreshHook;
     },
   ): Promise<TurnAdmission> {
     // Rendering is validated before the key is reserved: an unsafe source or
@@ -304,29 +310,53 @@ export class AgentService {
     // duplicate reservation on its way to failing.
     const text = renderSubmission(input);
     return this.admissions.admit(this.ledgerKey, input.sourceId, async () => {
+      // Run pre-admission hooks inside the ledger so deduplicated repeats never
+      // fire side effects or request a launch refresh, and before `projectInput`
+      // so a pre-admission refusal (e.g. closing Team) opens no orphan card.
+      const needsRefresh =
+        (await options.launchRefresh?.shouldRefresh()) ?? false;
       // Announced before anything below can fail, so a submission that never
       // reaches a runtime is still visible together with the text that failed
       // — which is the whole point of showing it. A deduplicated repeat never
       // gets here, because the original already announced itself.
-      this.projectInput(input);
+      const leaveQueued = this.display.announceInput(input);
       try {
         const { admission, interruptedByUser } = await this.admitToRuntime(
           input,
           text,
           options.wake,
-          options.prepareLaunch,
+          leaveQueued,
+          needsRefresh ? options.launchRefresh : undefined,
         );
+        leaveQueued();
         if (interruptedByUser) return admission;
         // Only a `submitted` admission produces a turn, and only a turn's
         // runtime ever reports a native end. Every other outcome would leave
-        // the surface this input just opened waiting forever, so Core ends it
-        // itself and says why.
+        // the stream waiting forever unless an `appended` input joined an
+        // active turn or another announced input is already queued behind it.
         const failure = failedAdmissionReason(admission);
-        if (failure !== null) this.projectFailedEnd(failure);
+        if (failure !== null) {
+          this.display.projectFailedEnd(failure, {
+            unsettledTurn: this.turns.hasUnsettled(),
+            hasInFlightAdmissions: this.turns.hasInFlightAdmissions(),
+          });
+        } else if (
+          admission.status === 'appended' &&
+          !this.turns.hasUnsettled() &&
+          !this.display.hasQueuedWork()
+        ) {
+          this.display.projectCompletedEnd();
+        }
         return admission;
       } catch (error) {
-        this.projectFailedEnd(errorMessage(error));
+        leaveQueued();
+        this.display.projectFailedEnd(errorMessage(error), {
+          unsettledTurn: this.turns.hasUnsettled(),
+          hasInFlightAdmissions: this.turns.hasInFlightAdmissions(),
+        });
         throw error;
+      } finally {
+        leaveQueued();
       }
     });
   }
@@ -335,27 +365,45 @@ export class AgentService {
     input: TeammateSubmitInput,
     text: string,
     wake: boolean,
-    prepareLaunch?: PrepareLaunchRefresh,
+    onHandedOff: () => void,
+    launchRefresh?: LaunchRefreshHook,
   ): Promise<{ admission: TurnAdmission; interruptedByUser: boolean }> {
-    let leavePreSubmit: (() => void) | null;
-    if (prepareLaunch !== undefined) {
-      const acquired = await this.performLaunchRefresh(prepareLaunch);
-      if (acquired.leavePreSubmit === null) {
-        return {
-          admission: { status: 'stopped' },
-          interruptedByUser: acquired.interruptedByUser,
-        };
+    let acquired;
+    try {
+      acquired = await this.refreshGate.acquireForSubmission({
+        launchRefresh,
+        isActive: () => this.owesCompletion(),
+        beginStart: () => this.ensureRuntimeStarted(true),
+        onCancelByInterrupt: onHandedOff,
+      });
+    } catch (error) {
+      if (
+        error instanceof RuntimeTerminationUnproven &&
+        this.hostStop === null
+      ) {
+        this.phase = 'closing';
       }
-      leavePreSubmit = acquired.leavePreSubmit;
-    } else {
-      leavePreSubmit = await this.refreshGate.acquirePreSubmit();
+      throw error;
+    }
+    if (acquired.leavePreSubmit === null) {
+      return {
+        admission: { status: 'stopped' },
+        interruptedByUser: acquired.interruptedByUser,
+      };
     }
     let submission: Promise<TurnAdmission>;
     try {
-      let runtime = await this.ensureRuntimeStarted(wake);
+      let runtime =
+        acquired.startPromise !== null
+          ? await acquired.startPromise
+          : await this.ensureRuntimeStarted(wake);
       if (runtime === null) {
         return { admission: { status: 'stopped' }, interruptedByUser: false };
       }
+      // Inside the admission closure, so a deduplicated repeat neither
+      // rewrites the recovery subject nor submits a second turn. Every
+      // `TeammateSubmitInput` producer reads `intent` through a non-blank-string
+      // reader, so a defined value here is never empty.
       if (input.intent !== undefined) {
         await this.state.update({ intent: input.intent });
         runtime = await this.ensureRuntimeStarted(wake);
@@ -363,38 +411,21 @@ export class AgentService {
           return { admission: { status: 'stopped' }, interruptedByUser: false };
         }
       }
+      // Atomically transfer ownership from `AgentDisplayStream` queued work to
+      // `TurnTracker.inFlightAdmissions` in the same synchronous turn (zero
+      // await between them), so even a synchronous `turn.ended` emitted inside
+      // `runtime.submit()` never sees its own queued token or self-continues.
+      onHandedOff();
       submission = this.submitRuntimeTurn(
+        // The source says why this turn exists; the trigger says it in the
+        // runtime's vocabulary.
         () => runtime.submit({ text, trigger: triggerForSource(input.source) }),
         input.completionRecipient ?? null,
       );
     } finally {
-      leavePreSubmit();
+      acquired.leavePreSubmit();
     }
     return { admission: await submission, interruptedByUser: false };
-  }
-
-  private performLaunchRefresh(prepareLaunch: PrepareLaunchRefresh) {
-    const isActive = () => this.phase === 'active' && this.hostStop === null;
-    return this.refreshGate.runInterruptibleRefresh({
-      turns: this.turns,
-      stopSignal: this.stopAbort.signal,
-      isActive,
-      performSwap: async () => {
-        const nextOptions = await prepareLaunch();
-        if (nextOptions === null) return false;
-        // Launch hooks have accepted this configuration. Finish the swap
-        // even if the gate has canceled the turn that requested it.
-        try {
-          await this.runtimeGeneration.recycleForLaunchRefresh(nextOptions);
-        } catch (error) {
-          if (error instanceof RuntimeTerminationUnproven) {
-            this.phase = 'closing';
-          }
-          throw error;
-        }
-        return true;
-      },
-    });
   }
 
   private submitRuntimeTurn(
@@ -402,16 +433,11 @@ export class AgentService {
     completionRecipient: CompletionInitiator | null,
   ): Promise<TurnAdmission> {
     if (this.phase !== 'active') return Promise.resolve({ status: 'stopped' });
-    return this.turns.submit(operation, (completion, outcome) =>
-      this.reportOutcome(completionRecipient, completion, outcome),
-    );
-  }
-
-  private async convergeReports(): Promise<void> {
-    await this.reports.drain();
-    const failure = this.reportFailure;
-    this.reportFailure = null;
-    if (failure !== null) throw failure;
+    return this.turns.submit(operation, (completion, outcome) => {
+      if (this.owesCompletion()) {
+        this.reporter.report(completionRecipient, completion, outcome);
+      }
+    });
   }
 
   /** Native publication and requested settlement each read their own eligibility. */
@@ -421,61 +447,27 @@ export class AgentService {
 
   observeRuntimeEvent(event: AgentRuntimeEvent): void {
     try {
-      switch (event.kind) {
-        case 'turn.result':
-          return this.reportOutcome(
+      if (event.kind === 'turn.result') {
+        if (this.owesCompletion()) {
+          this.reporter.report(
             this.nativeResultRecipient ?? null,
             event.completion,
             event.completion,
           );
-        case 'session.title.changed':
-          this.events.emit('session.title.changed', event.title);
-          return;
-        default:
-          return this.deps.conversationProjection.projectActivity(
-            { identity: this.current(), role: this.role },
-            event,
-          );
+        }
+        return;
       }
+      if (event.kind === 'session.title.changed') {
+        this.events.emit('session.title.changed', event.title);
+        return;
+      }
+      this.display.projectRuntimeActivity(event);
     } catch (error) {
       this.deps.log.error(
         { teammate: this.name, kind: event.kind, error: errorMessage(error) },
         'Agent Runtime event observer failed',
       );
     }
-  }
-
-  /** The sole notification owner, shared by native observation and request replies. */
-  private reportOutcome(
-    recipient: CompletionInitiator | null,
-    completion: RuntimeCompletion | null,
-    outcome: TurnOutcome | RuntimeCompletion,
-  ): void {
-    if (recipient === null || !this.owesCompletion()) return;
-    let delivery: Promise<void>;
-    try {
-      delivery = this.deps.completionDelivery.deliverRuntime(
-        recipient,
-        completion,
-        {
-          kind: 'teammate',
-          source: this.name,
-          role: this.role,
-          status: outcome.status,
-          result: outcome.status === 'completed' ? outcome.resultText : null,
-        },
-      );
-    } catch (error) {
-      this.reportFailure ??= asError(error);
-      return;
-    }
-    // A report can reject after its accepted input has already retired. Keep
-    // that failure with the Agent, and record it before leaving the work set.
-    this.reports.track(
-      delivery.catch((error: unknown) => {
-        this.reportFailure ??= asError(error);
-      }),
-    );
   }
 
   /**
@@ -489,73 +481,15 @@ export class AgentService {
    * running.
    */
   async interrupt(): Promise<AgentRuntimeInterruptOutcome> {
-    return this.refreshGate.interrupt(
-      async () => {
-        const runtime = await this.runtimeGeneration
-          .existingRuntimeAfterStart()
-          .catch(() => null);
-        return runtime === null ? { status: 'idle' } : runtime.interrupt();
-      },
-      () => this.projectInterruptedEnd(),
-    );
-  }
-
-  /**
-   * Say that this entity accepted an input, on the entity's own display stream.
-   *
-   * The fact carries the source's own body. The envelope is delivery formatting
-   * for the model, and repeating it here would show provenance markup back to a
-   * human reader.
-   */
-  private projectInput(input: TeammateSubmitInput): void {
-    this.deps.conversationProjection.projectInput(this.projectedAgent(), {
-      source: input.source,
-      sourceId: input.sourceId ?? null,
-      text: input.text,
-      notice: input.notice ?? null,
-      occurredAt: Date.now(),
+    const endSeqBefore = this.display.currentTerminalEndSeq();
+    return this.refreshGate.interrupt(() => {
+      // If a running turn naturally closed the display stream after we cleared
+      // pending refresh tokens and before `runtime.interrupt()` observed idle,
+      // do not emit a phantom second `turn.interrupted` card.
+      if (this.display.currentTerminalEndSeq() === endSeqBefore) {
+        this.display.projectInterruptedEnd();
+      }
     });
-  }
-
-  private projectFailedEnd(reason: string): void {
-    // Every card is this entity's, one at a time, and this end closes the one
-    // that is open. `unsettled_turn` says which shape follows: a non-`submitted`
-    // admission never retains a turn of its own, so `true` means work was
-    // already running and will open a further card for the rest of itself.
-    this.deps.log.warn(
-      {
-        teammate: this.name,
-        unsettled_turn: this.turns.hasUnsettled(),
-        reason,
-      },
-      'ending the agent display as failed for an input no runtime accepted',
-    );
-    this.deps.conversationProjection.projectActivity(this.projectedAgent(), {
-      kind: 'turn.ended',
-      occurredAt: Date.now(),
-      status: 'failed',
-      reason,
-    });
-  }
-
-  private projectInterruptedEnd(): void {
-    const occurredAt = Date.now();
-    const agent = this.projectedAgent();
-    this.deps.conversationProjection.projectActivity(agent, {
-      kind: 'turn.interrupted',
-      id: randomUUID(),
-      occurredAt,
-    });
-    this.deps.conversationProjection.projectActivity(agent, {
-      kind: 'turn.ended',
-      occurredAt,
-      status: 'interrupted',
-      reason: null,
-    });
-  }
-
-  private projectedAgent(): ProjectedAgent {
-    return { identity: this.current(), role: this.role };
   }
 
   async prepareCompletion(
@@ -568,12 +502,18 @@ export class AgentService {
       return unsupportedPreparedCompletion('teammate is not writable');
     }
     try {
+      // Wait for an active launch swap so a completion arriving mid-recycle
+      // joins the replacement runtime's start instead of dropping as stopped.
+      await this.refreshGate.waitForSwap();
       const runtime = await this.runtimeGeneration
         .existingRuntimeAfterStart()
         .catch(() => null);
       if (runtime === null) {
         return unsupportedPreparedCompletion('teammate runtime not running');
       }
+      // The body says whose work finished in prose the model reads; the notice
+      // says the same in facts, so a display can show one line without parsing
+      // that prose back apart.
       const input = await prepareCompletionSubmission(
         completion,
         dispatcherCompletionSpillDir(this.current().dispatcher_id),
@@ -625,16 +565,24 @@ export class AgentService {
       .then(() => this.convergeRuntimeWork())
       .finally(() => {
         this.hostStop = null;
-        if (this.phase === 'active') this.stopAbort = new AbortController();
+        if (this.phase === 'active') this.refreshGate.resetAfterHostStop();
       });
     this.hostStop = task;
     return task;
   }
 
   private async convergeRuntimeWork(): Promise<void> {
-    // Cancel any refresh waiting on idle turns immediately so a failed runtime
-    // stop cannot strand `ordinaryMutations.drain()` ahead of `convergeRetained()`.
-    this.stopAbort.abort();
+    // A lock is not consulted: an entity a Workflow still holds would
+    // otherwise keep a live native runtime past process exit, and the
+    // Workflow owner has already been stopped by the same sweep.
+    //
+    // Drop ALL pending queued-work tokens (refresh, post-swap, non-refresh
+    // `ensureRuntimeStarted` / `state.update({ intent })`) and abort refresh
+    // waits synchronously BEFORE stopping the runtime, so native teardown's
+    // `turn.ended(interrupted)` closes cleanly without `continues: true` and a
+    // failed stop never strands `ordinaryMutations.drain()`.
+    this.display.clearQueuedWork();
+    this.refreshGate.abortForStop();
     const failures: unknown[] = [];
     await collectShutdownFailure(failures, () =>
       this.runtimeGeneration.stopRuntime(),
@@ -644,7 +592,7 @@ export class AgentService {
     await collectShutdownFailure(failures, () =>
       this.turns.convergeRetained(this.current().name),
     );
-    await collectShutdownFailure(failures, () => this.convergeReports());
+    await collectShutdownFailure(failures, () => this.reporter.converge());
     throwShutdownFailures(
       failures,
       `${agentRoleNoun(this.role, this.name)} did not converge during runtime release: ` +

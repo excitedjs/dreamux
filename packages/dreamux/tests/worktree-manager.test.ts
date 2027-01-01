@@ -19,7 +19,7 @@ import { WorktreeManager } from '../src/service/worktree/manager.js';
 import { repoWorktree } from '../src/service/worktree/repo-request.js';
 import { WORKTREE_CONFIG_FILENAME } from '../src/service/worktree/setup.js';
 import { TeamStore } from '../src/service/team/store.js';
-import { settleTeamWorktreeCleanup } from '../src/service/team/worktree-cleanup.js';
+import { settleTeamWorktreeCleanup } from '../src/service/team/worktree.js';
 import type { TeamRecord } from '../src/service/team/types.js';
 import { dispatcherFixture, teamRequest } from './helpers/real-dispatcher.js';
 

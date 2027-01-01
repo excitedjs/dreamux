@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { RuntimeGeneration } from '../src/service/agent/runtime-generation.js';
 import { deferred } from './helpers/controlled-runtime-provider.js';
 import { dispatcherFixture } from './helpers/real-dispatcher.js';
 
@@ -180,14 +181,20 @@ describe('Core unified degraded runtime recovery', () => {
     });
     await f.provider.runtimes[0]!.stopStarted.promise;
 
-    const closing = f.host.close();
-    await f.provider.runtimes[0]!.secondStopStarted.promise;
-    stopGate.resolve();
+    const stopRuntimeSpy = vi.spyOn(RuntimeGeneration.prototype, 'stopRuntime');
+    try {
+      const closing = f.host.close();
+      await vi.waitFor(() => expect(stopRuntimeSpy).toHaveBeenCalledTimes(1));
+      stopGate.resolve();
 
-    await closing;
-    const outcome = await recovering;
-    expect(outcome.status).toBe('stopped');
-    expect(f.provider.runtimes).toHaveLength(1);
+      await closing;
+      const outcome = await recovering;
+      expect(outcome.status).toBe('stopped');
+      expect(f.provider.runtimes).toHaveLength(1);
+      expect(f.provider.runtimes[0]!.stopCount).toBe(1);
+    } finally {
+      stopRuntimeSpy.mockRestore();
+    }
   });
 
   it('stops the replacement runtime without deadlocking when host shutdown arrives during replacement start', async () => {

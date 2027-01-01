@@ -129,6 +129,108 @@ export type SwarmCaller =
 
 export type JsonRecord = Readonly<Record<string, JsonValue>>;
 
+/**
+ * Expected Swarm domain or input refusal surfaced cleanly to the model as
+ * `{ ok: false, message }`. Unexpected IO, corruption, or Core errors remain
+ * ordinary exceptions so Core's `McpLeaseRegistry` logs them with stacks.
+ */
+export class SwarmDomainError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SwarmDomainError';
+  }
+}
+
+/** Prototype-safe own-property lookup for persisted string-keyed records. */
+export function getOwn<T>(
+  record: Readonly<Record<string, T>>,
+  key: string,
+): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** Prototype-safe own-property existence test for persisted string-keyed records. */
+export function hasOwn(record: Readonly<object>, key: string): boolean {
+  return Object.hasOwn(record, key);
+}
+
+/** Format a Unix epoch ms timestamp as `YYYY-MM-DD HH:MM:SS`. */
+export function formatSwarmTime(ts: number): string {
+  const d = new Date(ts);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/**
+ * Verify a worker caller still owns its current non-killed concrete identity.
+ * Prevents a retired concrete instance from continuing to use a previously
+ * issued worker MCP delegate.
+ */
+export function assertActiveWorkerCaller(
+  state: SwarmStateFile,
+  caller: SwarmCaller,
+): void {
+  if (caller.role !== 'worker') return;
+  const member = getOwn(state.members, caller.alias);
+  if (
+    member === undefined ||
+    member.killed ||
+    member.concreteName !== caller.concreteName
+  ) {
+    throw new SwarmDomainError(
+      `swarm worker instance '${caller.concreteName}' is no longer active for '@${caller.alias}'`,
+    );
+  }
+}
+
+export function canAccessChannel(
+  state: SwarmStateFile,
+  caller: SwarmCaller,
+  channel: string,
+): boolean {
+  if (caller.role === 'coordinator') return true;
+  if (channel === DEFAULT_CHANNEL) return true;
+  const member = getOwn(state.members, caller.alias);
+  return member !== undefined && member.channels.includes(channel);
+}
+
+/**
+ * Bounded, zero-copy view of the active Swarm round exposed to
+ * {@link StallWatchdog}. Quiet ticks inspect the O(1) head indexes directly
+ * without disk IO; only the pre-alert tick streams epoch entries on demand.
+ */
+export interface WatchdogEpochView {
+  readonly state: SwarmStateFile;
+  readonly headSeq: number;
+  readonly stateVersion: number;
+  readonly lastDoneSeq: number;
+  readonly lastRealPost: SwarmBoardEntry | null;
+  readonly stallsAfterLastReal: readonly SwarmBoardEntry[];
+  readonly lastPostByAuthor: ReadonlyMap<
+    string,
+    { readonly seq: number; readonly ts: number }
+  >;
+  forEachEpochEntry(
+    visitor: (entry: SwarmBoardEntry) => boolean | void,
+  ): Promise<void>;
+}
+
+export function emitBoardPosted(
+  deps: {
+    readonly dispatcherId: string;
+    readonly teamId: string;
+    readonly emit: (event: SwarmEvent) => void;
+  },
+  entry: SwarmBoardEntry,
+): void {
+  deps.emit({
+    kind: 'board.posted',
+    dispatcherId: deps.dispatcherId,
+    teamId: deps.teamId,
+    entry,
+  });
+}
+
 declare module '@excitedjs/dreamux-types' {
   interface DreamuxPluginApis {
     swarm: SwarmPluginApi;

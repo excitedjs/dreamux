@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Scope synthetic live `PiLiveActivity` display IDs (`pi-<instance>-msg-<n>`, `pi-<instance>-turn-<n>`, `pi-<instance>-compact-<n>`) with a per-instance unique prefix so multiple Pi runtime generations in the same process never reuse live activity IDs.",
+      "type": "patch",
+      "packageName": "@excitedjs/agent-runtime-pi"
+    }
+  ],
+  "packageName": "@excitedjs/agent-runtime-pi"
+}

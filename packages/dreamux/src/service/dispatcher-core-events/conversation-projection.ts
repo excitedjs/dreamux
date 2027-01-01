@@ -52,7 +52,11 @@ export interface ConversationInput {
  */
 export interface ConversationProjection {
   projectInput(agent: ProjectedAgent, input: ConversationInput): void;
-  projectActivity(agent: ProjectedAgent, activity: RuntimeActivity): void;
+  projectActivity(
+    agent: ProjectedAgent,
+    activity: RuntimeActivity,
+    options?: { readonly continues?: boolean },
+  ): void;
 }
 
 export function createConversationProjection(input: {
@@ -111,7 +115,7 @@ export function createConversationProjection(input: {
         input.coreEvents.publish(event);
       });
     },
-    projectActivity(agent, activity) {
+    projectActivity(agent, activity, options) {
       const identity = agent.identity;
       const scope = actorScope(agent);
       if (scope === null || !input.coreEvents.hasSources()) return;
@@ -125,6 +129,7 @@ export function createConversationProjection(input: {
             identity.cwd,
             input.homePathPrefixes,
           ),
+          ...(options?.continues === true ? { continues: true } : {}),
         };
         input.coreEvents.publish(event);
       });

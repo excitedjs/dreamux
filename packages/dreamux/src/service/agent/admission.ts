@@ -23,10 +23,7 @@
  * The ledger is deliberately process-local: it carries no cross-restart
  * delivery guarantee.
  */
-import type {
-  CompletionDeliveryResult,
-  PreparedCompletionDelivery,
-} from '../completion-router/index.js';
+import type { CompletionDeliveryResult } from '../completion-router/index.js';
 import type { AgentEntitySubmissionResult } from './identity.js';
 import type { TurnAdmission } from './turn.js';
 
@@ -190,23 +187,19 @@ export function asCompletionDeliveryResult(
   }
 }
 
-export function unsupportedPreparedCompletion(
-  reason: string,
-): PreparedCompletionDelivery {
-  return Object.freeze({
-    submit: async () => ({ status: 'unsupported' as const, reason }),
-  });
-}
-
 /**
  * Why an admission that produced no turn fails the display surface its input
- * opened; `null` when a turn exists and the runtime will end it.
+ * opened; `null` when the outcome is not a failure (`submitted`, `duplicate`,
+ * or `appended`).
  *
- * Only a `submitted` admission produces a turn, and only a live turn's runtime
- * ever reports a native end — so every other outcome would leave that surface
- * open forever. All four are the same verdict, `failed`: nothing answered the
- * input. Only the reason differs, so only the reason is returned. Another
- * stated mapping of the one decision, for the same reason as
+ * `submitted` produces a turn whose runtime will report a native `turn.ended`.
+ * `duplicate` never opened a new surface. `appended` is not a failure — when a
+ * turn is already unsettled or another announced input is queued behind it,
+ * that work's terminal closes the stream; when no other work remains (for
+ * example an extension command handled on an idle runtime), `AgentService`
+ * settles the stream as `completed` itself. Every remaining outcome is `failed`:
+ * nothing answered the input, so only the reason differs. Another stated
+ * mapping of the one decision, for the same reason as
  * {@link toSubmissionResult} and {@link asCompletionDeliveryResult}.
  */
 export function failedAdmissionReason(result: TurnAdmission): string | null {

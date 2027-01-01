@@ -686,7 +686,7 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     expect(firstUsage).toEqual({
       kind: 'token.usage',
       occurredAt: expect.any(Number),
-      id: 'pi-turn-1',
+      id: expect.stringMatching(/^pi-[0-9a-f]{8}-turn-1$/),
       inputTokens: 3_000,
       outputTokens: 600,
       context: { usedTokens: 980, windowTokens: 200_000 },
@@ -718,7 +718,7 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     expect(usageEvents[1]).toEqual({
       kind: 'token.usage',
       occurredAt: expect.any(Number),
-      id: 'pi-turn-2',
+      id: expect.stringMatching(/^pi-[0-9a-f]{8}-turn-2$/),
       inputTokens: 4_000,
       outputTokens: 720,
       context: { usedTokens: 1_120, windowTokens: 200_000 },
@@ -753,7 +753,7 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     expect(usage).toEqual({
       kind: 'token.usage',
       occurredAt: expect.any(Number),
-      id: 'pi-turn-1',
+      id: expect.stringMatching(/^pi-[0-9a-f]{8}-turn-1$/),
       inputTokens: 500,
       outputTokens: 50,
       context: { usedTokens: 550, windowTokens: null },
@@ -838,7 +838,7 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     expect(liveUsage).toEqual({
       kind: 'token.usage',
       occurredAt: expect.any(Number),
-      id: 'pi-turn-1',
+      id: expect.stringMatching(/^pi-[0-9a-f]{8}-turn-1$/),
       inputTokens: 101_000,
       outputTokens: 50,
       context: { usedTokens: 51_050, windowTokens: 200_000 },
@@ -847,8 +847,15 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     });
     expect(resumedUsage).toEqual({
       ...liveUsage,
+      id: expect.stringMatching(/^pi-[0-9a-f]{8}-turn-1$/),
       occurredAt: expect.any(Number),
     });
+    if (
+      liveUsage?.kind === 'token.usage' &&
+      resumedUsage?.kind === 'token.usage'
+    ) {
+      expect(resumedUsage.id).not.toBe(liveUsage.id);
+    }
   });
 
   it('accumulates extension compaction entry_appended usage identically to seeded stats while clearing stale context and excluding speed', () => {
@@ -947,7 +954,7 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     expect(liveUsages[0]).toEqual({
       kind: 'token.usage',
       occurredAt: expect.any(Number),
-      id: 'pi-turn-1',
+      id: expect.stringMatching(/^pi-[0-9a-f]{8}-turn-1$/),
       inputTokens: 35_000,
       outputTokens: 150,
       context: null,
@@ -958,7 +965,7 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
     expect(liveUsages[1]).toEqual({
       kind: 'token.usage',
       occurredAt: expect.any(Number),
-      id: 'pi-turn-2',
+      id: expect.stringMatching(/^pi-[0-9a-f]{8}-turn-2$/),
       inputTokens: 45_000,
       outputTokens: 200,
       context: { usedTokens: 10_050, windowTokens: 200_000 },
@@ -972,5 +979,80 @@ describe('PiLiveActivity optimistic cache and speed telemetry', () => {
       cache: { cachedTokens: 23_000, cacheBaseTokens: 45_000 },
       speed: { outputTokens: 50, generationMs: 2_000 },
     });
+  });
+
+  it('allocates strictly disjoint synthetic display IDs across separate PiLiveActivity instances', () => {
+    const runInstance = () => {
+      const events: AgentRuntimeEvent[] = [];
+      const activity = new PiLiveActivity((event) => {
+        events.push(event);
+      });
+      activity.onRunStart();
+      activity.onEvent({
+        type: 'message_start',
+        message: { role: 'assistant' },
+      });
+      activity.onEvent({
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'thinking_delta',
+          contentIndex: 0,
+          delta: 'plan',
+        },
+      });
+      activity.onEvent({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'done' }],
+          usage: { input: 100, output: 20, totalTokens: 120 },
+        },
+      });
+      activity.onEvent({
+        type: 'compaction_end',
+        aborted: false,
+        result: { usage: { input: 10, output: 5, totalTokens: 15 } },
+      });
+      activity.emitRunSettled('interrupted', null, true);
+      return events;
+    };
+
+    const first = runInstance();
+    const second = runInstance();
+    const idOf = (
+      events: readonly AgentRuntimeEvent[],
+      kind:
+        | 'assistant.message'
+        | 'assistant.reasoning'
+        | 'token.usage'
+        | 'context.compacted'
+        | 'turn.interrupted',
+    ): string => {
+      const found = events.find((e) => e.kind === kind);
+      if (found === undefined || !('id' in found)) {
+        throw new Error(`missing ${kind}`);
+      }
+      return found.id;
+    };
+
+    expect(idOf(first, 'assistant.message')).toMatch(/^pi-[0-9a-f]{8}-msg-1$/);
+    expect(idOf(first, 'assistant.reasoning')).toBe(
+      idOf(first, 'assistant.message'),
+    );
+    expect(idOf(first, 'token.usage')).toMatch(/^pi-[0-9a-f]{8}-turn-1$/);
+    expect(idOf(first, 'turn.interrupted')).toBe(idOf(first, 'token.usage'));
+    expect(idOf(first, 'context.compacted')).toMatch(
+      /^pi-[0-9a-f]{8}-compact-1$/,
+    );
+
+    for (const kind of [
+      'assistant.message',
+      'assistant.reasoning',
+      'token.usage',
+      'context.compacted',
+      'turn.interrupted',
+    ] as const) {
+      expect(idOf(first, kind)).not.toBe(idOf(second, kind));
+    }
   });
 });
