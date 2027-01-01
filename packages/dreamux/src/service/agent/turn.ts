@@ -128,26 +128,6 @@ export class TurnTracker {
   }
 
   /**
-   * Wait until every in-flight provider admission has resolved and every
-   * accepted turn has settled, or return `false` immediately if `signal`
-   * aborts (e.g., an interrupt cancels a queued launch refresh).
-   */
-  async waitIdle(signal?: AbortSignal): Promise<boolean> {
-    while (true) {
-      if (signal?.aborted) return false;
-      await raceWithAbort(this.drainAdmissions(), signal);
-      if (signal?.aborted) return false;
-      if (!this.hasUnsettled()) return true;
-      if (this.retainedTurns.size > 0) {
-        await raceWithAbort(
-          Promise.all(Array.from(this.retainedTurns, (turn) => turn.settled)),
-          signal,
-        );
-      }
-    }
-  }
-
-  /**
    * Wait for every admission continuation this entity has accepted. Admissions
    * run strictly in order, so the tail covers everything enqueued before it,
    * and the loop covers work enqueued while draining.
@@ -221,26 +201,4 @@ export class TurnTracker {
     );
     return turn;
   }
-}
-
-export function raceWithAbort<T>(
-  promise: Promise<T>,
-  signal: AbortSignal | undefined,
-): Promise<T | undefined> {
-  if (signal === undefined) return promise;
-  if (signal.aborted) return Promise.resolve(undefined);
-  return new Promise<T | undefined>((resolve, reject) => {
-    const onAbort = () => resolve(undefined);
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      },
-    );
-  });
 }

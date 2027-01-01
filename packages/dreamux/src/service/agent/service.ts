@@ -160,10 +160,7 @@ export class AgentService {
       runtimeOptions,
       this,
     );
-    this.refreshGate = new LaunchRefreshGate(
-      this.turns,
-      this.runtimeGeneration,
-    );
+    this.refreshGate = new LaunchRefreshGate(this.runtimeGeneration);
   }
 
   get name(): string {

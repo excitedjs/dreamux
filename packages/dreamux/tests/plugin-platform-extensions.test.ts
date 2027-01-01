@@ -215,7 +215,7 @@ describe('Core plugin platform extensions', () => {
     expect(result).toEqual({ ok: true, structured: { pong: 'hello' } });
   });
 
-  it('refreshes live TeamLeader launch on leaderInput.refreshLaunch while waiting for active turns and preserving session_id', async () => {
+  it('refreshes live TeamLeader launch on leaderInput.refreshLaunch by directly stopping Gen 1 and preserving session_id', async () => {
     const provider = new ControlledRuntimeProvider();
     provider.planNext({ sessionId: 'sess-leader-1', publishReady: true });
     provider.planNext({ continuity: 'resumed', publishReady: true });
@@ -251,23 +251,19 @@ describe('Core plugin platform extensions', () => {
     );
     expect(leaderNameSeen).toBe(created.leader_name);
 
-    // First turn is STILL active (unsettled). Submit refresh turn concurrently.
-    const refreshTurnPromise = fixture.teams.submitToLeader(created.team_name, {
+    // First turn is STILL active (unsettled). Submit refresh turn -> directly
+    // stops generation 1 (settling Turn 1 as stopped), preserves session_id,
+    // and launches generation 2 with the updated MCP server and instructions.
+    const admission = await fixture.teams.submitToLeader(created.team_name, {
       source: 'channel',
       text: 'Please activate dynamic now',
       deliverCompletionToDispatcher: false,
     });
-
-    // Give microtasks a chance to enter refresh; first runtime must NOT stop yet.
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(firstRuntime.stopCount).toBe(0);
-    expect(provider.runtimes).toHaveLength(1);
-
-    // Settle the active turn -> refresh stops generation 1, preserves session_id, launches generation 2.
-    firstRuntime.submissions[0]!.complete('first done');
-    const admission = await refreshTurnPromise;
     expect(admission.status).toBe('submitted');
     expect(firstRuntime.stopCount).toBe(1);
+    await expect(
+      firstRuntime.submissions[0]!.submission.settled,
+    ).resolves.toEqual({ kind: 'stopped' });
     expect(provider.runtimes).toHaveLength(2);
 
     const secondRuntime = provider.runtimes[1]!;
@@ -369,16 +365,11 @@ describe('Core plugin platform extensions', () => {
     expect(turnEndStatuses()).toEqual(['completed']);
   });
 
-  it.each([
-    'waiting for the active turn',
-    'composing launch options',
-    'tearing down the runtime',
-  ] as const)(
+  it.each(['composing launch options', 'tearing down the runtime'] as const)(
     'cancels a launch refresh when /stop interrupts while %s',
     async (phase) => {
       const composingLaunch = phase === 'composing launch options';
       const stoppingRuntime = phase === 'tearing down the runtime';
-      const replacesRuntime = composingLaunch || stoppingRuntime;
       const launchEntered = deferred<void>();
       const launchBarrier = deferred<void>();
       const stopBarrier = deferred<void>();
@@ -423,12 +414,8 @@ describe('Core plugin platform extensions', () => {
       const originalTurn = initial.submissions[0]!;
       const nativeInterrupt = vi
         .spyOn(initial.runtime, 'interrupt')
-        .mockImplementationOnce(async () => {
-          if (composingLaunch) return { status: 'idle' };
-          originalTurn.stop();
-          return { status: 'interrupted' };
-        });
-      if (replacesRuntime) originalTurn.complete('done');
+        .mockImplementationOnce(async () => ({ status: 'idle' }));
+      originalTurn.complete('done');
 
       const refresh = fixture.teams.submitToLeader(created.team_name, {
         origin: 'channel',
@@ -449,7 +436,7 @@ describe('Core plugin platform extensions', () => {
         );
       });
       if (stoppingRuntime) await initial.stopStarted.promise;
-      else if (composingLaunch) await launchEntered.promise;
+      else await launchEntered.promise;
       // Post-commit onAccepted MUST NOT fire before recycleForLaunchRefresh commits.
       expect(acceptedOptions).toHaveBeenCalledTimes(0);
       expect(initial.stopCount).toBe(stoppingRuntime ? 1 : 0);
@@ -460,7 +447,10 @@ describe('Core plugin platform extensions', () => {
       stopBarrier.resolve();
       await expect(interrupt).resolves.toEqual({ status: 'interrupted' });
       await expect(refresh).resolves.toEqual({ status: 'stopped' });
-      expect(acceptedOptions).toHaveBeenCalledTimes(replacesRuntime ? 1 : 0);
+      // `/stop` during `compose()` aborts cleanly before `recycleForLaunchRefresh`
+      // starts (leaving Gen 1 untouched and skipping `onAccepted`); `/stop` after
+      // `recycleForLaunchRefresh` already started finishes teardown and commits.
+      expect(acceptedOptions).toHaveBeenCalledTimes(stoppingRuntime ? 1 : 0);
       expect(nativeInterrupt).toHaveBeenCalledTimes(stoppingRuntime ? 0 : 1);
       expect(provider.runtimes).toHaveLength(1);
       expect(initial.inputs).toHaveLength(1);
@@ -474,41 +464,39 @@ describe('Core plugin platform extensions', () => {
           }),
         }),
       );
-      if (replacesRuntime) {
-        expect(receivedEvents).toContainEqual(
-          expect.objectContaining({
-            kind: 'teammate.activity',
-            teammateName: created.leader_name,
-            activity: expect.objectContaining({ kind: 'turn.interrupted' }),
+      expect(receivedEvents).toContainEqual(
+        expect.objectContaining({
+          kind: 'teammate.activity',
+          teammateName: created.leader_name,
+          activity: expect.objectContaining({ kind: 'turn.interrupted' }),
+        }),
+      );
+      expect(receivedEvents).toContainEqual(
+        expect.objectContaining({
+          kind: 'teammate.activity',
+          teammateName: created.leader_name,
+          activity: expect.objectContaining({
+            kind: 'turn.ended',
+            status: 'interrupted',
           }),
-        );
-        expect(receivedEvents).toContainEqual(
-          expect.objectContaining({
-            kind: 'teammate.activity',
-            teammateName: created.leader_name,
-            activity: expect.objectContaining({
-              kind: 'turn.ended',
-              status: 'interrupted',
-            }),
-          }),
-        );
-      }
+        }),
+      );
 
       const followup = await team.submitInput(
         { source: 'channel', text: 'ordinary follow-up' },
         'channel',
       );
       expect(followup.status).toBe('submitted');
-      expect(provider.runtimes).toHaveLength(replacesRuntime ? 2 : 1);
+      expect(provider.runtimes).toHaveLength(stoppingRuntime ? 2 : 1);
       const resumed = provider.runtimes.at(-1)!;
       const refreshedServer = resumed.context.mcpServers.some(
         (server) => server.name === 'refreshed',
       );
-      expect(refreshedServer).toBe(replacesRuntime);
+      expect(refreshedServer).toBe(stoppingRuntime);
       expect(
         resumed.context.systemPrompt?.append?.includes('refreshed launch'),
-      ).toBe(replacesRuntime);
-      if (replacesRuntime) {
+      ).toBe(stoppingRuntime);
+      if (stoppingRuntime) {
         expect(resumed.context.identity.sessionId).toBe(
           'sess-interrupt-refresh',
         );
@@ -516,6 +504,83 @@ describe('Core plugin platform extensions', () => {
       resumed.submissions.at(-1)!.complete('done');
     },
   );
+
+  it('preserves Gen 1 eventLease so delayed native turn.ended(interrupted) closes the card when /stop cancels a refresh during compose() while Turn 1 is active', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'sess-compose-active', publishReady: true });
+    const fixture = await dispatcherFixture({ provider, channel: true });
+    const composeEntered = deferred<void>();
+    const composeBarrier = deferred<void>();
+    const acceptedOptions = vi.fn();
+    fixture.releases.push(() => composeBarrier.resolve());
+    let refreshing = false;
+    fixture.host.hooks.team.tap('compose-active-stop', (team) => {
+      team.hooks.leaderInput.tap('trigger', (ctx) => {
+        if (ctx.text === 'refresh during active turn') {
+          refreshing = true;
+          ctx.refreshLaunch = true;
+        }
+      });
+      team.hooks.leaderLaunch.tapPromise('hold-compose', async (draft) => {
+        if (!refreshing) return;
+        draft.onAccepted = acceptedOptions;
+        composeEntered.resolve();
+        await composeBarrier.promise;
+      });
+    });
+    await fixture.host.start();
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('compose-active-stop-team', 'Turn 1 actively running'),
+    );
+    const gen1 = provider.runtimes[0]!;
+    const { receivedEvents } = fixture.channel.sessions.get('fixture-channel')!;
+    const eventsBefore = receivedEvents.length;
+
+    // Model Claude Code / Codex: runtime.interrupt() resolves `{ status: 'interrupted' }`
+    // on control_response BEFORE native `result` -> `turn.ended('interrupted')` arrives.
+    vi.spyOn(gen1.runtime, 'interrupt').mockImplementationOnce(async () => ({
+      status: 'interrupted',
+    }));
+
+    const refreshPromise = fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'refresh during active turn',
+      deliverCompletionToDispatcher: false,
+    });
+    await composeEntered.promise;
+
+    // User sends /stop while Turn 1 is active and refresh is still in compose().
+    await expect(
+      fixture.teams.interruptLeader(created.team_name),
+    ).resolves.toEqual({ status: 'interrupted' });
+
+    // compose() finishes BEFORE Turn 1's delayed native turn.ended arrives.
+    composeBarrier.resolve();
+    await expect(refreshPromise).resolves.toEqual({ status: 'stopped' });
+    // Must NOT have called recycleForLaunchRefresh() or silenced Gen 1's eventLease!
+    expect(gen1.stopCount).toBe(0);
+    expect(acceptedOptions).toHaveBeenCalledTimes(0);
+
+    // Delayed native turn.ended('interrupted') arrives on Gen 1 and closes the card cleanly.
+    gen1.context.events({
+      kind: 'turn.ended',
+      occurredAt: Date.now(),
+      status: 'interrupted',
+      reason: null,
+    });
+    gen1.submissions[0]!.stop();
+
+    const ends = receivedEvents
+      .slice(eventsBefore)
+      .flatMap((e) =>
+        e.kind === 'teammate.activity' &&
+        e.teammateName === created.leader_name &&
+        e.activity.kind === 'turn.ended'
+          ? [{ status: e.activity.status, continues: e.continues }]
+          : [],
+      );
+    expect(ends).toEqual([{ status: 'interrupted', continues: undefined }]);
+  });
 
   it('moves AgentService to closing, skips onAccepted, and refuses reuse when stop fails during launch refresh', async () => {
     const provider = new ControlledRuntimeProvider();
@@ -682,7 +747,7 @@ describe('Core plugin platform extensions', () => {
     expect(stopCalls).toBe(1);
   });
 
-  it('keeps ordinary inputs non-blocking while a launch refresh waits for idle, and aborts wait cleanly on host close even if stop rejects (B5 & B6)', async () => {
+  it('keeps ordinary inputs non-blocking on normal turns (#63), holds ordinary inputs behind a refresh swap, and aborts cleanly on host close even if stop rejects (B5 & B6)', async () => {
     const provider = new ControlledRuntimeProvider();
     provider.planNext({
       sessionId: 'sess-nb',
@@ -691,16 +756,29 @@ describe('Core plugin platform extensions', () => {
     });
     const fixture = await dispatcherFixture({ provider });
 
+    const composeEntered = deferred<void>();
+    const composeBarrier = deferred<void>();
     const hookGate = deferred<void>();
+    fixture.releases.push(
+      () => composeBarrier.resolve(),
+      () => hookGate.resolve(),
+    );
+    let refreshing = false;
     fixture.host.hooks.team.tap('nb-refresh', (team) => {
       team.hooks.leaderInput.tapPromise('hook', async (ctx) => {
         if (ctx.text === 'trigger refresh') {
+          refreshing = true;
           ctx.refreshLaunch = true;
         }
         if (ctx.text === 'delayed input') {
           await hookGate.promise;
           ctx.refreshLaunch = true;
         }
+      });
+      team.hooks.leaderLaunch.tapPromise('hold-compose', async () => {
+        if (!refreshing) return;
+        composeEntered.resolve();
+        await composeBarrier.promise;
       });
     });
 
@@ -710,24 +788,42 @@ describe('Core plugin platform extensions', () => {
     const rt = provider.runtimes[0]!;
     expect(rt.submissions).toHaveLength(1);
 
-    // Queue a launch refresh while turn 1 is still active.
+    // (a) During a normal active turn with NO launch refresh, ordinary inputs
+    // remain 100% non-blocking (#63).
+    const nonBlockingOrdinary = await fixture.teams.submitToLeader(
+      created.team_name,
+      {
+        source: 'channel',
+        text: 'ordinary during normal active turn',
+        deliverCompletionToDispatcher: false,
+      },
+    );
+    expect(nonBlockingOrdinary.status).toBe('submitted');
+    expect(
+      rt.inputs.some((t) => t.includes('ordinary during normal active turn')),
+    ).toBe(true);
+
+    // (b) Once a launch refresh claims `swap`, a concurrent ordinary input
+    // waits on `swap` instead of entering dying Gen 1.
     const refreshPromise = fixture.teams.submitToLeader(created.team_name, {
       source: 'channel',
       text: 'trigger refresh',
       deliverCompletionToDispatcher: false,
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await composeEntered.promise;
 
-    // While refresh is waiting for idle, an ordinary non-refresh input MUST NOT block (#63)!
-    const ordinary = await fixture.teams.submitToLeader(created.team_name, {
-      source: 'channel',
-      text: 'ordinary concurrent message',
-      deliverCompletionToDispatcher: false,
-    });
-    expect(ordinary.status).toBe('submitted');
+    const heldOrdinaryPromise = fixture.teams.submitToLeader(
+      created.team_name,
+      {
+        source: 'channel',
+        text: 'ordinary held during refresh swap',
+        deliverCompletionToDispatcher: false,
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(
-      rt.inputs.some((t) => t.includes('ordinary concurrent message')),
-    ).toBe(true);
+      rt.inputs.some((t) => t.includes('ordinary held during refresh swap')),
+    ).toBe(false);
 
     // Also queue a delayed leaderInput that will resume only AFTER host.close() starts.
     const delayedPromise = fixture.teams.submitToLeader(created.team_name, {
@@ -739,17 +835,234 @@ describe('Core plugin platform extensions', () => {
 
     // Host close runs while stop() fails leaving turns unsettled -> must NOT hang!
     const closePromise = fixture.host.close().catch((e: unknown) => e);
+    await rt.stopStarted.promise;
+    composeBarrier.resolve();
     hookGate.resolve();
 
     const closeErr = await closePromise;
     expect(closeErr).toBeInstanceOf(Error);
-    const [refreshRes, delayedRes] = await Promise.all([
+    const [refreshRes, heldOrdinaryRes, delayedRes] = await Promise.all([
       refreshPromise,
+      heldOrdinaryPromise,
       delayedPromise,
     ]);
     expect(refreshRes.status).toBe('stopped');
+    expect(heldOrdinaryRes.status).toBe('stopped');
     expect(delayedRes.status).toBe('stopped');
     expect(provider.runtimes).toHaveLength(1);
+  });
+
+  it('direct stop refresh: mid-turn refreshLaunch stops Gen 1 immediately without calling interrupt(), settles Turn 1 as stopped, and runs the refreshing input on Gen 2', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'sess-direct-stop-1', publishReady: true });
+    provider.planNext({ continuity: 'resumed', publishReady: true });
+    const fixture = await dispatcherFixture({ provider, channel: true });
+    let refreshed = false;
+    fixture.host.hooks.team.tap('direct-stop-basic', (team) => {
+      team.hooks.leaderInput.tap('trigger', (ctx) => {
+        if (ctx.text === 'swarm it') {
+          ctx.refreshLaunch = true;
+          refreshed = true;
+        }
+      });
+      team.hooks.leaderLaunch.tap('add-mcp', (draft) => {
+        if (!refreshed) return;
+        draft.instructions.push('direct-stop-gen2');
+        draft.mcpServers.push(pingServer('directstop'));
+      });
+    });
+    await fixture.host.start();
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('direct-stop-team', 'Long running Turn 1'),
+    );
+    const gen1 = provider.runtimes[0]!;
+    const interruptSpy = vi.spyOn(gen1.runtime, 'interrupt');
+    const { receivedEvents } = fixture.channel.sessions.get('fixture-channel')!;
+    const eventsBefore = receivedEvents.length;
+
+    const admitted = await fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'swarm it',
+      deliverCompletionToDispatcher: false,
+    });
+    expect(admitted.status).toBe('submitted');
+    expect(interruptSpy).toHaveBeenCalledTimes(0);
+    expect(gen1.stopCount).toBe(1);
+    await expect(gen1.submissions[0]!.submission.settled).resolves.toEqual({
+      kind: 'stopped',
+    });
+    expect(provider.runtimes).toHaveLength(2);
+
+    const gen2 = provider.runtimes[1]!;
+    expect(gen2.context.identity.sessionId).toBe('sess-direct-stop-1');
+    expect(gen2.context.mcpServers.some((s) => s.name === 'directstop')).toBe(
+      true,
+    );
+    expect(gen2.inputs[0]).toContain('swarm it');
+
+    gen2.context.events({
+      kind: 'turn.ended',
+      occurredAt: Date.now(),
+      status: 'completed',
+      reason: null,
+    });
+    gen2.submissions[0]!.complete('gen2 answer');
+
+    const ends = receivedEvents
+      .slice(eventsBefore)
+      .flatMap((e) =>
+        e.kind === 'teammate.activity' &&
+        e.teammateName === created.leader_name &&
+        e.activity.kind === 'turn.ended'
+          ? [{ status: e.activity.status, continues: e.continues }]
+          : [],
+      );
+    expect(ends).toEqual([{ status: 'completed', continues: undefined }]);
+  });
+
+  it('direct stop refresh: concurrent TeamMate completion arriving while refresh compose/stop is in flight never enters dying Gen 1 and lands cleanly on Gen 2', async () => {
+    const provider = new ControlledRuntimeProvider();
+    const stopBarrier = deferred<void>();
+    provider.planNext({
+      sessionId: 'sess-direct-comp',
+      publishReady: true,
+      stopBarrier: stopBarrier.promise,
+    }); // leader Gen 1
+    provider.planNext({ publishReady: true }); // member
+    provider.planNext({ continuity: 'resumed', publishReady: true }); // leader Gen 2
+    const fixture = await dispatcherFixture({ provider });
+    fixture.releases.push(() => stopBarrier.resolve());
+
+    fixture.host.hooks.team.tap('direct-stop-comp', (team) => {
+      team.hooks.leaderInput.tap('trigger', (ctx) => {
+        if (ctx.text === 'refresh leader now') ctx.refreshLaunch = true;
+      });
+    });
+
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('direct-comp-team', 'Initial active leader turn'),
+    );
+    const leaderGen1 = provider.runtimes[0]!;
+    const team = await fixture.teams.open(created.team_name);
+    await team.teammates.spawn({
+      name: 'helper',
+      intent: 'finish during direct-stop refresh',
+      prompt: 'compute',
+    });
+    const memberRuntime = provider.runtimes[1]!;
+
+    const refreshPromise = fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'refresh leader now',
+      deliverCompletionToDispatcher: false,
+    });
+    await leaderGen1.stopStarted.promise;
+
+    // Member finishes while Gen 1 is stopping under `swap`.
+    memberRuntime.submissions[0]!.complete('member result while stopping');
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Must NOT have entered dying Gen 1!
+    expect(leaderGen1.inputs).toHaveLength(1);
+
+    stopBarrier.resolve();
+    await expect(refreshPromise).resolves.toMatchObject({
+      status: 'submitted',
+    });
+
+    const leaderGen2 = provider.runtimes[2]!;
+    await vi.waitFor(() => {
+      expect(
+        leaderGen2.inputs.some((t) =>
+          t.includes('member result while stopping'),
+        ),
+      ).toBe(true);
+    });
+    expect(leaderGen1.inputs).toHaveLength(1);
+    expect(
+      leaderGen2.inputs.some((t) => t.includes('refresh leader now')),
+    ).toBe(true);
+  });
+
+  it('direct stop refresh: pending in-flight runtime.submit() ACK settled as stopped by Gen 1 stop() tags continues: true without closing Gen 2 card', async () => {
+    const provider = new ControlledRuntimeProvider();
+    provider.planNext({ sessionId: 'sess-direct-ack', publishReady: true });
+    provider.planNext({ continuity: 'resumed', publishReady: true });
+    const fixture = await dispatcherFixture({ provider, channel: true });
+    const submitEntered = deferred<void>();
+    const pendingAck = deferred<{ status: 'stopped' }>();
+    fixture.releases.push(() => pendingAck.resolve({ status: 'stopped' }));
+
+    fixture.host.hooks.team.tap('direct-ack', (team) => {
+      team.hooks.leaderInput.tap('trigger', (ctx) => {
+        if (ctx.text === 'refresh while ack pending') ctx.refreshLaunch = true;
+      });
+    });
+
+    await fixture.host.start();
+    const created = await fixture.teams.createFromRequest(
+      teamRequest('direct-ack-team', 'Initial'),
+    );
+    const gen1 = provider.runtimes[0]!;
+    gen1.submissions[0]!.complete('init done');
+
+    const { receivedEvents } = fixture.channel.sessions.get('fixture-channel')!;
+    const eventsBefore = receivedEvents.length;
+
+    vi.spyOn(gen1.runtime, 'submit').mockImplementationOnce(async () => {
+      submitEntered.resolve();
+      return pendingAck.promise;
+    });
+    const origStop = gen1.runtime.stop.bind(gen1.runtime);
+    vi.spyOn(gen1.runtime, 'stop').mockImplementationOnce(async () => {
+      // Real runtimes settle any pending submit() as stopped/ambiguous on stop().
+      pendingAck.resolve({ status: 'stopped' });
+      await origStop();
+    });
+
+    const turn1Promise = fixture.teams.submitToLeader(created.team_name, {
+      source: 'channel',
+      text: 'turn 1 awaiting ack',
+      deliverCompletionToDispatcher: false,
+    });
+    await submitEntered.promise;
+
+    const refreshAdmission = await fixture.teams.submitToLeader(
+      created.team_name,
+      {
+        source: 'channel',
+        text: 'refresh while ack pending',
+        deliverCompletionToDispatcher: false,
+      },
+    );
+    await expect(turn1Promise).resolves.toEqual({ status: 'stopped' });
+    expect(refreshAdmission.status).toBe('submitted');
+    expect(provider.runtimes).toHaveLength(2);
+
+    const gen2 = provider.runtimes[1]!;
+    gen2.context.events({
+      kind: 'turn.ended',
+      occurredAt: Date.now(),
+      status: 'completed',
+      reason: null,
+    });
+    gen2.submissions[0]!.complete('gen2 done');
+
+    const ends = receivedEvents
+      .slice(eventsBefore)
+      .flatMap((e) =>
+        e.kind === 'teammate.activity' &&
+        e.teammateName === created.leader_name &&
+        e.activity.kind === 'turn.ended'
+          ? [{ status: e.activity.status, continues: e.continues }]
+          : [],
+      );
+    // Turn 1's stopped admission failure carries `continues: true` (because the
+    // refresh submission was already queued/in-flight), so Gen 2's card stays open
+    // and closes cleanly as `completed` with `continues: undefined`.
+    expect(ends).toEqual([
+      { status: 'failed', continues: true },
+      { status: 'completed', continues: undefined },
+    ]);
   });
 
   it('freezes teammateLaunch context, preserves class-instance MCP execute receiver, and invokes onAccepted only when draft merges (I1 & I7)', async () => {
@@ -1189,7 +1502,7 @@ describe('Core plugin platform extensions', () => {
     expect(provider.runtimes).toHaveLength(1);
   });
 
-  it('projects retiring Turn 1 turn.ended (completed and failed) with continues: true during waitIdle so Gen 2 completion or failure finishes cleanly', async () => {
+  it('projects retiring Turn 1 turn.ended (completed and failed) with continues: true while refresh is composing so Gen 2 completion or failure finishes cleanly', async () => {
     for (const scenario of [
       {
         slug: 'wait-end-ok',
@@ -1214,9 +1527,21 @@ describe('Core plugin platform extensions', () => {
       provider.planNext({ sessionId: 'sess-wait-end', publishReady: true });
       provider.planNext({ continuity: 'resumed', publishReady: true });
       const fixture = await dispatcherFixture({ provider, channel: true });
+      const composeEntered = deferred<void>();
+      const composeBarrier = deferred<void>();
+      fixture.releases.push(() => composeBarrier.resolve());
+      let refreshing = false;
       fixture.host.hooks.team.tap('continues-wait-end', (team) => {
         team.hooks.leaderInput.tap('trigger', (ctx) => {
-          if (ctx.text === 'refresh while busy') ctx.refreshLaunch = true;
+          if (ctx.text === 'refresh while busy') {
+            refreshing = true;
+            ctx.refreshLaunch = true;
+          }
+        });
+        team.hooks.leaderLaunch.tapPromise('hold-compose', async () => {
+          if (!refreshing) return;
+          composeEntered.resolve();
+          await composeBarrier.promise;
         });
       });
       await fixture.host.start();
@@ -1260,9 +1585,9 @@ describe('Core plugin platform extensions', () => {
         text: 'refresh while busy',
         deliverCompletionToDispatcher: false,
       });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await composeEntered.promise;
 
-      // Turn 1 emits its natural turn.ended while the refresh is waiting in waitIdle.
+      // Turn 1 emits its natural turn.ended while the refresh is composing.
       // Core projects it with `continues: true` (preserving any failure reason)
       // instead of dropping it or closing the queued turn's display surface.
       gen1.context.events({
@@ -1284,6 +1609,7 @@ describe('Core plugin platform extensions', () => {
       } else {
         gen1.submissions[0]!.complete('turn 1 finished');
       }
+      composeBarrier.resolve();
 
       if (scenario.failGen2Start) {
         await expect(refreshPromise).rejects.toThrow(/gen2 boot failed/);
@@ -1340,9 +1666,21 @@ describe('Core plugin platform extensions', () => {
       delayedAdmission: Promise.resolve({ status: 'appended' }),
     });
     const fixture = await dispatcherFixture({ provider, channel: true });
+    const composeEntered = deferred<void>();
+    const composeBarrier = deferred<void>();
+    fixture.releases.push(() => composeBarrier.resolve());
+    let refreshing = false;
     fixture.host.hooks.team.tap('appended-refresh', (team) => {
       team.hooks.leaderInput.tap('trigger', (ctx) => {
-        if (ctx.text === 'refresh into handled') ctx.refreshLaunch = true;
+        if (ctx.text === 'refresh into handled') {
+          refreshing = true;
+          ctx.refreshLaunch = true;
+        }
+      });
+      team.hooks.leaderLaunch.tapPromise('hold-compose', async () => {
+        if (!refreshing) return;
+        composeEntered.resolve();
+        await composeBarrier.promise;
       });
     });
     await fixture.host.start();
@@ -1366,13 +1704,13 @@ describe('Core plugin platform extensions', () => {
           : [],
       );
 
-    // Queue refresh while Turn 1 is active.
+    // Queue refresh while Turn 1 is active; hold compose so Gen 1 emits its natural turn.ended first.
     const refreshPromise = fixture.teams.submitToLeader(created.team_name, {
       source: 'channel',
       text: 'refresh into handled',
       deliverCompletionToDispatcher: false,
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await composeEntered.promise;
 
     // Gen 1 emits its natural turn.ended (`continues: true`) and settles.
     gen1.context.events({
@@ -1382,6 +1720,7 @@ describe('Core plugin platform extensions', () => {
       reason: null,
     });
     gen1.submissions[0]!.complete('turn 1 finished');
+    composeBarrier.resolve();
 
     // Gen 2 returns `{ status: 'appended' }` with no unsettled turn -> Core
     // settles the continued surface with a final non-continues completed end.
@@ -1664,9 +2003,21 @@ describe('Core plugin platform extensions', () => {
     const provider = new ControlledRuntimeProvider();
     provider.planNext({ sessionId: 'sess-stop-continues', publishReady: true });
     const fixture = await dispatcherFixture({ provider, channel: true });
+    const composeEntered = deferred<void>();
+    const composeBarrier = deferred<void>();
+    fixture.releases.push(() => composeBarrier.resolve());
+    let refreshing = false;
     fixture.host.hooks.team.tap('stop-continues', (team) => {
       team.hooks.leaderInput.tap('arm-c', (ctx) => {
-        if (ctx.text === 'input C refresh') ctx.refreshLaunch = true;
+        if (ctx.text === 'input C refresh') {
+          refreshing = true;
+          ctx.refreshLaunch = true;
+        }
+      });
+      team.hooks.leaderLaunch.tapPromise('hold-compose', async () => {
+        if (!refreshing) return;
+        composeEntered.resolve();
+        await composeBarrier.promise;
       });
     });
     await fixture.host.start();
@@ -1683,16 +2034,7 @@ describe('Core plugin platform extensions', () => {
       text: 'input C refresh',
       deliverCompletionToDispatcher: false,
     });
-    await vi.waitFor(() =>
-      expect(
-        receivedEvents
-          .slice(eventsBefore)
-          .some(
-            (e) =>
-              e.kind === 'teammate.input' && e.content === 'input C refresh',
-          ),
-      ).toBe(true),
-    );
+    await composeEntered.promise;
 
     // Model Pi's `closeForStop`: runtime.stop() synchronously emits
     // `turn.ended(interrupted, 'runtime stopped')` before stopping submissions.
@@ -1704,6 +2046,7 @@ describe('Core plugin platform extensions', () => {
         status: 'interrupted',
         reason: 'runtime stopped',
       });
+      composeBarrier.resolve();
       await originalStop();
     });
 
@@ -2022,9 +2365,21 @@ describe('Core plugin platform extensions', () => {
     const provider = new ControlledRuntimeProvider();
     provider.planNext({ sessionId: 'sess-natural-race', publishReady: true });
     const fixture = await dispatcherFixture({ provider, channel: true });
+    const composeEntered = deferred<void>();
+    const composeBarrier = deferred<void>();
+    fixture.releases.push(() => composeBarrier.resolve());
+    let refreshing = false;
     fixture.host.hooks.team.tap('natural-race', (team) => {
       team.hooks.leaderInput.tap('arm-c', (ctx) => {
-        if (ctx.text === 'queued refresh C') ctx.refreshLaunch = true;
+        if (ctx.text === 'queued refresh C') {
+          refreshing = true;
+          ctx.refreshLaunch = true;
+        }
+      });
+      team.hooks.leaderLaunch.tapPromise('hold-compose', async () => {
+        if (!refreshing) return;
+        composeEntered.resolve();
+        await composeBarrier.promise;
       });
     });
     await fixture.host.start();
@@ -2035,22 +2390,13 @@ describe('Core plugin platform extensions', () => {
     const { receivedEvents } = fixture.channel.sessions.get('fixture-channel')!;
     const eventsBefore = receivedEvents.length;
 
-    // Queue refresh C while Turn B is running.
+    // Queue refresh C while Turn B is running; pause inside compose() before Gen 1 stops.
     const cPromise = fixture.teams.submitToLeader(created.team_name, {
       source: 'channel',
       text: 'queued refresh C',
       deliverCompletionToDispatcher: false,
     });
-    await vi.waitFor(() =>
-      expect(
-        receivedEvents
-          .slice(eventsBefore)
-          .some(
-            (e) =>
-              e.kind === 'teammate.input' && e.content === 'queued refresh C',
-          ),
-      ).toBe(true),
-    );
+    await composeEntered.promise;
 
     // Turn B finishes naturally right before Gen 1's interrupt() observes idle.
     vi.spyOn(gen1.runtime, 'interrupt').mockImplementationOnce(async () => {
@@ -2064,9 +2410,9 @@ describe('Core plugin platform extensions', () => {
       return { status: 'idle' };
     });
 
-    await expect(
-      fixture.teams.interruptLeader(created.team_name),
-    ).resolves.toEqual({ status: 'interrupted' });
+    const interruptPromise = fixture.teams.interruptLeader(created.team_name);
+    await expect(interruptPromise).resolves.toEqual({ status: 'interrupted' });
+    composeBarrier.resolve();
     await expect(cPromise).resolves.toEqual({ status: 'stopped' });
 
     const leaderActivities = receivedEvents

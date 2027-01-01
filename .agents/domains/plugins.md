@@ -55,7 +55,7 @@ host.hooks.plugin.for(name)      once, with plugin <name>'s api, at the end of l
 | `dispatcher.hooks.createTeam`     | `TeamCollection.createFromRequest` (`/packages/dreamux/src/service/team/index.ts`)                                                                                        | once per `team.create` request that is not a replay of an already-accepted one, after the replay check and before the Team's repo/skill-source translation and construction; an `AsyncSeriesWaterfallHook`, so each tap returns the value the next tap (and finally the translation) sees    | `rebuild`; a replayed `request_id` (decided against `payloadHash` alone, before this hook runs)                                       |
 | `dispatcher.hooks.team`           | `TeamService` `createNew` and `rebuild` (`/packages/dreamux/src/service/team/service.ts`), by calling the actual `dispatcherHooks.team` object                                                 | create (after `record.create` commits and before leader creation) and rebuild (after roster seeding, leader identity open, and `workflowService.recover()` succeed); `ctx.origin` says which                                                                                                | discarded name-taken create candidates, pre-record failures, rebuild recovery failures, or replayed `request_id`                      |
 | `dispatcher.hooks.stop`           | `DispatcherLifecycle.close()` (`/packages/dreamux/src/service/dispatcher-service/lifecycle.ts`), synchronously right when the work fence closes                           | once per Dispatcher shutdown so plugins can stop timers and background tasks without blocking teardown                                                                                                                                                                                       | more than once per Dispatcher                                                                                                         |
-| `team.hooks.leaderLaunch`         | `teamLeaderOptions`, reached through `TeamService.buildLeader` and session-preserving refresh (`/packages/dreamux/src/service/team/leader.ts`)                            | `TeamService.createNew`, `.rebuild`, and when `leaderInput` sets `refreshLaunch = true` (recycling the live runtime while preserving `session_id` after active turns settle); draft is `TeamLeaderLaunchDraft` carrying `leaderName`                                                          | a degraded runtime restart inside the same AgentService; creation-failure cleanup                                                     |
+| `team.hooks.leaderLaunch`         | `teamLeaderOptions`, reached through `TeamService.buildLeader` and session-preserving refresh (`/packages/dreamux/src/service/team/leader.ts`)                            | `TeamService.createNew`, `.rebuild`, and when `leaderInput` sets `refreshLaunch = true` (directly stopping and recycling the live runtime while preserving `session_id`); draft is `TeamLeaderLaunchDraft` carrying `leaderName`                                                               | a degraded runtime restart inside the same AgentService; creation-failure cleanup                                                     |
 | `team.hooks.leaderInput`          | `TeamService.submitInput` (`/packages/dreamux/src/service/team/service.ts`), invoked inside `AgentService`'s `AdmissionLedger.admit` before display projection             | every non-duplicate admitted TeamLeader input submission on an open Team (rechecking `assertOpen()` both before and after `runLeaderInputHook`); taps receive `{ origin, text, refreshLaunch }` and may set `refreshLaunch = true` to request a session-preserving launch refresh           | non-leader submissions, duplicate `sourceId` deliveries, automatic completion pushbacks, or closing Teams                             |
 
 `dispatcher.hooks.createTeam` hands a tap the caller's own wire-shaped
@@ -108,18 +108,24 @@ Semantics that follow from the sites:
   `TeamService.submitInput` checks `assertOpen()` both before and after
   `runLeaderInputHook` so a force dissolve racing an async `leaderInput` tap
   rejects with `TeamClosedError` before display projection or submission.
-  A session-preserving refresh waits for idle without blocking ordinary inputs
-  (#63), marks retiring Gen-1 `turn.ended` events with
+  A session-preserving refresh directly stops the live runtime via
+  `recycleForLaunchRefresh` (settling any active turn as `stopped` while
+  preserving `session_id`) while holding `swap` so concurrent completions and
+  ordinary inputs join the replacement generation instead of entering the dying
+  runtime — while normal active turns with no refresh stay 100% non-blocking
+  (#63). Retiring Gen-1 `turn.ended` events carry
   `TeammateActivityEvent.continues = true` whenever `AgentDisplayStream`'s
   `announcedQueuedWork` set has queued follow-up work
-  so Channels render failure reasons without closing the open turn surface,
-  coalesces queued refreshes via happens-before prepare counters, and hands off
-  Gen-2 start before releasing the swap gate so concurrent member completions
-  are not dropped. Interrupting the leader while a refresh submission waits for
-  idle, composes launch options, or tears down the runtime settles that
-  submission as `stopped`. If launch composition has begun, its accepted
-  contributions are installed for the next runtime start without starting that
-  runtime early.
+  so Channels render failure reasons without closing the open turn surface;
+  queued refreshes coalesce via happens-before prepare counters, and Gen-2
+  start hands off before releasing `swap` so concurrent member completions
+  are not dropped. Interrupting the leader while a refresh submission composes
+  launch options or tears down the runtime settles that submission as
+  `stopped`: an interrupt during `compose()` aborts cleanly before teardown
+  without replacing the runtime or firing `onAccepted` (preserving the live
+  runtime's event lease), while if runtime teardown (`recycleForLaunchRefresh`)
+  has already begun, its accepted contributions are installed for the next
+  runtime start without starting that runtime early.
 - `Team` also exposes a controlled plugin orchestration surface: `members`
   (`list` with authoritative Core `busy`, `runtimes`, `spawn` with `onCreated`,
   `send` with `activeOnly`, `close(name, note)`), `leaderBusy()` (including

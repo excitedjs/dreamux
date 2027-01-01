@@ -291,9 +291,10 @@ export interface TeamLeaderInputContext {
   readonly text: string;
   /**
    * Set to `true` to recompute `team.hooks.leaderLaunch` and recycle any live
-   * leader runtime (waiting for active turns to settle and preserving the
-   * runtime's durable `session_id`) before submitting this turn. Must remain a
-   * boolean; setting a non-boolean drops the tap.
+   * leader runtime (stopping any active runtime generation directly before
+   * launching the replacement and preserving the runtime's durable
+   * `session_id`) before submitting this turn. Must remain a boolean; setting a
+   * non-boolean drops the tap.
    */
   refreshLaunch: boolean;
 }

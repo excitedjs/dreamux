@@ -6,7 +6,6 @@ import type {
 import { InFlightWork } from '../../platform/in-flight-work.js';
 import type { RuntimeGeneration } from './runtime-generation.js';
 import type { LaunchRefreshHook } from './service-types.js';
-import { raceWithAbort, type TurnTracker } from './turn.js';
 
 type LaunchSwapOutcome =
   | { readonly kind: 'retry' }
@@ -31,8 +30,13 @@ export type RefreshAcquireResult =
 
 /**
  * Coordinates launch-refresh runtime swaps against ordinary submissions:
- * waiting for active turns to settle NEVER blocks ordinary inputs (#63), while
- * the brief idle swap itself serializes concurrent submissions cleanly.
+ * ordinary active turns without a launch refresh NEVER block concurrent inputs
+ * (#63). When a launch refresh is requested, the gate claims `swap`, drains
+ * in-flight pre-submit handoffs, and directly stops and recycles the live
+ * runtime via `recycleForLaunchRefresh()` (just like host stop / daemon
+ * restart) rather than waiting for active turns to finish — handing off Gen 2's
+ * start before releasing `swap` so concurrent completions and ordinary inputs
+ * join Gen 2 rather than poking dying Gen 1.
  *
  * Also owns:
  * - host-stop / entity-close cancellation (`abortForStop` / `resetAfterHostStop`),
@@ -52,7 +56,7 @@ export class LaunchRefreshGate {
   private readonly pendingTokens = new Map<object, (() => void) | undefined>();
   private prepareCounter = 0;
   private lastCompletedPrepareId = 0;
-  /** Aborted synchronously when host stop or close begins so idle waits never strand shutdown. */
+  /** Aborted synchronously when host stop or close begins so swaps never strand shutdown. */
   private stopAbort = new AbortController();
   private interruptAbort = new AbortController();
   private readonly interruptSettlements = new WeakMap<
@@ -60,10 +64,7 @@ export class LaunchRefreshGate {
     Promise<boolean>
   >();
 
-  constructor(
-    private readonly turns: TurnTracker,
-    private readonly runtimeGeneration: RuntimeGeneration,
-  ) {}
+  constructor(private readonly runtimeGeneration: RuntimeGeneration) {}
 
   /** Authoritative activity fact covering queued refreshes, swaps, and pre-submit handoff. */
   isBusy(): boolean {
@@ -72,7 +73,7 @@ export class LaunchRefreshGate {
     );
   }
 
-  /** Abort queued idle waits synchronously when close or host stop begins. */
+  /** Abort queued swaps synchronously when close or host stop begins. */
   abortForStop(): void {
     this.pendingTokens.clear();
     this.stopAbort.abort();
@@ -91,8 +92,8 @@ export class LaunchRefreshGate {
   }
 
   /**
-   * Acquire pre-submit ownership for one submission, running an idle launch
-   * refresh first when `launchRefresh` is supplied.
+   * Acquire pre-submit ownership for one submission, running a launch refresh
+   * swap first when `launchRefresh` is supplied.
    *
    * Without `launchRefresh`, checks `swap === null` and enters `preSubmit` in
    * the same synchronous turn with zero microtask yield in between.
@@ -118,15 +119,16 @@ export class LaunchRefreshGate {
       isActive: input.isActive,
       beginStart: input.beginStart,
       onCancelByInterrupt: input.onCancelByInterrupt,
-      performSwap: async (stopSignal) => {
-        if (stopSignal.aborted || !input.isActive()) return false;
+      performSwap: async (signal, stopSignal) => {
+        if (signal.aborted || !input.isActive()) return false;
         const prepared = await launchRefresh.compose();
-        if (prepared === null || stopSignal.aborted || !input.isActive()) {
+        if (prepared === null || signal.aborted || !input.isActive()) {
           return false;
         }
-        // Launch hooks have accepted this configuration. Finish the swap even
-        // if user `/stop` canceled the turn that requested it, while aborting
-        // cleanly if a host stop or entity close began while composing.
+        // Teardown begins here: `/stop` before this point aborts cleanly
+        // without silencing Gen 1's `eventLease` or firing `commitAccepted()`.
+        // Once `recycleForLaunchRefresh()` starts, finish under `stopSignal`
+        // so host stop / entity close still aborts teardown cleanly.
         const outcome = await this.runtimeGeneration.recycleForLaunchRefresh(
           prepared.options,
           stopSignal,
@@ -174,7 +176,10 @@ export class LaunchRefreshGate {
 
   private async runInterruptibleRefresh(deps: {
     readonly isActive: () => boolean;
-    readonly performSwap: (stopSignal: AbortSignal) => Promise<boolean>;
+    readonly performSwap: (
+      signal: AbortSignal,
+      stopSignal: AbortSignal,
+    ) => Promise<boolean>;
     readonly beginStart: () => Promise<AgentRuntime | null>;
     readonly onCancelByInterrupt?: (() => void) | undefined;
   }): Promise<RefreshAcquireResult> {
@@ -231,7 +236,10 @@ export class LaunchRefreshGate {
     readonly stopSignal: AbortSignal;
     readonly observedPrepareId: number;
     readonly isActive: () => boolean;
-    readonly performSwap: (stopSignal: AbortSignal) => Promise<boolean>;
+    readonly performSwap: (
+      signal: AbortSignal,
+      stopSignal: AbortSignal,
+    ) => Promise<boolean>;
     readonly beginStart: () => Promise<AgentRuntime | null>;
   }): Promise<{
     readonly leavePreSubmit: () => void;
@@ -253,9 +261,6 @@ export class LaunchRefreshGate {
           startPromise: null,
         };
       }
-      const idle = await this.turns.waitIdle(deps.signal);
-      if (!idle || !canRefresh()) return null;
-      if (this.lastCompletedPrepareId > deps.observedPrepareId) continue;
       if (this.swap !== null) {
         await raceWithAbort(
           this.swap.catch(() => undefined),
@@ -269,9 +274,8 @@ export class LaunchRefreshGate {
         if (this.lastCompletedPrepareId > deps.observedPrepareId) {
           return { kind: 'retry' };
         }
-        if (this.turns.hasUnsettled()) return { kind: 'retry' };
         const myPrepareId = (this.prepareCounter += 1);
-        const swapped = await deps.performSwap(deps.stopSignal);
+        const swapped = await deps.performSwap(deps.signal, deps.stopSignal);
         if (!swapped) return { kind: 'stopped' };
         this.lastCompletedPrepareId = myPrepareId;
         if (!canRefresh()) return { kind: 'stopped' };
@@ -302,4 +306,26 @@ export class LaunchRefreshGate {
       };
     }
   }
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | undefined> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise<T | undefined>((resolve, reject) => {
+    const onAbort = () => resolve(undefined);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }

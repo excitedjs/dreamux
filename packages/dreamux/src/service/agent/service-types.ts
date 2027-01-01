@@ -142,7 +142,7 @@ export interface PreparedLaunchRefresh {
  *
  * `shouldRefresh` runs inside `AdmissionLedger.admit` (so duplicate `sourceId`
  * deliveries never trigger it) and before `projectInput`. `compose` runs inside
- * `LaunchRefreshGate` once the active runtime is idle.
+ * `LaunchRefreshGate`'s swap before stopping the live runtime.
  */
 export interface LaunchRefreshHook {
   shouldRefresh(): Promise<boolean>;

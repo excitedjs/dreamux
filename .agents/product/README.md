@@ -1204,14 +1204,20 @@ Requirement: [enhanced member communication](/.agents/tasks/mcp/enable-team-memb
 - **Plugins can request a TeamLeader launch refresh on input.** The
   `leaderInput` hook receives the trusted input origin and text for every
   non-duplicate submitted TeamLeader input and can request a launch refresh
-  that waits for active turns to settle (without blocking ordinary inbound),
-  reruns `leaderLaunch`, and preserves the runtime session. While a refresh
-  waits for idle, a retiring turn's `turn.ended` activity still projects
-  (marked `continues: true`) so Channels can render any failure reason without
-  prematurely closing the open turn card. An interrupt
-  cancels a refresh submission waiting for idle, composing launch options, or
-  in runtime teardown. A refresh that has begun composing launch options keeps
-  the accepted options for the next runtime start. (Domain:
+  that reruns `leaderLaunch` and directly stops the live runtime while
+  preserving the runtime session (settling any active turn as `stopped`).
+  Concurrent ordinary inputs and TeamMate completions arriving during the
+  refresh swap wait on the swap and join the replacement generation, while
+  ordinary inputs during normal active turns without refresh remain
+  non-blocking. While a refresh is composing or queued, a retiring turn's
+  `turn.ended` activity still projects (marked `continues: true`) so Channels
+  can render any failure reason without prematurely closing the open turn card.
+  An interrupt cancels a refresh submission composing launch options or in
+  runtime teardown: an interrupt during `compose()` aborts cleanly before
+  teardown without replacing the runtime or firing `onAccepted` (preserving the
+  live runtime's event lease), while a refresh that has already entered runtime
+  teardown (`recycleForLaunchRefresh`) keeps its committed options for the next
+  runtime start. (Domain:
   [plugins](/.agents/domains/plugins.md); task:
   [refactor plugin platform and Swarm](/.agents/tasks/architecture/refactor-plugin-platform-and-swarm/README.md).)
 - **Swarm is an optional external plugin.** Operators can enable
